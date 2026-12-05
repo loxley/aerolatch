@@ -11,12 +11,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"aerolatch/internal/flight"
 	"aerolatch/internal/recording"
 )
+
+type signalWriter struct {
+	once  sync.Once
+	wrote chan struct{}
+}
+
+func (w *signalWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.wrote) })
+	return len(p), nil
+}
 
 func intValue(value int) *int { return &value }
 
@@ -149,6 +160,109 @@ func TestNearbyRecordFailsBeforeAircraftRequest(t *testing.T) {
 	}
 	if requests != 0 {
 		t.Fatalf("made %d aircraft requests before reporting the bad path", requests)
+	}
+}
+
+func TestNearbyRecordClosesCleanlyOnCancellation(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("cancelled recording made a request: %s", r.URL)
+		return nil, errors.New("network disabled")
+	})
+	path := filepath.Join(t.TempDir(), "cancelled.ndjson")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out, stderr bytes.Buffer
+	err := Run(ctx, []string{"nearby", "--lat", "0", "--lon", "0", "--record", path}, &out, &stderr)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context cancellation, got %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"kind":"footer"`) || !strings.Contains(string(raw), `"complete":true`) {
+		t.Fatalf("cancelled recording was not closed cleanly: %s", raw)
+	}
+}
+
+func TestNearbyRecordClosesCleanlyAfterCtrlC(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := fmt.Sprintf(`{"ac":[{"hex":"abc001","flight":"TEST123","lat":0,"lon":0,"alt_baro":8000,"seen":0,"seen_pos":0,"nic":8,"type":"adsb_icao"}],"now":%d}`, time.Now().UnixMilli())
+		return mockResponse(r, http.StatusOK, body), nil
+	})
+	path := filepath.Join(t.TempDir(), "ctrl-c.ndjson")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := &signalWriter{wrote: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, []string{"nearby", "--lat", "0", "--lon", "0", "--record", path}, out, io.Discard)
+	}()
+	select {
+	case <-out.wrote:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the first nearby poll")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context cancellation, got %v", err)
+	}
+
+	reader, err := recording.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	count := 0
+	for {
+		if _, err := reader.Next(); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		count++
+	}
+	if count < 1 {
+		t.Fatal("no snapshots were recorded before cancellation")
+	}
+	if !reader.Complete() {
+		t.Fatalf("Ctrl+C recording was not closed cleanly: %v", reader.Warnings())
+	}
+}
+
+func TestNearbyRecordMarksRunErrorIncomplete(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return mockResponse(r, http.StatusBadRequest, `{"error":"bad request"}`), nil
+	})
+	path := filepath.Join(t.TempDir(), "failed.ndjson")
+	var out, stderr bytes.Buffer
+	if err := Run(context.Background(), []string{"nearby", "--lat", "0", "--lon", "0", "--once", "--record", path}, &out, &stderr); err == nil {
+		t.Fatal("expected the fatal feed error")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"kind":"footer"`) || !strings.Contains(string(raw), `"complete":false`) {
+		t.Fatalf("fatal run did not write an incomplete footer: %s", raw)
+	}
+
+	out.Reset()
+	stderr.Reset()
+	if err := Run(context.Background(), []string{"replay", path, "--summary"}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Recording complete: no") {
+		t.Fatalf("summary did not report an incomplete recording: %s", out.String())
+	}
+	if !strings.Contains(stderr.String(), "incomplete") {
+		t.Fatalf("missing incomplete warning: %s", stderr.String())
 	}
 }
 

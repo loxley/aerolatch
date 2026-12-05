@@ -73,7 +73,10 @@ type Entry struct {
 	Snapshot flight.NearbySnapshot `json:"snapshot"`
 }
 
-// Footer marks a cleanly finished recording.
+// Footer marks the end of a recording. Complete is true when the run closed
+// normally, including a user-requested stop, and false when the run ended with
+// an error. A missing footer means the stream was truncated or the process was
+// killed before it could close.
 type Footer struct {
 	Kind          string     `json:"kind"`
 	Snapshots     uint64     `json:"snapshots"`
@@ -103,8 +106,8 @@ type Writer struct {
 }
 
 // Create opens path for a new recording and writes the header. The caller owns
-// Close and should call Abort when the surrounding run fails so a clean footer
-// is not written.
+// Close. Call CloseIncomplete when the run ended with an error, or Abort when
+// the stream itself cannot be closed reliably.
 func Create(path string, meta Metadata) (*Writer, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -151,19 +154,25 @@ func (w *Writer) Write(snapshot flight.NearbySnapshot) error {
 	return nil
 }
 
-// Abort prevents a clean footer from being written. It does not remove the
-// file; complete snapshots before the failure remain readable.
+// Abort prevents any footer from being written. It does not remove the file;
+// complete snapshots before the failure remain readable.
 func (w *Writer) Abort() { w.aborted = true }
 
-// Close writes the footer after a clean run, then closes the file. A write or
-// flush failure prevents a misleading complete footer.
-func (w *Writer) Close() error {
+// Close writes a complete footer and closes the file. A user-requested stop is
+// a normal end: every snapshot before it is complete.
+func (w *Writer) Close() error { return w.close(true) }
+
+// CloseIncomplete writes a footer marked incomplete and closes the file. Use it
+// when the run ended with an error but the snapshot stream is still readable.
+func (w *Writer) CloseIncomplete() error { return w.close(false) }
+
+func (w *Writer) close(complete bool) error {
 	if w.closed {
 		return w.err
 	}
 	w.closed = true
 	if w.err == nil && !w.aborted {
-		footer := Footer{Kind: kindFooter, Snapshots: w.seq, Complete: true}
+		footer := Footer{Kind: kindFooter, Snapshots: w.seq, Complete: complete}
 		if !w.lastChecked.IsZero() {
 			footer.LastCheckedAt = &w.lastChecked
 		}

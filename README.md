@@ -186,7 +186,8 @@ NDJSON file, then replay it locally:
 `replay` supports plain (default), `--json`, `--tui`, and `--summary` output.
 It performs no network access, never reads `SWEDAVIA_API_KEY`, and recomputes
 the monitor from recorded observations rather than trusting stored assessments.
-The recording refuses to overwrite an existing file. See
+The recording refuses to overwrite an existing file. Ctrl+C closes a recording
+cleanly; a fatal run error is marked incomplete. See
 [recording and replay](docs/recording.md) for the format, time behaviour,
 privacy, and limitations.
 

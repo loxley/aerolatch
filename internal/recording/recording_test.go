@@ -344,26 +344,73 @@ func TestIncompleteFooterAndAbort(t *testing.T) {
 	}
 }
 
-func TestWriteFailurePreventsCleanFooter(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "failed.ndjson")
+func TestCloseIncompleteWritesIncompleteFooter(t *testing.T) {
+	start := time.Now().UTC()
+	path := filepath.Join(t.TempDir(), "run-error.ndjson")
 	w, err := Create(path, testMeta())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.file.Close(); err != nil {
+	if err := w.Write(testSnapshot(start, "abc001")); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.Write(testSnapshot(time.Now().UTC(), "abc001")); err == nil {
-		t.Fatal("write succeeded after the file was closed")
-	}
-	if err := w.Close(); err == nil {
-		t.Fatal("close hid the write failure")
+	if err := w.CloseIncomplete(); err != nil {
+		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), `"complete":true`) {
-		t.Fatal("failed recording claimed to be complete")
+	if !strings.Contains(string(raw), `"kind":"footer"`) || !strings.Contains(string(raw), `"complete":false`) {
+		t.Fatalf("expected an incomplete footer: %s", raw)
+	}
+
+	r, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := r.Next(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF, got %v", err)
+	}
+	if r.Complete() {
+		t.Fatal("incomplete footer reported complete")
+	}
+	if warnings := strings.Join(r.Warnings(), " "); !strings.Contains(warnings, "incomplete") {
+		t.Fatalf("missing incomplete warning: %v", r.Warnings())
+	}
+}
+
+func TestWriteFailurePreventsFooter(t *testing.T) {
+	for name, closeWriter := range map[string]func(*Writer) error{
+		"clean":      func(w *Writer) error { return w.Close() },
+		"incomplete": func(w *Writer) error { return w.CloseIncomplete() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "failed.ndjson")
+			w, err := Create(path, testMeta())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := w.file.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Write(testSnapshot(time.Now().UTC(), "abc001")); err == nil {
+				t.Fatal("write succeeded after the file was closed")
+			}
+			if err := closeWriter(w); err == nil {
+				t.Fatal("close hid the write failure")
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), `"kind":"footer"`) {
+				t.Fatalf("failed recording wrote a footer: %s", raw)
+			}
+		})
 	}
 }

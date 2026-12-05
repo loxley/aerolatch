@@ -28,10 +28,13 @@ aerolatch nearby --lat 59.33 --lon 18.07 --once --json \
 - Every nearby list poll is recorded, with or without `--gnss-monitor`.
 - With `--tui`, only list polls are recorded. The selected-aircraft detail view
   is a separate tracking flow and is not part of this format.
-- A clean finish writes a footer. An interrupted or failed run leaves the
-  complete snapshots before the failure readable, without a clean footer.
-- Files are written incrementally, so an interrupted recording remains usable up
-  to its last complete line.
+- `--once`, `q` in the TUI, and Ctrl+C/SIGTERM close the recording with a
+  footer. Ctrl+C is a normal way to stop a continuous recording.
+- A fatal run error writes a footer marked `complete: false`. The snapshots
+  before it remain readable.
+- A crash, `SIGKILL`, terminal close, or write failure leaves no footer. Files
+  are written incrementally, so every complete snapshot before the damage
+  remains usable.
 
 Derived `interference` assessments are never stored. Replay recomputes them from
 the recorded observations, so threshold changes can be tested against the same
@@ -79,9 +82,16 @@ fields remain omitted.
 
 ### Footer
 
-A clean footer reports the number of snapshots, the last poll time, and
-`complete: true`. Replay treats a missing, truncated, or `complete: false` footer
-as a warning while keeping all complete snapshots before it.
+A footer reports the number of snapshots, the last poll time, and a completeness
+flag:
+
+- `complete: true`: the run closed normally (`--once`, `q`, Ctrl+C, or SIGTERM).
+- `complete: false`: the run ended with an error after its last snapshot.
+- No footer: the process crashed, was killed (for example with `SIGKILL` or a
+  terminal close), or could not write the footer.
+
+Replay warns for an incomplete or missing footer while keeping all complete
+snapshots before it.
 
 ## Replay
 
@@ -133,9 +143,10 @@ ages. The shift is not written back to the recording.
 - monitor state counts, transitions, and peak comparable/degraded/cluster
   counts;
 - first and last `possible_interference` time;
-- whether the recording had a clean footer.
+- whether the recording closed normally (`complete: true`).
 
-Warnings from a truncated file or missing footer are printed to standard error.
+Warnings from an incomplete, truncated, or footerless recording are printed to
+standard error.
 
 ## Privacy and size
 
