@@ -144,11 +144,18 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 			return err
 		}
 		defer func() {
-			if err != nil {
-				recorder.Abort()
-			}
-			if closeErr := recorder.Close(); err == nil {
-				err = closeErr
+			switch {
+			case err == nil:
+				err = recorder.Close()
+			case errors.Is(err, context.Canceled):
+				// Ctrl+C/SIGTERM is a normal way to stop a continuous recording.
+				if closeErr := recorder.Close(); closeErr != nil {
+					err = closeErr
+				}
+			default:
+				if closeErr := recorder.CloseIncomplete(); closeErr != nil {
+					err = errors.Join(err, closeErr)
+				}
 			}
 		}()
 	}
