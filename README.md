@@ -93,6 +93,9 @@ Alternatively, run directly with `go run . track D85373` or install with
 # Find nearby aircraft around a city or a precise coordinate reference point.
 ./aerolatch nearby --city Stockholm --country SE --radius 25 --tui
 ./aerolatch nearby --lat 59.33 --lon 18.07 --provider adsb.fi --once --json
+
+# Opt in to the experimental cross-aircraft navigation-degradation monitor.
+./aerolatch nearby --city Stockholm --country SE --tui --gnss-monitor
 ```
 
 Flight numbers are case-insensitive; whitespace is ignored (quote input such as

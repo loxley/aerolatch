@@ -50,6 +50,7 @@ for non-commercial use; its terms and attribution requirements apply.
 | `--tui` | off | Interactive nearby list and detailed tracking |
 | `--once` | off | One area response and exit |
 | `--json` | off | Newline-delimited JSON snapshots |
+| `--gnss-monitor` | off | Experimental cross-aircraft navigation-degradation monitor |
 
 `--tui` requires terminal input and output and cannot be combined with `--once`
 or `--json`. For example:
@@ -57,7 +58,16 @@ or `--json`. For example:
 ```sh
 ./aerolatch nearby --city Stockholm --country SE --radius 50 --once
 ./aerolatch nearby --lat 59.33 --lon 18.07 --provider adsb.fi --once --json
+./aerolatch nearby --city Stockholm --country SE --tui --gnss-monitor
 ```
+
+`--gnss-monitor` uses the navigation metadata already returned by the area
+request; it makes no extra requests. It needs repeated reports from several
+aircraft and reports **possible** interference only when sustained drops overlap
+across at least three aircraft. A `--once` result always has insufficient data.
+Press `?` in the nearby list for the current evidence and thresholds. See
+[experimental nearby GNSS monitor](measurements.md#experimental-nearby-gnss-monitor)
+for the rules, states, and limitations.
 
 The area APIs are:
 
@@ -210,6 +220,9 @@ Each snapshot includes:
   `ground_track_deg` is the aircraft's direction of movement.
 - On failure, optional `error`, `retry_at`, `last_observed`, and `last_seen_at`.
   Retained records are separate from the empty current `aircraft` array.
+- With `--gnss-monitor`, optional `interference`: state, reason, caveat, aircraft
+  counts, observation window, and sustained evidence. See
+  [experimental nearby GNSS monitor](measurements.md#experimental-nearby-gnss-monitor).
 
 Detailed inspection snapshots additionally separate `inspection` metadata
 (last-known callsign/observation time, reference status/callsign/error, and request
