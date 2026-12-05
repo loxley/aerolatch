@@ -109,3 +109,34 @@ If all fields are reported, the calculated object is normally omitted.
 Historical `last_observed` aircraft retain their original calculation provenance;
 their values are not promoted to current telemetry. History exists only during
 the current tracking session.
+
+## Feed navigation integrity
+
+ADSB.lol and ADSB.fi can include position integrity, accuracy, and source
+metadata in the aircraft response. Aerolatch preserves it without making extra
+requests. Plain tracking output and the dashboard show a summary; press `?` in
+the dashboard or nearby aircraft detail for the field definitions and sources.
+The nearby list remains compact.
+
+Tracking and nearby JSON include an optional `navigation_integrity` object on
+each aircraft, including any retained observations under `last_observed`.
+
+| Feed field | JSON key | Meaning |
+|---|---|---|
+| `nic` | `nic` | Navigation Integrity Category: position containment category. Zero gives no usable bound. |
+| `rc` | `rc_m` | Feed-reported containment radius in metres. Zero means unknown. This is not a measured position error. |
+| `nac_p` | `nac_p` | Navigation Accuracy Category for position. |
+| `sil`, `sil_type` | `sil`, `sil_type` | Source Integrity Level and its basis (`perhour`, `persample`, or `unknown` when supplied). |
+| `version` | `adsb_version` | ADS-B version; zero is a valid version. |
+| `type` | `report_type` | Feed report/source classification, e.g. `adsb_icao`, `mlat`, or `adsr_icao`. The existing aircraft `type` field still holds the model code. |
+| `mlat`, `tisb` | `mlat_fields`, `tisb_fields` | Lists of fields the feed attributes to multilateration or TIS-B, when non-empty. |
+
+Unavailable or malformed fields are omitted independently; a reported zero
+stays zero. A source attribution for speed does not establish the source of the
+coordinates. Empty or missing source lists are not proof that all fields came from
+ADS-B, and ADS-B integrity values do not establish the quality of an MLAT position.
+
+The position timestamp applies to the fix, not to all accompanying metadata:
+the feeds do not provide independent timestamps for each integrity field. These
+fields are informational. They do not change tracking, ETA, or landing
+assessment, and they cannot establish GNSS jamming or spoofing.

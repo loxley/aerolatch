@@ -68,6 +68,7 @@ func (l Live) LookupNearby(ctx context.Context, lat, lon float64, radius int) ([
 func (l Live) fetch(ctx context.Context, endpoint string, matches func(flight.Aircraft) bool, limit int64) ([]flight.Aircraft, error) {
 	var data struct {
 		Aircraft *[]struct {
+			feedNavigation
 			Hex          string          `json:"hex"`
 			Callsign     string          `json:"flight"`
 			Registration string          `json:"r"`
@@ -107,6 +108,7 @@ func (l Live) fetch(ctx context.Context, endpoint string, matches func(flight.Ai
 			Latitude: raw.Latitude, Longitude: raw.Longitude,
 			GroundSpeed: raw.Speed, Track: raw.Track, VerticalRate: raw.VerticalRate,
 			LastContact: observedAt(feedTime, raw.Seen),
+			Navigation:  raw.feedNavigation.normalize(),
 		}
 		if raw.Latitude != nil && raw.Longitude != nil {
 			aircraft.PositionUpdated = observedAt(feedTime, raw.SeenPosition)

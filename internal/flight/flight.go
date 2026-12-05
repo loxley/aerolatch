@@ -63,6 +63,20 @@ type ApproachEvidence struct {
 	ProgressNM       float64   `json:"progress_nm"`
 }
 
+// NavigationIntegrity contains optional feed metadata. Its fields may come from
+// different messages and do not have independent timestamps in the feed.
+type NavigationIntegrity struct {
+	NIC         *int     `json:"nic,omitempty"`
+	RadiusM     *int     `json:"rc_m,omitempty"` // Feed containment radius; 0 means unknown.
+	NACp        *int     `json:"nac_p,omitempty"`
+	SIL         *int     `json:"sil,omitempty"`
+	SILType     string   `json:"sil_type,omitempty"`
+	ADSBVersion *int     `json:"adsb_version,omitempty"`
+	ReportType  string   `json:"report_type,omitempty"`
+	MLATFields  []string `json:"mlat_fields,omitempty"`
+	TISBFields  []string `json:"tisb_fields,omitempty"`
+}
+
 type Aircraft struct {
 	Hex             string                `json:"hex"`
 	Callsign        string                `json:"callsign"`
@@ -78,6 +92,7 @@ type Aircraft struct {
 	LastContact     *time.Time            `json:"last_contact"`
 	PositionUpdated *time.Time            `json:"position_updated"`
 	Calculated      *CalculatedKinematics `json:"calculated,omitempty"`
+	Navigation      *NavigationIntegrity  `json:"navigation_integrity,omitempty"`
 }
 
 // LandingEstimate is an uncalibrated touchdown heuristic, not an operational ETA.

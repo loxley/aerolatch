@@ -52,9 +52,11 @@ func TestInspectionPreservesSeedAndStreamsWhileRouteIsSlow(t *testing.T) {
 	now := time.Now().UTC()
 	seed := aircraft("abc001", 59, 18, now.Add(-20*time.Second))
 	seed.Callsign = "SAS123"
+	seed.Navigation = &flight.NavigationIntegrity{NIC: ptr(8)}
 	selection := flight.Selection{Aircraft: seed, ObservedAt: now.Add(-time.Second)}
 	feed := make(chan flight.Aircraft, 1)
 	live := aircraft("abc001", 59.01, 18, now) // No callsign in the new hex response.
+	live.Navigation = &flight.NavigationIntegrity{ReportType: "mlat"}
 	feed <- live
 	release := make(chan struct{})
 	var lookups atomic.Int32
@@ -85,9 +87,15 @@ func TestInspectionPreservesSeedAndStreamsWhileRouteIsSlow(t *testing.T) {
 	if len(initial.Aircraft) != 0 || len(initial.LastObserved) != 1 || !initial.LastObserved[0].PositionUpdated.Equal(*seed.PositionUpdated) {
 		t.Fatal("seed was discarded or promoted into a new observation")
 	}
+	if n := initial.LastObserved[0].Navigation; n == nil || n.NIC == nil || *n.NIC != 8 {
+		t.Fatal("the retained area observation lost its navigation metadata")
+	}
 	current := waitInspection(t, ctx, frames, func(s flight.Snapshot) bool { return s.Status == "visible" })
 	if current.Inspection.RouteStatus != "resolving" || current.Aircraft[0].Callsign != "" || current.Callsign != "" || current.Inspection.LastKnownCallsign != "SAS123" || !current.Inspection.CallsignObservedAt.Equal(*seed.LastContact) {
 		t.Fatalf("blank broadcast overwritten, last-known identity lost, or telemetry waited for route: %+v", current)
+	}
+	if n := current.Aircraft[0].Navigation; n == nil || n.ReportType != "mlat" || n.NIC != nil {
+		t.Fatal("live detail report lost its metadata or inherited the seed's NIC")
 	}
 	close(release)
 	resolved := waitInspection(t, ctx, frames, func(s flight.Snapshot) bool { return s.Route != nil })

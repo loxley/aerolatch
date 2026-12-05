@@ -56,7 +56,7 @@ func TestNearbyCLIResolvesOnceAndUsesProviderAreaEndpoints(t *testing.T) {
 					if tc.name == "coordinates" {
 						lat, lon = 0, 0
 					}
-					body = fmt.Sprintf(`{"ac":[{"hex":"abc001","flight":"TEST123 ","r":"SE-ABC","t":"A320","lat":%f,"lon":%f,"alt_baro":8000,"gs":0,"seen":0,"seen_pos":0}],"now":%d,"msg":"No error"}`, lat, lon, time.Now().UnixMilli())
+					body = fmt.Sprintf(`{"ac":[{"hex":"abc001","flight":"TEST123 ","r":"SE-ABC","t":"A320","lat":%f,"lon":%f,"alt_baro":8000,"gs":0,"seen":0,"seen_pos":0,"nic":8,"type":"adsb_icao"}],"now":%d,"msg":"No error"}`, lat, lon, time.Now().UnixMilli())
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
 			})
@@ -75,6 +75,9 @@ func TestNearbyCLIResolvesOnceAndUsesProviderAreaEndpoints(t *testing.T) {
 			}
 			if snapshot.Aircraft[0].GroundSpeed == nil || *snapshot.Aircraft[0].GroundSpeed != 0 {
 				t.Fatalf("reported zero speed lost: %v", snapshot.Aircraft[0].GroundSpeed)
+			}
+			if n := snapshot.Aircraft[0].Navigation; n == nil || n.NIC == nil || *n.NIC != 8 || n.ReportType != "adsb_icao" {
+				t.Fatalf("nearby JSON lost navigation metadata: %+v", n)
 			}
 			if distance := snapshot.Aircraft[0].DistanceNM; distance != 0 {
 				t.Fatalf("identical coordinates must have zero distance; got %.17g nm", distance)

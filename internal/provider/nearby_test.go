@@ -20,7 +20,10 @@ func TestAreaEndpointsShareAircraftDecoder(t *testing.T) {
 				if r.URL.Path != tc.path {
 					t.Errorf("path %s, want %s", r.URL.Path, tc.path)
 				}
-				fmt.Fprint(w, `{"ac":[{"hex":"ABC001","flight":"SAS123  ","alt_baro":8000,"lat":59.34,"lon":18.08,"gs":0,"seen":1,"seen_pos":2},{"hex":"abc002","alt_baro":"ground","lat":59.33,"lon":18.07,"seen":0,"seen_pos":0}],"now":1700000000000,"msg":"No error"}`)
+				fmt.Fprint(w, `{"ac":[
+					{"hex":"ABC001","flight":"SAS123  ","alt_baro":8000,"lat":59.34,"lon":18.08,"gs":0,"seen":1,"seen_pos":2,"type":"adsr_icao","nic":8,"rc":186},
+					{"hex":"abc002","alt_baro":"ground","lat":59.33,"lon":18.07,"seen":0,"seen_pos":0}
+				],"now":1700000000000,"msg":"No error"}`)
 			}))
 			defer server.Close()
 			live, _ := NewLive(tc.provider, server.Client())
@@ -35,6 +38,9 @@ func TestAreaEndpointsShareAircraftDecoder(t *testing.T) {
 			}
 			if a.PositionUpdated == nil || !a.PositionUpdated.Equal(time.UnixMilli(1700000000000).Add(-2*time.Second)) {
 				t.Fatalf("feed-relative position age lost: %+v", a)
+			}
+			if n := a.Navigation; n == nil || n.ReportType != "adsr_icao" || n.NIC == nil || *n.NIC != 8 || n.RadiusM == nil || *n.RadiusM != 186 {
+				t.Fatalf("area report lost navigation metadata: %+v", n)
 			}
 			if b.Callsign != "" || b.GroundSpeed != nil || b.OnGround == nil || !*b.OnGround {
 				t.Fatalf("missing callsign, unknown speed, or surface evidence changed: %+v", b)
