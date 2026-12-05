@@ -88,6 +88,65 @@ func TestNearbyLayoutsAndHistoricalResults(t *testing.T) {
 	}
 }
 
+func TestNearbyGNSSMonitorStatusEvidenceAndExpiry(t *testing.T) {
+	now := time.Now().UTC()
+	s := nearbyFixture(now)
+	expiry := now.Add(30 * time.Second)
+	s.Interference = &flight.InterferenceAssessment{
+		State: flight.InterferencePossible, Reason: "Sustained drops overlapped across at least three aircraft.",
+		Observed: 6, Eligible: 5, Comparable: 4, Degraded: 4, Cluster: 3,
+		WindowFrom: now.Add(-2 * time.Minute), WindowTo: now, ValidUntil: &expiry,
+		Evidence: []flight.InterferenceEvidence{
+			{Hex: "abc001", InCluster: true, Changes: []flight.InterferenceChange{{Field: "nac_p", Baseline: 11, Current: 8}}},
+			{Hex: "abc002", InCluster: true, Changes: []flight.InterferenceChange{{Field: "nic", Baseline: 8, Current: 5}}},
+			{Hex: "abc003", InCluster: true, Changes: []flight.InterferenceChange{{Field: "rc_m", Baseline: 186, Current: 500}}},
+			{Hex: "abc004", Changes: []flight.InterferenceChange{{Field: "nic", Baseline: 8, Current: 5}}},
+		},
+	}
+	m := updateNearby(newNearbyModel(s, 10*time.Second, io.Discard), nearbyMsg(s))
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "Possible GNSS interference (experimental) · 3/4") ||
+		!strings.Contains(view, "Ctrl+C quit") {
+		t.Fatalf("missing summary or controls: %s", view)
+	}
+	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	view := ansi.Strip(m.View())
+	for _, want := range []string{"Feed pattern; cause unknown.", "6 seen · 5 eligible", "Window:", "abc001 · nac_p 11→8", "abc002 · nic 8→5", "abc003 · rc_m 186→500"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("help missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "abc004") {
+		t.Fatal("help included non-cluster evidence in the cluster summary")
+	}
+	m = updateNearby(m, tea.WindowSizeMsg{Width: 38, Height: 14})
+	for _, help := range []bool{true, false} {
+		m.help = help
+		view = ansi.Strip(m.View())
+		if !strings.Contains(view, "GNSS? (exp) · 3/4") || !strings.Contains(view, "q quit") {
+			t.Fatalf("narrow display lost status or quit control: %s", view)
+		}
+		if help && !strings.Contains(view, "abc001 · nac_p 11→8") {
+			t.Fatalf("narrow help lost evidence: %s", view)
+		}
+		if lines := strings.Split(view, "\n"); len(lines) > 14 {
+			t.Fatalf("narrow display overflow: %s", view)
+		}
+		for _, line := range strings.Split(view, "\n") {
+			if ansi.StringWidth(line) > 38 {
+				t.Fatalf("narrow display line overflow: %s", line)
+			}
+		}
+	}
+	for _, stale := range []nearbyModel{
+		updateNearby(m, tickMsg(expiry.Add(time.Second))),
+		updateNearby(m, doneMsg{}),
+	} {
+		if view := ansi.Strip(stale.View()); strings.Contains(view, "GNSS?") || !strings.Contains(strings.ToLower(view), "insufficient data") {
+			t.Fatalf("expired/stopped assessment still shown as current: %s", view)
+		}
+	}
+}
+
 func TestDetailEscapeClosesHelpThenReturnsToNearby(t *testing.T) {
 	m := newModel(flight.Snapshot{}, time.Second, io.Discard)
 	m.canReturn, m.showHelp = true, true

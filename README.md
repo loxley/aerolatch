@@ -154,6 +154,16 @@ Defaults are a **25 nm radius** and **10-second polling**, configurable with
 `--radius` (integer 1–250 nm) and `--interval` (5s–24h). Plain output, `--once`,
 `--json`, `--timeout`, and both live providers are supported.
 
+Add `--gnss-monitor` to opt in to an [experimental navigation-degradation
+monitor](docs/measurements.md#experimental-nearby-gnss-monitor):
+
+```sh
+./aerolatch nearby --city Stockholm --country SE --tui --gnss-monitor
+```
+
+Press `?` in the nearby list for evidence. The monitor needs repeated reports
+from several aircraft and does not establish jamming or spoofing.
+
 Distances are horizontal distances from the selected **city reference point or
 supplied coordinates**, not a detected device position. A city point may be far
 from your actual location; proximity does not establish visibility or an overhead

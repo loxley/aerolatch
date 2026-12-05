@@ -37,15 +37,16 @@ type NearbyAircraft struct {
 }
 
 type NearbySnapshot struct {
-	CheckedAt    time.Time        `json:"checked_at"`
-	Location     Location         `json:"location"`
-	RadiusNM     int              `json:"radius_nm"`
-	Source       string           `json:"source"`
-	Status       string           `json:"status"`
-	Aircraft     []NearbyAircraft `json:"aircraft"`
-	Excluded     int              `json:"excluded"` // Missing/stale/invalid fixes, duplicates, or outside radius.
-	LastObserved []NearbyAircraft `json:"last_observed,omitempty"`
-	LastSeenAt   *time.Time       `json:"last_seen_at,omitempty"`
-	Error        string           `json:"error,omitempty"`
-	RetryAt      *time.Time       `json:"retry_at,omitempty"`
+	CheckedAt    time.Time               `json:"checked_at"`
+	Location     Location                `json:"location"`
+	RadiusNM     int                     `json:"radius_nm"`
+	Source       string                  `json:"source"`
+	Status       string                  `json:"status"`
+	Aircraft     []NearbyAircraft        `json:"aircraft"`
+	Excluded     int                     `json:"excluded"` // Missing/stale/invalid fixes, duplicates, or outside radius.
+	LastObserved []NearbyAircraft        `json:"last_observed,omitempty"`
+	LastSeenAt   *time.Time              `json:"last_seen_at,omitempty"`
+	Error        string                  `json:"error,omitempty"`
+	RetryAt      *time.Time              `json:"retry_at,omitempty"`
+	Interference *InterferenceAssessment `json:"interference,omitempty"`
 }

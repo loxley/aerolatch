@@ -25,12 +25,14 @@ type Options struct {
 	Once     bool
 }
 
+const MaxFixAge = 90 * time.Second
+
 // Fresh excludes fixes that cannot establish a current horizontal distance.
 func Fresh(a flight.Aircraft, now time.Time) bool {
 	if !geo.ValidCoordinates(a.Latitude, a.Longitude) || a.PositionUpdated == nil {
 		return false
 	}
-	validTime := func(at time.Time) bool { return now.Sub(at) <= 90*time.Second && at.Sub(now) <= 5*time.Second }
+	validTime := func(at time.Time) bool { return now.Sub(at) <= MaxFixAge && at.Sub(now) <= 5*time.Second }
 	return validTime(*a.PositionUpdated) && (a.LastContact == nil || validTime(*a.LastContact))
 }
 
