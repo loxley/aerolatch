@@ -96,6 +96,11 @@ Alternatively, run directly with `go run . track D85373` or install with
 
 # Opt in to the experimental cross-aircraft navigation-degradation monitor.
 ./aerolatch nearby --city Stockholm --country SE --tui --gnss-monitor
+
+# Record nearby snapshots locally, then replay them without network access.
+./aerolatch nearby --city Stockholm --country SE --record stockholm.ndjson
+./aerolatch replay stockholm.ndjson --summary
+./aerolatch replay stockholm.ndjson --tui --speed 10
 ```
 
 Flight numbers are case-insensitive; whitespace is ignored (quote input such as
@@ -166,6 +171,24 @@ monitor](docs/measurements.md#experimental-nearby-gnss-monitor):
 
 Press `?` in the nearby list for evidence. The monitor needs repeated reports
 from several aircraft and does not establish jamming or spoofing.
+
+Add `--record FILE` to save the displayed nearby snapshots to a new versioned
+NDJSON file, then replay it locally:
+
+```sh
+./aerolatch nearby --city Stockholm --country SE --radius 40 --tui \
+  --record stockholm.ndjson
+./aerolatch replay stockholm.ndjson
+./aerolatch replay stockholm.ndjson --json --gnss-monitor
+./aerolatch replay stockholm.ndjson --tui --speed 10
+```
+
+`replay` supports plain (default), `--json`, `--tui`, and `--summary` output.
+It performs no network access, never reads `SWEDAVIA_API_KEY`, and recomputes
+the monitor from recorded observations rather than trusting stored assessments.
+The recording refuses to overwrite an existing file. See
+[recording and replay](docs/recording.md) for the format, time behaviour,
+privacy, and limitations.
 
 Distances are horizontal distances from the selected **city reference point or
 supplied coordinates**, not a detected device position. A city point may be far

@@ -192,3 +192,7 @@ distinct fixes can still carry forward the same quality fields. Shared feed
 effects or individual aircraft issues can produce similar patterns, and loss of
 positions can leave the monitor without usable data. A cluster does not establish
 an interference source, a footprint, jamming, or spoofing.
+
+To reproduce a monitor sequence without waiting for the same traffic, record the
+nearby run with `--record` and replay it with `--gnss-monitor`. See
+[recording and replay](recording.md).

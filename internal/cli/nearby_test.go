@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	"aerolatch/internal/flight"
 	"aerolatch/internal/provider"
+	"aerolatch/internal/recording"
 )
 
 func TestNearbyCLIResolvesOnceAndUsesProviderAreaEndpoints(t *testing.T) {
@@ -215,6 +217,31 @@ func TestBrowsingSourcePreservesCooldownAcrossViewsAndCancelsWait(t *testing.T) 
 // without spending API quota or relying on live aircraft availability.
 func TestNearbyCLITerminalHelper(t *testing.T) {
 	mode := os.Getenv("AEROLATCH_TUI_TEST")
+	if mode == "nearby-replay" {
+		path := filepath.Join(t.TempDir(), "nearby.ndjson")
+		location := flight.Location{Name: "Replay fixture", Latitude: 0, Longitude: 0, Source: "coordinates"}
+		writer, err := recording.Create(path, recording.Metadata{Provider: "ADSB.fi", Location: location, RadiusNM: 25, Interval: 10 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		lat, lon := 0.0, 0.0
+		position := now.Add(-time.Second)
+		snapshot := flight.NearbySnapshot{CheckedAt: now, Location: location, RadiusNM: 25, Source: "ADSB.fi", Status: "visible",
+			Aircraft: []flight.NearbyAircraft{{Aircraft: flight.Aircraft{Hex: "abc001", Callsign: "REPLAY1", Latitude: &lat, Longitude: &lon, PositionUpdated: &position},
+				DistanceNM: 0, BearingDegrees: 0, Direction: "N"}}}
+		if err := writer.Write(snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := Run(context.Background(), []string{"replay", path, "--tui"}, os.Stdout, os.Stderr); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(os.Stdout, "CLI_NEARBY_LIFECYCLE_OK")
+		return
+	}
 	swedavia := mode == "nearby-cli-swedavia" || mode == "nearby-cli-swedavia-slow" || mode == "nearby-cli-swedavia-off"
 	if mode != "nearby-cli" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && !swedavia {
 		t.Skip("PTY CLI smoke helper")

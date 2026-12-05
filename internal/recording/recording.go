@@ -1,0 +1,395 @@
+// Package recording stores nearby snapshots as a versioned NDJSON stream so
+// they can be replayed without network access. Derived assessments are not
+// stored; callers recompute them from the recorded observations.
+package recording
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"runtime/debug"
+	"time"
+
+	"aerolatch/internal/flight"
+)
+
+// Schema identifies the recording format. Replay rejects other versions.
+const Schema = "aerolatch.nearby/v1"
+
+const (
+	kindHeader   = "header"
+	kindSnapshot = "snapshot"
+	kindFooter   = "footer"
+)
+
+// Version is set at build time for release binaries. Development builds fall
+// back to the Go build information or "devel".
+var Version = ""
+
+var (
+	ErrEmpty       = errors.New("recording is empty")
+	ErrNoSnapshots = errors.New("recording contains no snapshots")
+)
+
+// maxLine bounds one NDJSON record. A nearby snapshot is far smaller; this is
+// a corruption guard, not a normal size limit.
+var maxLine = 16 << 20
+
+// AppVersion returns the release version when known, otherwise the Go build
+// information, otherwise "devel".
+func AppVersion() string {
+	if Version != "" {
+		return Version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if version := info.Main.Version; version != "" && version != "(devel)" {
+			return version
+		}
+	}
+	return "devel"
+}
+
+// Header is the first line of a recording.
+type Header struct {
+	Kind       string          `json:"kind"`
+	Schema     string          `json:"schema"`
+	CreatedAt  time.Time       `json:"created_at"`
+	Provider   string          `json:"provider"`
+	Location   flight.Location `json:"location"`
+	RadiusNM   int             `json:"radius_nm"`
+	Interval   string          `json:"interval"`
+	AppVersion string          `json:"app_version,omitempty"`
+}
+
+// Entry is one recorded poll. Seq starts at 1 and increments across the whole
+// recording, including after returning from the nearby detail view.
+type Entry struct {
+	Kind     string                `json:"kind"`
+	Seq      uint64                `json:"seq"`
+	Snapshot flight.NearbySnapshot `json:"snapshot"`
+}
+
+// Footer marks a cleanly finished recording.
+type Footer struct {
+	Kind          string     `json:"kind"`
+	Snapshots     uint64     `json:"snapshots"`
+	LastCheckedAt *time.Time `json:"last_checked_at,omitempty"`
+	Complete      bool       `json:"complete"`
+}
+
+// Metadata supplies the fixed header fields for a new recording.
+type Metadata struct {
+	Provider string
+	Location flight.Location
+	RadiusNM int
+	Interval time.Duration
+}
+
+// Writer appends snapshots to a new recording file. It refuses to overwrite an
+// existing file.
+type Writer struct {
+	file        *os.File
+	buffer      *bufio.Writer
+	header      Header
+	seq         uint64
+	lastChecked time.Time
+	err         error
+	closed      bool
+	aborted     bool
+}
+
+// Create opens path for a new recording and writes the header. The caller owns
+// Close and should call Abort when the surrounding run fails so a clean footer
+// is not written.
+func Create(path string, meta Metadata) (*Writer, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	w := &Writer{
+		file:   file,
+		buffer: bufio.NewWriter(file),
+		header: Header{
+			Kind:       kindHeader,
+			Schema:     Schema,
+			CreatedAt:  time.Now().UTC(),
+			Provider:   meta.Provider,
+			Location:   meta.Location,
+			RadiusNM:   meta.RadiusNM,
+			Interval:   meta.Interval.String(),
+			AppVersion: AppVersion(),
+		},
+	}
+	if err := w.writeLine(w.header); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return w, nil
+}
+
+// Write appends one snapshot. Derived interference assessments are removed so
+// replay always recomputes them from the recorded observations.
+func (w *Writer) Write(snapshot flight.NearbySnapshot) error {
+	if w.closed {
+		return errors.New("recording is closed")
+	}
+	if w.err != nil {
+		return w.err
+	}
+	w.seq++
+	snapshot.Interference = nil
+	entry := Entry{Kind: kindSnapshot, Seq: w.seq, Snapshot: snapshot}
+	if err := w.writeLine(entry); err != nil {
+		w.err = err
+		return err
+	}
+	w.lastChecked = snapshot.CheckedAt
+	return nil
+}
+
+// Abort prevents a clean footer from being written. It does not remove the
+// file; complete snapshots before the failure remain readable.
+func (w *Writer) Abort() { w.aborted = true }
+
+// Close writes the footer after a clean run, then closes the file. A write or
+// flush failure prevents a misleading complete footer.
+func (w *Writer) Close() error {
+	if w.closed {
+		return w.err
+	}
+	w.closed = true
+	if w.err == nil && !w.aborted {
+		footer := Footer{Kind: kindFooter, Snapshots: w.seq, Complete: true}
+		if !w.lastChecked.IsZero() {
+			footer.LastCheckedAt = &w.lastChecked
+		}
+		if err := w.writeLine(footer); err != nil {
+			w.err = err
+		}
+	}
+	if err := w.buffer.Flush(); err != nil && w.err == nil {
+		w.err = err
+	}
+	if err := w.file.Close(); err != nil && w.err == nil {
+		w.err = err
+	}
+	return w.err
+}
+
+func (w *Writer) writeLine(value any) error {
+	line, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	if _, err := w.buffer.Write(line); err != nil {
+		return err
+	}
+	if err := w.buffer.WriteByte('\n'); err != nil {
+		return err
+	}
+	return w.buffer.Flush()
+}
+
+// Reader streams a recording from disk. Snapshots are returned in file order
+// with any stored interference assessment cleared.
+type Reader struct {
+	file        *os.File
+	buffer      *bufio.Reader
+	header      Header
+	interval    time.Duration
+	line        int
+	seq         uint64
+	count       uint64
+	lastChecked time.Time
+	footer      Footer
+	sawFooter   bool
+	eof         bool
+	warnings    []string
+}
+
+// Open reads and validates the recording header.
+func Open(path string) (*Reader, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	r := &Reader{file: file, buffer: bufio.NewReaderSize(file, 64*1024)}
+	line, _, err := r.readLine()
+	if len(bytes.TrimSpace(line)) == 0 {
+		file.Close()
+		if errors.Is(err, io.EOF) {
+			return nil, ErrEmpty
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("recording has no header")
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		file.Close()
+		return nil, err
+	}
+	var header Header
+	if err := json.Unmarshal(line, &header); err != nil {
+		file.Close()
+		return nil, fmt.Errorf("line %d: invalid header: %w", r.line, err)
+	}
+	if header.Kind != kindHeader {
+		file.Close()
+		return nil, fmt.Errorf("line %d: expected a header, found %q", r.line, header.Kind)
+	}
+	if header.Schema != Schema {
+		file.Close()
+		return nil, fmt.Errorf("unsupported recording schema %q; expected %q", header.Schema, Schema)
+	}
+	if header.RadiusNM < 1 || header.RadiusNM > 250 {
+		file.Close()
+		return nil, fmt.Errorf("recording radius %d is outside 1–250 nm", header.RadiusNM)
+	}
+	interval, err := time.ParseDuration(header.Interval)
+	if err != nil || interval < 5*time.Second {
+		file.Close()
+		return nil, fmt.Errorf("recording interval %q is invalid", header.Interval)
+	}
+	r.header, r.interval = header, interval
+	return r, nil
+}
+
+// Header returns the validated recording header.
+func (r *Reader) Header() Header { return r.header }
+
+// Interval returns the parsed polling interval recorded in the header.
+func (r *Reader) Interval() time.Duration { return r.interval }
+
+// Next returns the next snapshot. io.EOF marks the end of a valid stream. A
+// truncated final line or missing footer produces a warning but still returns
+// the complete snapshots before it.
+func (r *Reader) Next() (flight.NearbySnapshot, error) {
+	if r.eof {
+		return flight.NearbySnapshot{}, io.EOF
+	}
+	for {
+		line, terminated, err := r.readLine()
+		if err != nil && !errors.Is(err, io.EOF) {
+			return flight.NearbySnapshot{}, err
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			if errors.Is(err, io.EOF) {
+				return r.finish()
+			}
+			continue
+		}
+		var envelope struct {
+			Kind string `json:"kind"`
+		}
+		if parseErr := json.Unmarshal(line, &envelope); parseErr != nil {
+			if !terminated {
+				r.warnings = append(r.warnings, fmt.Sprintf("line %d is truncated; ignoring the incomplete final record", r.line))
+				return r.finish()
+			}
+			return flight.NearbySnapshot{}, fmt.Errorf("line %d: %w", r.line, parseErr)
+		}
+		switch envelope.Kind {
+		case kindSnapshot:
+			var entry Entry
+			if parseErr := json.Unmarshal(line, &entry); parseErr != nil {
+				if !terminated {
+					r.warnings = append(r.warnings, fmt.Sprintf("line %d is truncated; ignoring the incomplete final record", r.line))
+					return r.finish()
+				}
+				return flight.NearbySnapshot{}, fmt.Errorf("line %d: %w", r.line, parseErr)
+			}
+			if entry.Seq != r.seq+1 {
+				return flight.NearbySnapshot{}, fmt.Errorf("line %d: snapshot sequence %d follows %d", r.line, entry.Seq, r.seq)
+			}
+			if !r.lastChecked.IsZero() && entry.Snapshot.CheckedAt.Before(r.lastChecked) {
+				return flight.NearbySnapshot{}, fmt.Errorf("line %d: snapshot time %s is earlier than the previous snapshot", r.line, entry.Snapshot.CheckedAt.Format(time.RFC3339))
+			}
+			entry.Snapshot.Interference = nil
+			r.seq, r.count = entry.Seq, entry.Seq
+			r.lastChecked = entry.Snapshot.CheckedAt
+			if !terminated {
+				r.warnings = append(r.warnings, "final record has no trailing newline; the recording may be incomplete")
+				r.eof = true
+			}
+			return entry.Snapshot, nil
+		case kindFooter:
+			var footer Footer
+			if parseErr := json.Unmarshal(line, &footer); parseErr != nil {
+				if !terminated {
+					r.warnings = append(r.warnings, fmt.Sprintf("line %d is truncated; ignoring the incomplete final record", r.line))
+					return r.finish()
+				}
+				return flight.NearbySnapshot{}, fmt.Errorf("line %d: %w", r.line, parseErr)
+			}
+			if footer.Snapshots != r.count {
+				return flight.NearbySnapshot{}, fmt.Errorf("line %d: footer reports %d snapshots, read %d", r.line, footer.Snapshots, r.count)
+			}
+			if r.count == 0 {
+				r.eof = true
+				return flight.NearbySnapshot{}, ErrNoSnapshots
+			}
+			if !footer.Complete {
+				r.warnings = append(r.warnings, "recording footer marks the recording incomplete")
+			}
+			r.footer, r.sawFooter, r.eof = footer, true, true
+			return flight.NearbySnapshot{}, io.EOF
+		case kindHeader:
+			return flight.NearbySnapshot{}, fmt.Errorf("line %d: unexpected second header", r.line)
+		default:
+			return flight.NearbySnapshot{}, fmt.Errorf("line %d: unknown record kind %q", r.line, envelope.Kind)
+		}
+	}
+}
+
+func (r *Reader) finish() (flight.NearbySnapshot, error) {
+	r.eof = true
+	if r.count == 0 {
+		return flight.NearbySnapshot{}, ErrNoSnapshots
+	}
+	if !r.sawFooter {
+		r.warnings = append(r.warnings, "recording has no footer; it may be incomplete")
+	}
+	return flight.NearbySnapshot{}, io.EOF
+}
+
+// Complete reports whether a clean footer was read.
+func (r *Reader) Complete() bool { return r.sawFooter && r.footer.Complete }
+
+// Warnings returns non-fatal integrity warnings collected while reading.
+func (r *Reader) Warnings() []string {
+	return append([]string(nil), r.warnings...)
+}
+
+// Close closes the underlying file.
+func (r *Reader) Close() error { return r.file.Close() }
+
+// readLine returns one line without its terminator and whether a newline was
+// present. It bounds memory use for corrupt or hostile files.
+func (r *Reader) readLine() ([]byte, bool, error) {
+	var line []byte
+	for {
+		chunk, err := r.buffer.ReadSlice('\n')
+		if len(line)+len(chunk) > maxLine {
+			return nil, false, fmt.Errorf("line %d exceeds %d bytes", r.line+1, maxLine)
+		}
+		line = append(line, chunk...)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		r.line++
+		if errors.Is(err, io.EOF) {
+			return line, false, io.EOF
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		line = bytes.TrimSuffix(line, []byte("\n"))
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		return line, true, nil
+	}
+}

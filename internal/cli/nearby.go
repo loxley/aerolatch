@@ -20,12 +20,13 @@ import (
 	"aerolatch/internal/interference"
 	"aerolatch/internal/nearby"
 	"aerolatch/internal/provider"
+	"aerolatch/internal/recording"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
 )
 
-func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) error {
+func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (err error) {
 	fs := flag.NewFlagSet("nearby", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	city := fs.String("city", "", "city or postal code to search around (Open-Meteo / GeoNames)")
@@ -42,6 +43,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 	jsonOutput := fs.Bool("json", false, "emit newline-delimited JSON nearby snapshots")
 	tui := fs.Bool("tui", false, "interactive nearby list; Enter tracks a plane, Esc returns")
 	gnssMonitor := fs.Bool("gnss-monitor", false, "compare nearby aircraft navigation reports for possible GNSS interference (experimental)")
+	recordPath := fs.String("record", "", "write nearby snapshots to a new NDJSON recording file")
 	fs.Usage = func() {
 		fmt.Fprint(errOut, "Usage: aerolatch nearby (--city CITY [--country CODE] | --place-id ID | --lat LAT --lon LON) [options]\nDistances are measured from the selected reference point, not a detected device position.\n")
 		fs.PrintDefaults()
@@ -84,6 +86,9 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 	}
 	if *swedaviaMode != "auto" && *swedaviaMode != "off" {
 		return errors.New("--swedavia must be auto or off")
+	}
+	if set["record"] && strings.TrimSpace(*recordPath) == "" {
+		return errors.New("--record requires a file path")
 	}
 	if *tui && (*once || *jsonOutput) {
 		return errors.New("--tui cannot be combined with --once or --json")
@@ -130,13 +135,44 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 	if err != nil {
 		return err
 	}
+	var recorder *recording.Writer
+	if set["record"] {
+		recorder, err = recording.Create(*recordPath, recording.Metadata{
+			Provider: live.Name(), Location: location, RadiusNM: *radius, Interval: *interval,
+		})
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err != nil {
+				recorder.Abort()
+			}
+			if closeErr := recorder.Close(); err == nil {
+				err = closeErr
+			}
+		}()
+	}
 	options := nearby.Options{Location: location, RadiusNM: *radius, Interval: *interval, Once: *once}
 	// One active poller at a time. Preserve ADSB.fi's request spacing when
 	// switching between an area search and an individual aircraft lookup.
 	source := &browsingSource{Live: live}
+	record := func(s flight.NearbySnapshot) error {
+		if recorder != nil {
+			if err := recorder.Write(s); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	scan := func(ctx context.Context, emit func(flight.NearbySnapshot) error) error {
+		emitRecorded := func(s flight.NearbySnapshot) error {
+			if err := record(s); err != nil {
+				return err
+			}
+			return emit(s)
+		}
 		if !*gnssMonitor {
-			return nearby.Run(ctx, source, options, emit)
+			return nearby.Run(ctx, source, options, emitRecorded)
 		}
 		var monitor interference.Monitor
 		return nearby.Run(ctx, source, options, func(s flight.NearbySnapshot) error {
@@ -144,7 +180,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 			if s.Error != "" {
 				s.Interference.Reason = "Nearby feed unavailable; retained fixes are excluded."
 			}
-			return emit(s)
+			return emitRecorded(s)
 		})
 	}
 	if *tui {

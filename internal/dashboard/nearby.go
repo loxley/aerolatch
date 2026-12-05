@@ -25,6 +25,7 @@ type nearbyModel struct {
 	selected, picked         string
 	received, finished, help bool
 	selectionLost            bool
+	detailDisabled           bool
 	styles                   palette
 }
 
@@ -116,7 +117,7 @@ func (m nearbyModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.selected, m.selectionLost = rows[i].Hex, false
 		case "enter":
-			if !m.help && !m.finished && m.received && m.snapshot.Status == "visible" && m.snapshot.Error == "" && m.index(m.rows()) >= 0 {
+			if !m.detailDisabled && !m.help && !m.finished && m.received && m.snapshot.Status == "visible" && m.snapshot.Error == "" && m.index(m.rows()) >= 0 {
 				m.picked = m.selected
 				return m, tea.Quit
 			}
@@ -242,8 +243,12 @@ func (m nearbyModel) View() string {
 	}
 	header := panel("AEROLATCH / NEARBY AIRCRAFT", headerLines, width)
 	if m.help {
+		controls := "↑↓ / j k select · PgUp/PgDn page · Enter track · q quit"
+		if m.detailDisabled {
+			controls = "↑↓ / j k select · PgUp/PgDn page · Enter unavailable in replay · q quit"
+		}
 		help := []string{
-			"↑↓ / j k select · PgUp/PgDn page · Enter track · q quit",
+			controls,
 			"Esc in detail returns here; close detail help first.",
 			"Sorted by horizontal distance from the fixed search centre.",
 			"Bearing is from the centre, clockwise from true north.",
@@ -326,6 +331,9 @@ func (m nearbyModel) View() string {
 		attribution += " · Location: Open-Meteo / GeoNames"
 	}
 	keys := "↑↓ select · Enter track · ? help · q / Ctrl+C quit"
+	if m.detailDisabled {
+		keys = "↑↓ select · Enter unavailable · ? help · q / Ctrl+C quit"
+	}
 	if s.Interference != nil && ansi.StringWidth(keys) > width {
 		keys = "↑↓ select · Enter · ? help · q quit"
 	}

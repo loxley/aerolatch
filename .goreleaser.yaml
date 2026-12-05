@@ -18,6 +18,7 @@ builds:
       - -trimpath
     ldflags:
       - -s -w
+      - -X aerolatch/internal/recording.Version={{.Version}}
 
 archives:
   - ids: [aerolatch]

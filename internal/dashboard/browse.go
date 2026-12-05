@@ -39,6 +39,7 @@ func Browse(ctx context.Context, input io.Reader, output io.Writer, initial flig
 	defer cancel()
 	requests := make(chan browserRequest, 1)
 	m := browserModel{nearby: newNearbyModel(initial, interval, output), initial: initial, interval: interval, output: output, generation: 1}
+	m.nearby.detailDisabled = track == nil
 	m.transition = func(req browserRequest) tea.Cmd {
 		return func() tea.Msg {
 			select {
@@ -162,8 +163,10 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.detail.returnToNearby {
 			selected := m.nearby.selected
 			width, height := m.nearby.width, m.nearby.height
+			disabled := m.nearby.detailDisabled
 			m.nearby = newNearbyWithPalette(m.initial, m.interval, m.nearby.styles)
 			m.nearby.selected, m.nearby.width, m.nearby.height = selected, width, height
+			m.nearby.detailDisabled = disabled
 			m.detailMode = false
 			m.generation++
 			return m, m.transition(browserRequest{generation: m.generation})

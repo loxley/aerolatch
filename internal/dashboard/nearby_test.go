@@ -88,6 +88,22 @@ func TestNearbyLayoutsAndHistoricalResults(t *testing.T) {
 	}
 }
 
+func TestNearbyReplayDisablesDetailNavigation(t *testing.T) {
+	now := time.Now().UTC()
+	s := nearbyFixture(now)
+	m := newNearbyModel(s, 10*time.Second, io.Discard)
+	m.detailDisabled = true
+	m = updateNearby(m, nearbyMsg(s))
+	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.picked != "" {
+		t.Fatal("replay selected an aircraft for tracking")
+	}
+	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "Enter unavailable in replay") {
+		t.Fatalf("replay help did not explain the disabled action: %s", view)
+	}
+}
+
 func TestNearbyGNSSMonitorStatusEvidenceAndExpiry(t *testing.T) {
 	now := time.Now().UTC()
 	s := nearbyFixture(now)

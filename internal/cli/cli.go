@@ -29,8 +29,9 @@ const usage = `Usage:
   aerolatch track --registration REGISTRATION [options]
   aerolatch departures AIRPORT [--date YYYY-MM-DD] [--json]
   aerolatch arrivals AIRPORT [--date YYYY-MM-DD] [--json]
-  aerolatch nearby --city CITY [--country CODE] [--radius NM] [--tui] [--gnss-monitor]
-  aerolatch nearby --lat LAT --lon LON [--radius NM] [--once] [--json] [--gnss-monitor]
+  aerolatch nearby --city CITY [--country CODE] [--radius NM] [--tui] [--gnss-monitor] [--record FILE]
+  aerolatch nearby --lat LAT --lon LON [--radius NM] [--once] [--json] [--gnss-monitor] [--record FILE]
+  aerolatch replay FILE [--plain|--json|--tui|--summary] [--gnss-monitor] [--speed N]
 
 Examples:
   aerolatch track D85373
@@ -46,6 +47,8 @@ Examples:
   aerolatch departures ARN --date 2026-10-21
   aerolatch track D84487 --origin ARN --date 2026-10-21 --tui
   aerolatch nearby --city Stockholm --country SE --radius 25 --tui
+  aerolatch nearby --city Stockholm --country SE --record stockholm.ndjson
+  aerolatch replay stockholm.ndjson --summary
 
 Free live data: adsbdb, ADSB.lol or ADSB.fi. Optional airport data: SWEDAVIA_API_KEY.
 Route mappings are reference data; codeshares and operational callsigns may differ.
@@ -63,6 +66,9 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if args[0] != "track" {
 		if args[0] == "nearby" {
 			return nearbyCommand(ctx, args[1:], out, errOut)
+		}
+		if args[0] == "replay" {
+			return replayCommand(ctx, args[1:], out, errOut)
 		}
 		if args[0] == "departures" || args[0] == "arrivals" {
 			return boardCommand(ctx, args, out, errOut)

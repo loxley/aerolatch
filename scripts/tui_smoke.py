@@ -15,11 +15,12 @@ import time
 
 
 class Terminal:
-    def __init__(self, binary, mode, cycles=1, returns=True):
+    def __init__(self, binary, mode, cycles=1, returns=True, sessions=2):
         self.output = bytearray()
         self.answered = 0
         self.queries_allowed = True
         self.status = None
+        self.sessions = sessions
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
         self.original = termios.tcgetattr(slave)
@@ -87,9 +88,9 @@ class Terminal:
         self.pump()
         assert b"CLI_NEARBY_LIFECYCLE_OK" in self.output, bytes(self.output)
         assert termios.tcgetattr(self.master) == self.original, "TTY settings not restored"
-        # One picker session, followed by one browser session, regardless of switches.
-        assert self.output.count(b"\x1b[?1049h") == 2, "View switch restarted terminal"
-        assert self.output.count(b"\x1b[?1049l") == 2, "Alternate screen not restored"
+        # Each scenario owns a fixed number of full-screen sessions regardless of switches.
+        assert self.output.count(b"\x1b[?1049h") == self.sessions, "View switch restarted terminal"
+        assert self.output.count(b"\x1b[?1049l") == self.sessions, "Alternate screen not restored"
 
     def close(self):
         if self.status is None:
@@ -150,6 +151,18 @@ def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
         terminal.close()
 
 
+def replay_scenario(binary, name):
+    terminal = Terminal(binary, "nearby-replay", sessions=1)
+    try:
+        terminal.wait(b"NEARBY AIRCRAFT")
+        terminal.queries_allowed = False
+        terminal.wait(b"REPLAY1")
+        terminal.finish()
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, help="compiled internal/cli test binary")
@@ -163,6 +176,7 @@ def main():
     scenario(binary, "SFT/ARN airport arrival after ADS-B loss; shared board cache", "nearby-cli-swedavia", cycles=2)
     scenario(binary, "Esc during a stalled authenticated airport request", "nearby-cli-swedavia-slow")
     scenario(binary, "exported key with explicit Swedavia opt-out", "nearby-cli-swedavia-off")
+    replay_scenario(binary, "recorded nearby replay without network access")
 
 
 if __name__ == "__main__":
