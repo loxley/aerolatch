@@ -137,6 +137,53 @@ func TestProviderAttributionInOutputAndFailures(t *testing.T) {
 	}
 }
 
+func TestTrackNavigationOutput(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	now := time.Now().UTC()
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := fmt.Sprintf(`{"ac":[{"hex":"abc001","t":"A320","lat":59.33,"lon":18.07,"seen":0,"seen_pos":120,
+			"nic":0,"rc":0,"nac_p":null,"sil":3,"sil_type":"perhour","version":0,"type":"mlat","mlat":["lat","lon"]}],"now":%d}`, now.UnixMilli())
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
+	})
+	args := []string{"track", "--hex", "abc001", "--once"}
+	var out bytes.Buffer
+	if err := Run(context.Background(), args, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Feed navigation (stale fix): NIC 0", "containment radius unknown (Rc 0)", "SIL 3", `SIL basis "perhour"`, "ADS-B v0", `report type "mlat"`} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("plain output missing %q:\n%s", want, &out)
+		}
+	}
+	out.Reset()
+	if err := Run(context.Background(), append(args, "--json"), &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var snapshot struct {
+		Aircraft []struct {
+			Type       string                     `json:"type"`
+			Navigation map[string]json.RawMessage `json:"navigation_integrity"`
+		} `json:"aircraft"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &snapshot); err != nil || len(snapshot.Aircraft) != 1 {
+		t.Fatalf("unexpected snapshot: %v: %s", err, &out)
+	}
+	a := snapshot.Aircraft[0]
+	want := map[string]string{
+		"nic": "0", "rc_m": "0", "sil": "3", "sil_type": `"perhour"`,
+		"adsb_version": "0", "report_type": `"mlat"`, "mlat_fields": `["lat","lon"]`,
+	}
+	if a.Type != "A320" || len(a.Navigation) != len(want) {
+		t.Fatalf("unexpected aircraft model or navigation fields: %s", &out)
+	}
+	for key, value := range want {
+		if got := string(a.Navigation[key]); got != value {
+			t.Errorf("navigation %s = %s, want %s", key, got, value)
+		}
+	}
+}
+
 func TestUnknownProviderRejectedBeforeNetworkRequests(t *testing.T) {
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })

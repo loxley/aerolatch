@@ -226,6 +226,54 @@ func renderAircraft(b *strings.Builder, a flight.Aircraft, now time.Time) {
 		fmt.Fprintln(b, "Position: unavailable")
 	}
 	fmt.Fprintf(b, "Last contact: %s\nPosition updated: %s\n", timestamp(a.LastContact, now), timestamp(a.PositionUpdated, now))
+	if n := a.Navigation; n != nil {
+		label := "Feed navigation"
+		switch {
+		case a.PositionUpdated == nil:
+			label += " (no timed fix)"
+		case now.Sub(*a.PositionUpdated) > 90*time.Second:
+			label += " (stale fix)"
+		case a.PositionUpdated.After(now.Add(5 * time.Second)):
+			label += " (fix ahead of clock)"
+		}
+		fmt.Fprintf(b, "%s: %s\n", label, navigationSummary(n))
+	}
+}
+
+func navigationSummary(n *flight.NavigationIntegrity) string {
+	var parts []string
+	if n.NIC != nil {
+		parts = append(parts, fmt.Sprintf("NIC %d", *n.NIC))
+	}
+	if n.RadiusM != nil {
+		radius := fmt.Sprintf("containment radius %d m", *n.RadiusM)
+		if *n.RadiusM == 0 {
+			radius = "containment radius unknown (Rc 0)"
+		}
+		parts = append(parts, radius)
+	}
+	if n.NACp != nil {
+		parts = append(parts, fmt.Sprintf("NACp %d", *n.NACp))
+	}
+	if n.SIL != nil {
+		parts = append(parts, fmt.Sprintf("SIL %d", *n.SIL))
+	}
+	if n.SILType != "" {
+		parts = append(parts, fmt.Sprintf("SIL basis %q", n.SILType))
+	}
+	if n.ADSBVersion != nil {
+		parts = append(parts, fmt.Sprintf("ADS-B v%d", *n.ADSBVersion))
+	}
+	if n.ReportType != "" {
+		parts = append(parts, fmt.Sprintf("report type %q", n.ReportType))
+	}
+	if len(n.MLATFields) > 0 {
+		parts = append(parts, fmt.Sprintf("MLAT fields %q", strings.Join(n.MLATFields, ", ")))
+	}
+	if len(n.TISBFields) > 0 {
+		parts = append(parts, fmt.Sprintf("TIS-B fields %q", strings.Join(n.TISBFields, ", ")))
+	}
+	return strings.Join(parts, " | ")
 }
 
 func calculatedNumber(reported *float64, calculated *flight.CalculatedMeasurement, unit string) string {

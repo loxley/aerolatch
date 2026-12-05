@@ -255,6 +255,47 @@ func TestProviderStringsCannotInjectTerminalControls(t *testing.T) {
 	}
 }
 
+func TestNavigationSummaryAndEvidenceDetails(t *testing.T) {
+	at := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	s := fixture(at)
+	s.Aircraft[0].Navigation = &flight.NavigationIntegrity{
+		NIC: ptr(8), RadiusM: ptr(186), NACp: ptr(9), SIL: ptr(3), SILType: "perhour",
+		ADSBVersion: ptr(2), ReportType: "adsb_icao\x1b[2J", MLATFields: []string{"gs"}, TISBFields: []string{"track"},
+	}
+	m := newModel(flight.Snapshot{}, 30*time.Second, io.Discard)
+	m = apply(m, tea.WindowSizeMsg{Width: 38, Height: 24})
+	m = apply(m, snapshotMsg(s))
+	view := ansi.Strip(m.View())
+	for _, want := range []string{"Nav: NIC 8", "Rc 186 m", "NACp 9"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("compact view missing %q:\n%s", want, view)
+		}
+	}
+	for _, line := range strings.Split(view, "\n") {
+		if ansi.StringWidth(line) > 38 {
+			t.Fatal("navigation summary overflowed terminal width")
+		}
+	}
+	help := m.help(100)
+	for _, want := range []string{"FEED NAVIGATION", "SIL: 3", "SIL basis: perhour", "ADS-B version: 2", "Report type: adsb_icao", "MLAT fields: gs", "TIS-B fields: track", "no separate field timestamps"} {
+		if !strings.Contains(ansi.Strip(help), want) {
+			t.Errorf("evidence details missing %q:\n%s", want, help)
+		}
+	}
+	if strings.Contains(help, "\x1b[2J") {
+		t.Fatal("navigation metadata injected a terminal control")
+	}
+	m = apply(m, tickMsg(at.Add(100*time.Second)))
+	if !strings.Contains(m.help(100), "FEED NAVIGATION / STALE FIX") {
+		t.Fatal("stale navigation metadata was not labelled")
+	}
+	s.Status, s.LastObserved, s.Aircraft = "not_visible", s.Aircraft, nil
+	m = apply(m, snapshotMsg(s))
+	if !strings.Contains(m.help(100), "FEED NAVIGATION / LAST OBSERVATION") {
+		t.Fatal("retained navigation metadata was not labelled")
+	}
+}
+
 func calculatedFixtures(base time.Time) []flight.Snapshot {
 	var processor kinematics.Processor
 	var frames []flight.Snapshot

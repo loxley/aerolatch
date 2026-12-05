@@ -195,15 +195,86 @@ func (m model) telemetry(width int) string {
 	if calculatedSpeedSeries(m.points, columns) {
 		speedLabel = "SPD~"
 	}
-	return m.panel(title, []string{
+	lines := []string{
 		aircraft,
 		"Altitude: " + m.styles.accent.Render(altitude),
 		"Speed: " + speed + " · Track: " + track,
 		"Vertical: " + rate,
+	}
+	if a != nil && a.Navigation != nil {
+		summary := navigationSummary(a.Navigation)
+		if summary == "" {
+			summary = "details under ?"
+		}
+		lines = append(lines, strings.Split(ansi.Wrap("Nav: "+summary, width-4, "·"), "\n")...)
+	}
+	lines = append(lines,
 		m.styles.dim.Render("Distinct fixes · gap / ~ calc"),
-		"ALT " + m.styles.good.Render(sparkline(m.points, columns, true)),
-		speedLabel + m.styles.accent.Render(sparkline(m.points, columns, false)),
-	}, width)
+		"ALT "+m.styles.good.Render(sparkline(m.points, columns, true)),
+		speedLabel+m.styles.accent.Render(sparkline(m.points, columns, false)),
+	)
+	return m.panel(title, lines, width)
+}
+
+func navigationSummary(n *flight.NavigationIntegrity) string {
+	var parts []string
+	if n.NIC != nil {
+		parts = append(parts, fmt.Sprintf("NIC %d", *n.NIC))
+	}
+	if n.RadiusM != nil {
+		radius := fmt.Sprintf("Rc %d m", *n.RadiusM)
+		if *n.RadiusM == 0 {
+			radius = "Rc 0 (unknown)"
+		}
+		parts = append(parts, radius)
+	}
+	if n.NACp != nil {
+		parts = append(parts, fmt.Sprintf("NACp %d", *n.NACp))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (m model) navigationDetails(n *flight.NavigationIntegrity, retained bool) []string {
+	title := "FEED NAVIGATION"
+	switch state := m.state(); {
+	case retained:
+		title += " / LAST OBSERVATION"
+	case state == "STALE":
+		title += " / STALE FIX"
+	case state == "VISIBLE / NO FIX":
+		title += " / NO TIMED FIX"
+	case state == "CLOCK SKEW":
+		title += " / FIX AHEAD OF CLOCK"
+	case m.finished:
+		title += " / TRACKING STOPPED"
+	}
+	lines := []string{title}
+	if summary := navigationSummary(n); summary != "" {
+		lines = append(lines, summary)
+	}
+	if n.SIL != nil {
+		lines = append(lines, fmt.Sprintf("SIL: %d", *n.SIL))
+	}
+	if n.SILType != "" {
+		lines = append(lines, "SIL basis: "+clean(n.SILType))
+	}
+	if n.ADSBVersion != nil {
+		lines = append(lines, fmt.Sprintf("ADS-B version: %d", *n.ADSBVersion))
+	}
+	if n.ReportType != "" {
+		lines = append(lines, "Report type: "+clean(n.ReportType))
+	}
+	if len(n.MLATFields) > 0 {
+		lines = append(lines, "MLAT fields: "+clean(strings.Join(n.MLATFields, ", ")))
+	}
+	if len(n.TISBFields) > 0 {
+		lines = append(lines, "TIS-B fields: "+clean(strings.Join(n.TISBFields, ", ")))
+	}
+	return append(lines,
+		"NIC: integrity category (0 = unknown); Rc: containment radius, not measured error.",
+		"NACp: position accuracy category; SIL: Source Integrity Level.",
+		"Feed metadata has no separate field timestamps.",
+		"ADS-B integrity does not establish MLAT or other non-ADS-B position quality.")
 }
 
 func (m model) arrivalPanel(width int) string {
@@ -385,7 +456,10 @@ func (m model) help(width int) string {
 			lines = append(lines, "Calculated ETA inputs: "+strings.Join(e.CalculatedInputs, ", "))
 		}
 	}
-	if a, _ := m.aircraft(); a != nil {
+	if a, retained := m.aircraft(); a != nil {
+		if a.Navigation != nil {
+			lines = append(lines, m.navigationDetails(a.Navigation, retained)...)
+		}
 		lines = append(lines, "MEASUREMENT SOURCES (~ = calculated; SPD~ includes calculated speed points)")
 		var c flight.CalculatedKinematics
 		if a.Calculated != nil {

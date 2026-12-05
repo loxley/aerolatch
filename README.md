@@ -266,6 +266,10 @@ Dashboard values carry `~`, `SPD~` marks calculated speed in a chart, and `?` sh
 per-value calculation windows and methods. JSON retains raw fields and adds a
 separate `calculated` object. See [measurement rules and provenance](docs/measurements.md).
 
+Tracking also displays [feed navigation integrity and provenance](docs/measurements.md#feed-navigation-integrity),
+when available. Use `?` in the tracking dashboard or in a nearby aircraft’s
+detail view to inspect all reported fields.
+
 ### Radar dashboard
 
 Add **`--tui`** for an interactive, full-screen single-flight dashboard with
