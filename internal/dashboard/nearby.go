@@ -3,6 +3,7 @@ package dashboard
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type nearbyMsg flight.NearbySnapshot
@@ -104,9 +106,9 @@ func (m nearbyModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			case "down", "j":
 				i = min(len(rows)-1, i+1)
 			case "pgup":
-				i = max(0, i-max(1, m.height-12))
+				i = max(0, i-m.pageSize())
 			case "pgdown":
-				i = min(len(rows)-1, max(0, i)+max(1, m.height-12))
+				i = min(len(rows)-1, max(0, i)+m.pageSize())
 			case "home":
 				i = 0
 			case "end":
@@ -130,6 +132,75 @@ func nearbyCallsign(a flight.Aircraft) string {
 		}
 	}
 	return "unknown"
+}
+
+func (m nearbyModel) pageSize() int {
+	height := m.height - 12
+	if m.snapshot.Interference != nil {
+		height--
+	}
+	return max(1, height)
+}
+
+func (m nearbyModel) interferenceStatus(width int) (string, []string) {
+	a := m.snapshot.Interference
+	state, reason := a.State, a.Reason
+	contributing, comparable := a.Degraded, a.Comparable
+	if state == flight.InterferencePossible {
+		contributing = a.Cluster
+	}
+	current := !m.finished && (a.ValidUntil == nil || !m.now.After(*a.ValidUntil))
+	if !current {
+		state, reason = flight.InterferenceInsufficient, "Nearby assessment is no longer current."
+		contributing, comparable = 0, 0
+	}
+	label := state.Label()
+	if state != flight.InterferencePossible {
+		label = "GNSS: " + label
+	}
+	summary := fmt.Sprintf("%s (experimental) · %d/%d", label, contributing, comparable)
+	if ansi.StringWidth(summary) > width {
+		summary = fmt.Sprintf("%s (exp) · %d/%d", label, contributing, comparable)
+	}
+	if ansi.StringWidth(summary) > width {
+		switch state {
+		case flight.InterferencePossible:
+			summary = fmt.Sprintf("GNSS? (exp) · %d/%d", contributing, comparable)
+		case flight.InterferenceDegradation:
+			summary = fmt.Sprintf("GNSS drops (exp) · %d/%d", contributing, comparable)
+		case flight.InterferenceNone:
+			summary = "GNSS (exp): no sustained drops"
+		default:
+			summary = "GNSS (exp): insufficient data"
+		}
+	}
+	if !m.help {
+		return summary, nil
+	}
+	details := []string{"Feed pattern; cause unknown."}
+	if !current || a.WindowTo.IsZero() {
+		return summary, append(details, reason)
+	}
+	details = append(details, fmt.Sprintf("Aircraft: %d seen · %d eligible", a.Observed, a.Eligible),
+		fmt.Sprintf("Window: %s–%sZ", a.WindowFrom.Format("15:04:05"), a.WindowTo.Format("15:04:05")))
+	shown := 0
+	for _, e := range a.Evidence {
+		if state == flight.InterferencePossible && !e.InCluster {
+			continue
+		}
+		if shown == 3 {
+			details = append(details, "See --json for all evidence.")
+			break
+		}
+		var row strings.Builder
+		row.WriteString(clean(e.Hex))
+		for _, change := range e.Changes {
+			fmt.Fprintf(&row, " · %s %d→%d", clean(change.Field), change.Baseline, change.Current)
+		}
+		details = append(details, row.String())
+		shown++
+	}
+	return summary, append(details, reason)
 }
 
 func (m nearbyModel) View() string {
@@ -158,13 +229,20 @@ func (m nearbyModel) View() string {
 	if m.received {
 		fetched = age(&s.CheckedAt, m.now)
 	}
-	header := panel("AEROLATCH / NEARBY AIRCRAFT", []string{
+	headerLines := []string{
 		clean(s.Location.Label()) + fmt.Sprintf(" · Radius: %d nm", s.RadiusNM),
 		fmt.Sprintf("%.5f, %.5f · %s", s.Location.Latitude, s.Location.Longitude, reference),
 		clean(s.Source) + " · " + state + " · fetched " + fetched,
-	}, width)
+	}
+	var gnssDetails []string
+	if s.Interference != nil {
+		var summary string
+		summary, gnssDetails = m.interferenceStatus(width - 4)
+		headerLines = append(headerLines, summary)
+	}
+	header := panel("AEROLATCH / NEARBY AIRCRAFT", headerLines, width)
 	if m.help {
-		body := panel("NEARBY HELP", []string{
+		help := []string{
 			"↑↓ / j k select · PgUp/PgDn page · Enter track · q quit",
 			"Esc in detail returns here; close detail help first.",
 			"Sorted by horizontal distance from the fixed search centre.",
@@ -176,7 +254,12 @@ func (m nearbyModel) View() string {
 			"Reference routes resolve in the background; not confirmed dated flights.",
 			"Open-Meteo https://open-meteo.com · GeoNames https://geonames.org",
 			"ADSB.fi https://adsb.fi · ADSB.lol https://adsb.lol",
-		}, width)
+		}
+		if len(gnssDetails) > 0 {
+			help = slices.Insert(help, 1, gnssDetails...)
+			help = help[:min(len(help), m.height-len(headerLines)-5)]
+		}
+		body := panel("NEARBY HELP", help, width)
 		return bounded(header+"\n"+body+"\n? / Esc close help · q quit", m.width, m.height)
 	}
 	columns := "  CALLSIGN  TYPE    DISTANCE  BEARING    ALTITUDE    SPEED  FIX AGE"
@@ -184,7 +267,7 @@ func (m nearbyModel) View() string {
 		columns = "  CALLSIGN DISTANCE BEARING ALTITUDE"
 	}
 	lines := []string{m.styles.dim.Render(columns)}
-	count := max(1, m.height-12)
+	count := m.pageSize()
 	index := m.index(rows)
 	offset := max(0, index-count+1)
 	for i := offset; i < min(len(rows), offset+count); i++ {
@@ -243,5 +326,8 @@ func (m nearbyModel) View() string {
 		attribution += " · Location: Open-Meteo / GeoNames"
 	}
 	keys := "↑↓ select · Enter track · ? help · q / Ctrl+C quit"
+	if s.Interference != nil && ansi.StringWidth(keys) > width {
+		keys = "↑↓ select · Enter · ? help · q quit"
+	}
 	return bounded(header+"\n"+body+"\n"+fit(attribution, width)+"\n"+fit(keys, width), m.width, m.height)
 }

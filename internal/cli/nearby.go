@@ -17,6 +17,7 @@ import (
 	"aerolatch/internal/dashboard"
 	"aerolatch/internal/flight"
 	"aerolatch/internal/geo"
+	"aerolatch/internal/interference"
 	"aerolatch/internal/nearby"
 	"aerolatch/internal/provider"
 
@@ -40,6 +41,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 	once := fs.Bool("once", false, "print one result and exit")
 	jsonOutput := fs.Bool("json", false, "emit newline-delimited JSON nearby snapshots")
 	tui := fs.Bool("tui", false, "interactive nearby list; Enter tracks a plane, Esc returns")
+	gnssMonitor := fs.Bool("gnss-monitor", false, "compare nearby aircraft navigation reports for possible GNSS interference (experimental)")
 	fs.Usage = func() {
 		fmt.Fprint(errOut, "Usage: aerolatch nearby (--city CITY [--country CODE] | --place-id ID | --lat LAT --lon LON) [options]\nDistances are measured from the selected reference point, not a detected device position.\n")
 		fs.PrintDefaults()
@@ -132,22 +134,36 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 	// One active poller at a time. Preserve ADSB.fi's request spacing when
 	// switching between an area search and an individual aircraft lookup.
 	source := &browsingSource{Live: live}
+	scan := func(ctx context.Context, emit func(flight.NearbySnapshot) error) error {
+		if !*gnssMonitor {
+			return nearby.Run(ctx, source, options, emit)
+		}
+		var monitor interference.Monitor
+		return nearby.Run(ctx, source, options, func(s flight.NearbySnapshot) error {
+			s.Interference = monitor.Observe(s.CheckedAt, s.Aircraft)
+			if s.Error != "" {
+				s.Interference.Reason = "Nearby feed unavailable; retained fixes are excluded."
+			}
+			return emit(s)
+		})
+	}
 	if *tui {
 		inspectionOptions := nearbyInspectionOptions(client, *swedaviaMode)
-		return dashboard.Browse(ctx, os.Stdin, out,
-			flight.NearbySnapshot{Location: location, RadiusNM: *radius, Source: live.Name()}, *interval,
-			func(ctx context.Context, emit func(flight.NearbySnapshot) error) error {
-				return nearby.Run(ctx, source, options, emit)
-			}, func(ctx context.Context, selection flight.Selection, emit func(flight.Snapshot) error) error {
+		initial := flight.NearbySnapshot{Location: location, RadiusNM: *radius, Source: live.Name()}
+		if *gnssMonitor {
+			initial.Interference = &flight.InterferenceAssessment{State: flight.InterferenceInsufficient, Reason: "Awaiting the first nearby poll."}
+		}
+		return dashboard.Browse(ctx, os.Stdin, out, initial, *interval,
+			scan, func(ctx context.Context, selection flight.Selection, emit func(flight.Snapshot) error) error {
 				resolver := provider.Resolver{Client: client, BaseURL: "https://api.adsbdb.com"}
 				return nearby.Inspect(ctx, source, resolver, selection, *interval, emit, inspectionOptions)
 			})
 	}
 	if *jsonOutput {
 		encoder := json.NewEncoder(out)
-		return nearby.Run(ctx, source, options, func(s flight.NearbySnapshot) error { return encoder.Encode(s) })
+		return scan(ctx, func(s flight.NearbySnapshot) error { return encoder.Encode(s) })
 	}
-	return nearby.Run(ctx, source, options, func(s flight.NearbySnapshot) error { return renderNearby(out, s) })
+	return scan(ctx, func(s flight.NearbySnapshot) error { return renderNearby(out, s) })
 }
 
 // One credential-scoped client/cache per browser session, shared by all selected
@@ -234,6 +250,13 @@ func renderNearby(out io.Writer, s flight.NearbySnapshot) error {
 		fmt.Fprint(&b, " — https://adsb.fi")
 	}
 	fmt.Fprintf(&b, " | Status: %s | %d excluded fixes\n", s.Status, s.Excluded)
+	if a := s.Interference; a != nil {
+		fmt.Fprintf(&b, "GNSS monitor: %s (experimental) · ", a.State.Label())
+		if a.Cluster > 0 {
+			fmt.Fprintf(&b, "%d overlapping · ", a.Cluster)
+		}
+		fmt.Fprintf(&b, "%d sustained / %d comparable · %s %s\n", a.Degraded, a.Comparable, a.Reason, a.Caveat)
+	}
 	rows := s.Aircraft
 	if s.Error != "" {
 		fmt.Fprintf(&b, "Feed error: %s\n", nearbyText(s.Error))

@@ -73,6 +73,9 @@ func TestNearbyCLIResolvesOnceAndUsesProviderAreaEndpoints(t *testing.T) {
 			if locations != tc.locationRequests || areas != 1 || len(snapshot.Aircraft) != 1 || snapshot.Status != "visible" || snapshot.RadiusNM != 25 {
 				t.Fatalf("incorrect lookups or snapshot: locations=%d, areas=%d, %+v", locations, areas, snapshot)
 			}
+			if strings.Contains(out.String(), `"interference"`) {
+				t.Fatal("GNSS monitor changed JSON without being enabled")
+			}
 			if snapshot.Aircraft[0].GroundSpeed == nil || *snapshot.Aircraft[0].GroundSpeed != 0 {
 				t.Fatalf("reported zero speed lost: %v", snapshot.Aircraft[0].GroundSpeed)
 			}
@@ -86,6 +89,51 @@ func TestNearbyCLIResolvesOnceAndUsesProviderAreaEndpoints(t *testing.T) {
 				t.Fatalf("unexpected stderr: %s", &stderr)
 			}
 		})
+	}
+}
+
+func TestNearbyGNSSMonitorCLIUsesExistingPollAndStartsWithInsufficientData(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	requests := 0
+	status := http.StatusOK
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if r.URL.Host != "api.adsb.lol" || r.URL.Path != "/v2/point/0/0/25" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		report := `{"hex":"%s","lat":0,"lon":0,"seen":1,"seen_pos":1,"nac_p":11,"type":"adsb_icao"}`
+		body := fmt.Sprintf(`{"ac":[%s,%s,%s],"now":%d}`, fmt.Sprintf(report, "abc001"),
+			fmt.Sprintf(report, "abc002"), fmt.Sprintf(report, "abc003"), time.Now().UnixMilli())
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
+	})
+	args := []string{"nearby", "--lat", "0", "--lon", "0", "--once", "--gnss-monitor"}
+	var out bytes.Buffer
+	if err := Run(context.Background(), append(args, "--json"), &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var snapshot flight.NearbySnapshot
+	if err := json.Unmarshal(out.Bytes(), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if a := snapshot.Interference; a == nil || a.State != flight.InterferenceInsufficient ||
+		a.Observed != 3 || a.Eligible != 3 || a.Comparable != 0 || !a.WindowTo.Equal(snapshot.CheckedAt) {
+		t.Fatalf("bad one-shot JSON assessment: %s", out.String())
+	}
+	out.Reset()
+	if err := Run(context.Background(), args, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "GNSS monitor: Insufficient data (experimental)") {
+		t.Fatalf("missing plain monitor summary: %s", out.String())
+	}
+	out.Reset()
+	status = http.StatusTooManyRequests
+	if err := Run(context.Background(), args, &out, io.Discard); err == nil {
+		t.Fatal("monitor swallowed the nearby feed error")
+	}
+	if !strings.Contains(out.String(), "Nearby feed unavailable; retained fixes are excluded.") || requests != 3 {
+		t.Fatalf("unexpected requests or error assessment: requests=%d, output=%s", requests, out.String())
 	}
 }
 

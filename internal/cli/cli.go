@@ -29,8 +29,8 @@ const usage = `Usage:
   aerolatch track --registration REGISTRATION [options]
   aerolatch departures AIRPORT [--date YYYY-MM-DD] [--json]
   aerolatch arrivals AIRPORT [--date YYYY-MM-DD] [--json]
-  aerolatch nearby --city CITY [--country CODE] [--radius NM] [--tui]
-  aerolatch nearby --lat LAT --lon LON [--radius NM] [--once] [--json]
+  aerolatch nearby --city CITY [--country CODE] [--radius NM] [--tui] [--gnss-monitor]
+  aerolatch nearby --lat LAT --lon LON [--radius NM] [--once] [--json] [--gnss-monitor]
 
 Examples:
   aerolatch track D85373

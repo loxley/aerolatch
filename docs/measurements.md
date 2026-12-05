@@ -140,3 +140,55 @@ The position timestamp applies to the fix, not to all accompanying metadata:
 the feeds do not provide independent timestamps for each integrity field. These
 fields are informational. They do not change tracking, ETA, or landing
 assessment, and they cannot establish GNSS jamming or spoofing.
+
+## Experimental nearby GNSS monitor
+
+`nearby --gnss-monitor` compares navigation reports already collected by nearby
+polling. It works in plain, TUI, and JSON modes and makes no additional requests.
+The history is in memory for the current nearby run. Entering aircraft detail
+pauses area polling; returning to the list starts a new baseline. A `--once`
+result always has insufficient data. Use the default 10-second polling interval
+or a similar cadence: polls more than two minutes apart cannot confirm a drop.
+
+- Use fresh, timed `adsb_icao` fixes with NIC or NACp. Fixes ahead of the local
+  clock and positions explicitly attributed to MLAT/TIS-B do not contribute.
+  An attribution for an unrelated field (such as speed) does not exclude the
+  position. If an integrity field itself is attributed to MLAT/TIS-B, ignore it.
+- Compare each field to the same aircraft's best previous report in the past
+  ten minutes: highest NIC and NACp, smallest positive containment radius.
+  With no comparable baseline, an aircraft does not count towards the minimum.
+  Missing values and a radius of zero do not count as a drop. An explicit NIC
+  or NACp of zero can count as a drop from a positive baseline.
+- Initial thresholds are a NIC drop of at least two categories, a NACp drop of
+  at least three, or a containment radius at least twice the baseline and at
+  least 500 m. A drop in the same field must persist on distinct fixes from
+  separate polls spanning at least 20 seconds. Duplicate fixes do not extend
+  evidence. Recovery, an unusable or absent report, or a feed gap breaks the
+  affected evidence interval. Retained rows from failed polls do not contribute.
+- The monitor checks for a common overlap among sustained drops across at
+  least three aircraft inside the last 120 seconds. History is capped at 256
+  aircraft; new aircraft are admitted in nearby list order as capacity allows.
+  Aircraft without usable reports for over five minutes are dropped from history.
+
+The optional JSON `interference` object contains these states:
+
+| State | Meaning |
+|---|---|
+| `insufficient_data` | Fewer than three aircraft have comparable baselines and current reports. |
+| `no_degradation` | Enough comparable aircraft, with no sustained drops observed. This does not establish that the area is free of interference. |
+| `degradation_observed` | Sustained drops without a common overlap across three aircraft. |
+| `possible_interference` | Sustained drops overlap across at least three aircraft. The cause is unknown. |
+
+JSON includes the observation window, aircraft counts, and sustained evidence:
+each aircraft's hex, degraded fix times, field values versus baseline, and
+whether it was part of the largest overlapping group. `valid_until`, when
+present, is the earliest time a comparable fix or contact ages out; the TUI
+also clears the current assessment when polling stops. Press `?` on the nearby
+list for a compact evidence summary.
+
+The thresholds are experimental and have not been calibrated against real
+multi-aircraft events. Feed metadata has no independent field timestamps, so
+distinct fixes can still carry forward the same quality fields. Shared feed
+effects or individual aircraft issues can produce similar patterns, and loss of
+positions can leave the monitor without usable data. A cluster does not establish
+an interference source, a footprint, jamming, or spoofing.
