@@ -51,6 +51,7 @@ for non-commercial use; its terms and attribution requirements apply.
 | `--once` | off | One area response and exit |
 | `--json` | off | Newline-delimited JSON snapshots |
 | `--gnss-monitor` | off | Experimental cross-aircraft navigation-degradation monitor |
+| `--record` | off | Write nearby snapshots to a new NDJSON recording file |
 
 `--tui` requires terminal input and output and cannot be combined with `--once`
 or `--json`. For example:
@@ -68,6 +69,12 @@ across at least three aircraft. A `--once` result always has insufficient data.
 Press `?` in the nearby list for the current evidence and thresholds. See
 [experimental nearby GNSS monitor](measurements.md#experimental-nearby-gnss-monitor)
 for the rules, states, and limitations.
+
+`--record FILE` writes the displayed nearby snapshots to a new versioned NDJSON
+file. It refuses to overwrite an existing file and makes no extra requests.
+Recorded assessments are recomputed on replay. See
+[recording and replay](recording.md) for the format, replay modes, privacy, and
+limitations.
 
 The area APIs are:
 
