@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -344,30 +346,109 @@ diff --git a/deleted.go b/deleted.go
         )
         self.assertTrue(any("mod/sneaky" in item for item in result.violations), result.violations)
 
-    def test_function_types_are_not_coverable_but_declarations_and_literals_are(self) -> None:
-        self.assertFalse(gate.go_source_has_func("package p\ntype Handler func(int) error\n"))
-        self.assertFalse(gate.go_source_has_func("package p\ntype S struct { Fn func(int) }\n"))
-        self.assertFalse(gate.go_source_has_func("package p\n// func fake() {}\nvar x func()\n"))
-        self.assertTrue(gate.go_source_has_func("package p\nfunc run() {}\n"))
-        self.assertTrue(gate.go_source_has_func("package p\nfunc (s *S) Run() {}\n"))
-        self.assertTrue(gate.go_source_has_func("package p\nfunc F[T any](v T) {}\n"))
-        self.assertTrue(gate.go_source_has_func("package p\nvar f = func() { work() }\n"))
+    def test_go_parser_coverability_matches_coverage_instrumentation(self) -> None:
+        cases = {
+            "type_only": '''package p
 
-    def test_go_list_package_coverability_detection(self) -> None:
+type Handler func(int) error
+type Inline func(int) struct{ A int }
+type S struct { Fn func(int) }
+type I interface { Run() }
+''',
+            "comment_string": '''package p
+
+// func fake() {}
+const raw = `func fake() {}`
+var x func()
+''',
+            "empty_body": "package p\nfunc nothing() {}\n",
+            "empty_nested_block": "package p\nfunc nested() { {} }\n",
+            "empty_literal": "package p\nvar f = func() {}\n",
+            "empty_literal_block": "package p\nvar f = func() { {} }\n",
+            "empty_statement": "package p\nfunc semicolon() { ; }\n",
+            "declaration": 'package p\nfunc run() { println("x") }\n',
+            "method": "package p\ntype S struct{}\nfunc (s *S) Run() { work() }\n",
+            "generic": "package p\nfunc F[T any](v T) { work() }\n",
+            "multiline_literal": '''package p
+
+var f = func(
+    x int,
+) {
+    work(x)
+}
+''',
+            "multiline_function_type": '''package p
+
+type Handler func(
+    int,
+) struct{ A int }
+''',
+            "function_literal_assignment": "package p\nvar f = func() { work() }\n",
+            "empty_literal_inside_func": "package p\nfunc run() { _ = func() {} }\n",
+        }
+        expected = {
+            "type_only": False,
+            "comment_string": False,
+            "empty_body": False,
+            "empty_nested_block": False,
+            "empty_literal": False,
+            "empty_literal_block": False,
+            "empty_statement": True,
+            "declaration": True,
+            "method": True,
+            "generic": True,
+            "multiline_literal": True,
+            "multiline_function_type": False,
+            "function_literal_assignment": True,
+            "empty_literal_inside_func": True,
+        }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write(root / "a.go", 'package a\n// func in comment\nconst raw = `func in string`\ntype Handler func(int) error\n')
-            write(root / "b.go", "package b\nfunc run() {}\n")
-            payload = (
-                json.dumps({"ImportPath": "mod/a", "Dir": str(root), "GoFiles": ["a.go"]})
-                + "\n"
-                + json.dumps({"ImportPath": "mod/b", "Dir": str(root), "GoFiles": ["b.go"]})
-                + "\n"
-            )
-            packages = gate.parse_go_list(payload)
+            packages = []
+            for name, source in cases.items():
+                path = root / f"{name}.go"
+                write(path, source)
+                packages.append(gate.ListedPackage(name, (path,)))
+            actual = gate.run_coverability_helper(packages)
+            self.assertEqual(actual, expected)
+
+            bad = root / "bad.go"
+            write(bad, "package p\nfunc broken( {\n")
+            with self.assertRaises(gate.GateError):
+                gate.run_coverability_helper([gate.ListedPackage("bad", (bad,))])
+
+    def test_go_list_selects_active_files_not_ignored_or_test_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "go.mod", "module example.com/active\n\ngo 1.24.2\n")
+            write(root / "types/type.go", "package types\ntype Handler func(int) error\n")
+            write(root / "types/ignored.go", "//go:build ignore\n\npackage types\nfunc ignored() { work() }\n")
+            write(root / "types/type_test.go", "package types\nfunc TestOnly() { work() }\n")
+            write(root / "real/real.go", "package real\nfunc run() { work() }\n")
+            discovered = {item.import_path: item.coverable for item in gate.discover_packages(root)}
             self.assertEqual(
-                packages,
-                [gate.PackageInfo("mod/a", False), gate.PackageInfo("mod/b", True)],
+                discovered,
+                {"example.com/active/real": True, "example.com/active/types": False},
+            )
+
+            payload = "\n".join(
+                json.dumps(item)
+                for item in [
+                    {
+                        "ImportPath": "example.com/x",
+                        "Dir": str(root),
+                        "GoFiles": ["a.go"],
+                        "CgoFiles": ["c.go"],
+                        "IgnoredGoFiles": ["ignored.go"],
+                        "TestGoFiles": ["a_test.go"],
+                        "XTestGoFiles": ["x_test.go"],
+                    }
+                ]
+            )
+            listed = gate.parse_go_list(payload)
+            self.assertEqual(
+                listed,
+                [gate.ListedPackage("example.com/x", (root / "a.go", root / "c.go"))],
             )
 
     def test_make_baseline_floor_and_ratchet_update(self) -> None:
@@ -451,6 +532,201 @@ diff --git a/deleted.go b/deleted.go
             self.assertNotEqual(code, 0)
             self.assertEqual(baseline_path.read_text(encoding="utf-8"), original)
 
+
+    def _run_main(self, args: list[str]) -> tuple[int, str, str]:
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = gate.main(args)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_cli_negative_paths_and_summary_retention(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "go.mod", "module example.com/mod\n\ngo 1.24.2\n")
+            write(root / "a.go", "package mod\nfunc work() {}\n")
+            profile = root / "coverage.out"
+            baseline = root / "baseline.json"
+            summary = root / "coverage-summary.txt"
+            base_baseline = root / "base-baseline.json"
+            diff_file = root / "pr.diff"
+
+            def seed_baseline(overall: str, packages: list[str]) -> None:
+                write(
+                    baseline,
+                    json.dumps(
+                        {
+                            "schema": 1,
+                            "overall_min_percent": overall,
+                            "ratchet_increment_percent": "0.5",
+                            "changed_line_min_percent": "80",
+                            "new_package_min_percent": "80",
+                            "target_min_percent": "85",
+                            "target_max_percent": "90",
+                            "packages": packages,
+                        }
+                    )
+                    + "\n",
+                )
+
+            # Overall floor failure still writes the summary.
+            seed_baseline("0.5", ["example.com/mod"])
+            write(profile, "mode: atomic\nexample.com/mod/a.go:1.1,1.1 100 0\n")
+            summary.unlink(missing_ok=True)
+            code, _, _ = self._run_main(
+                ["--profile", str(profile), "--baseline", str(baseline), "--repo-root", str(root), "--summary-file", str(summary)]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("below floor", summary.read_text(encoding="utf-8"))
+
+            # Changed-line failure still writes the summary.
+            write(
+                profile,
+                "mode: atomic\n"
+                "example.com/mod/a.go:1.1,1.1 1 1\n"
+                "example.com/mod/a.go:2.1,2.1 1 0\n",
+            )
+            write(
+                diff_file,
+                "diff --git a/a.go b/a.go\n"
+                "--- a/a.go\n+++ b/a.go\n@@ -0,0 +1,2 @@\n+line one\n+line two\n",
+            )
+            summary.unlink(missing_ok=True)
+            code, _, _ = self._run_main(
+                [
+                    "--profile", str(profile), "--baseline", str(baseline),
+                    "--repo-root", str(root), "--summary-file", str(summary),
+                    "--diff-file", str(diff_file),
+                ]
+            )
+            self.assertEqual(code, 1)
+            text = summary.read_text(encoding="utf-8")
+            self.assertIn("Changed-line coverage", text)
+            self.assertIn("below minimum", text)
+
+            # New package below 80 cannot bypass, and trusted base baseline
+            # rejects proposed threshold reductions.
+            write(root / "newpkg/a.go", "package newpkg\nfunc n() {}\n")
+            write(
+                profile,
+                "mode: atomic\n"
+                "example.com/mod/a.go:1.1,1.1 90 1\nexample.com/mod/a.go:2.1,2.1 10 0\n"
+                "example.com/mod/newpkg/a.go:1.1,1.1 3 1\nexample.com/mod/newpkg/a.go:2.1,2.1 2 0\n",
+            )
+            seed_baseline("88.5", ["example.com/mod"])
+            summary.unlink(missing_ok=True)
+            code, _, _ = self._run_main(
+                ["--profile", str(profile), "--baseline", str(baseline), "--repo-root", str(root), "--summary-file", str(summary)]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("example.com/mod/newpkg", summary.read_text(encoding="utf-8"))
+
+            seed_baseline("89.0", ["example.com/mod"])
+            base_baseline.write_text(baseline.read_text(encoding="utf-8"), encoding="utf-8")
+            seed_baseline("88.5", ["example.com/mod"])
+            summary.unlink(missing_ok=True)
+            code, _, _ = self._run_main(
+                [
+                    "--profile", str(profile), "--baseline", str(baseline),
+                    "--base-baseline", str(base_baseline), "--repo-root", str(root),
+                    "--summary-file", str(summary),
+                ]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("reduces overall_min_percent", summary.read_text(encoding="utf-8"))
+
+            # Missing and malformed inputs fail safely (exit 2, clear stderr).
+            missing = root / "missing.out"
+            code, _, stderr = self._run_main(
+                ["--profile", str(missing), "--baseline", str(baseline), "--repo-root", str(root)]
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("coverage gate:", stderr)
+            bad_profile = root / "bad.out"
+            write(bad_profile, "mode: atomic\nnot a profile\n")
+            code, _, stderr = self._run_main(
+                ["--profile", str(bad_profile), "--baseline", str(baseline), "--repo-root", str(root)]
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("invalid coverage profile", stderr)
+            code, _, stderr = self._run_main(
+                ["--profile", str(profile), "--baseline", str(missing), "--repo-root", str(root)]
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("cannot read baseline", stderr)
+            code, _, stderr = self._run_main(
+                [
+                    "--profile", str(profile), "--baseline", str(baseline),
+                    "--repo-root", str(root), "--diff-file", str(missing),
+                ]
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("cannot read diff file", stderr)
+
+    def test_cli_bootstrap_and_coverage_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "go.mod", "module example.com/ratchet\n\ngo 1.24.2\n")
+            write(root / "a.go", "package ratchet\nfunc work() {}\n")
+            profile = root / "coverage.out"
+            baseline = root / "baseline.json"
+
+            # Initial bootstrap with no target-branch baseline and no baseline file.
+            write(profile, weighted_profile(90, 100, file="example.com/ratchet/a.go"))
+            code, _, _ = self._run_main(
+                [
+                    "--profile", str(profile), "--baseline", str(baseline),
+                    "--repo-root", str(root), "--write-baseline",
+                ]
+            )
+            self.assertEqual(code, 0)
+            boot = gate.load_baseline(baseline)
+            self.assertEqual(boot.overall_min_percent, Decimal("90"))
+            code, _, _ = self._run_main(
+                ["--profile", str(profile), "--baseline", str(baseline), "--repo-root", str(root)]
+            )
+            self.assertEqual(code, 0)
+
+            # Reaching floor + 0.5pp demands a reviewed ratchet update.
+            write(profile, weighted_profile(905, 1000, file="example.com/ratchet/a.go"))
+            summary = root / "summary.txt"
+            code, _, _ = self._run_main(
+                [
+                    "--profile", str(profile), "--baseline", str(baseline),
+                    "--repo-root", str(root), "--summary-file", str(summary),
+                ]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("ratchet step", summary.read_text(encoding="utf-8"))
+            code, _, _ = self._run_main(
+                [
+                    "--profile", str(profile), "--baseline", str(baseline),
+                    "--repo-root", str(root), "--write-baseline",
+                ]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(gate.load_baseline(baseline).overall_min_percent, Decimal("90.5"))
+            code, _, _ = self._run_main(
+                ["--profile", str(profile), "--baseline", str(baseline), "--repo-root", str(root)]
+            )
+            self.assertEqual(code, 0)
+
+            # A regression below the newly advanced floor fails and cannot be
+            # written into the baseline.
+            write(profile, weighted_profile(90, 100, file="example.com/ratchet/a.go"))
+            code, _, _ = self._run_main(
+                ["--profile", str(profile), "--baseline", str(baseline), "--repo-root", str(root)]
+            )
+            self.assertEqual(code, 1)
+            original = baseline.read_text(encoding="utf-8")
+            code, _, stderr = self._run_main(
+                [
+                    "--profile", str(profile), "--baseline", str(baseline),
+                    "--repo-root", str(root), "--write-baseline",
+                ]
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("refusing to lower", stderr)
+            self.assertEqual(baseline.read_text(encoding="utf-8"), original)
 
 # Small helper used by tests to parse inline profiles without touching disk.
 def _parse_profile_from_text(text: str, module: str) -> dict:

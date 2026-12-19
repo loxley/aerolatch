@@ -31,19 +31,6 @@ PROFILE_LINE = re.compile(
     r"(?P<num_stmt>\d+) (?P<count>\d+)$"
 )
 HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-# Function declarations, methods, and function literals contain coverage
-# blocks. Function type declarations (for example `type Handler func(int)
-# error`) and function-typed fields do not; match declarations/literals rather
-# than any `func` token.
-FUNC_DECLARATION = re.compile(
-    r"(?m)^[\t ]*func[\t ]+(?:\([^()\n]*(?:\([^()]*\)[^()\n]*)*\)[\t ]*)?"
-    r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?[\t ]*\("
-)
-FUNC_LITERAL = re.compile(
-    r"\bfunc[\t ]*\([^()\n]*(?:\([^()]*\)[^()\n]*)*\)[^{};\n]*\{"
-)
-
-
 class GateError(Exception):
     """A malformed input or a rule violation."""
 
@@ -243,64 +230,16 @@ def summarize_blocks(blocks: Mapping[tuple[str, int, int, int, int], Block], mod
     )
 
 
-def strip_go_comments_and_literals(source: str) -> str:
-    """Remove comments and string/raw/rune literals before looking for `func`."""
-    out: list[str] = []
-    index = 0
-    length = len(source)
-    while index < length:
-        char = source[index]
-        if char == "/" and index + 1 < length and source[index + 1] == "/":
-            index += 2
-            while index < length and source[index] != "\n":
-                index += 1
-            continue
-        if char == "/" and index + 1 < length and source[index + 1] == "*":
-            index += 2
-            while index + 1 < length and not (source[index] == "*" and source[index + 1] == "/"):
-                if source[index] == "\n":
-                    out.append("\n")
-                index += 1
-            index += 2
-            continue
-        if char in {'"', "'"}:
-            quote = char
-            index += 1
-            while index < length:
-                if source[index] == "\\" and index + 1 < length:
-                    index += 2
-                    continue
-                if source[index] == quote:
-                    index += 1
-                    break
-                if source[index] == "\n":
-                    out.append("\n")
-                index += 1
-            out.append(" ")
-            continue
-        if char == "`":
-            index += 1
-            while index < length and source[index] != "`":
-                if source[index] == "\n":
-                    out.append("\n")
-                index += 1
-            index += 1
-            out.append(" ")
-            continue
-        out.append(char)
-        index += 1
-    return "".join(out)
+@dataclass(frozen=True)
+class ListedPackage:
+    import_path: str
+    files: tuple[Path, ...]
 
 
-def go_source_has_func(source: str) -> bool:
-    stripped = strip_go_comments_and_literals(source)
-    return FUNC_DECLARATION.search(stripped) is not None or FUNC_LITERAL.search(stripped) is not None
-
-
-def parse_go_list(payload: str) -> list[PackageInfo]:
+def parse_go_list(payload: str) -> list[ListedPackage]:
     decoder = json.JSONDecoder()
     index = 0
-    packages: list[PackageInfo] = []
+    packages: list[ListedPackage] = []
     length = len(payload)
     while index < length:
         while index < length and payload[index].isspace():
@@ -315,20 +254,43 @@ def parse_go_list(payload: str) -> list[PackageInfo]:
         if not isinstance(import_path, str) or not import_path:
             raise GateError("go list package is missing ImportPath")
         directory = Path(item.get("Dir", ""))
-        go_files = [name for name in item.get("GoFiles", []) if isinstance(name, str)]
-        go_files += [name for name in item.get("CgoFiles", []) if isinstance(name, str)]
-        coverable = False
-        for name in go_files:
-            path = directory / name
-            try:
-                text = path.read_text(encoding="utf-8")
-            except OSError as error:
-                raise GateError(f"cannot read Go source {path}: {error}") from error
-            if go_source_has_func(text):
-                coverable = True
-                break
-        packages.append(PackageInfo(import_path=import_path, coverable=coverable))
+        names = [name for name in item.get("GoFiles", []) if isinstance(name, str)]
+        names += [name for name in item.get("CgoFiles", []) if isinstance(name, str)]
+        packages.append(ListedPackage(import_path=import_path, files=tuple(directory / name for name in names)))
     return packages
+
+
+def run_coverability_helper(packages: Iterable[ListedPackage]) -> dict[str, bool]:
+    repo_root = Path(__file__).resolve().parent.parent
+    helper = repo_root / ".github" / "scripts" / "coverability.go"
+    if not helper.is_file():
+        raise GateError(f"coverability helper is missing: {helper}")
+    payload = {package.import_path: [str(path) for path in package.files] for package in packages}
+    try:
+        result = subprocess.run(
+            ["go", "run", str(helper)],
+            cwd=repo_root,
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as error:
+        raise GateError(f"cannot run coverability helper: {error}") from error
+    if result.returncode != 0:
+        raise GateError(f"coverability helper failed: {result.stderr.strip()}")
+    try:
+        decoded = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise GateError(f"coverability helper returned invalid JSON: {error}") from error
+    if not isinstance(decoded, dict) or set(decoded) != set(payload):
+        raise GateError("coverability helper returned unexpected package keys")
+    output: dict[str, bool] = {}
+    for package, value in decoded.items():
+        if not isinstance(value, bool):
+            raise GateError(f"coverability helper returned non-boolean result for {package!r}")
+        output[package] = value
+    return output
 
 
 def discover_packages(root: Path) -> list[PackageInfo]:
@@ -344,7 +306,12 @@ def discover_packages(root: Path) -> list[PackageInfo]:
         raise GateError(f"cannot run go list: {error}") from error
     if result.returncode != 0:
         raise GateError(f"go list ./... failed: {result.stderr.strip()}")
-    return parse_go_list(result.stdout)
+    listed = parse_go_list(result.stdout)
+    coverability = run_coverability_helper(listed)
+    return [
+        PackageInfo(import_path=package.import_path, coverable=coverability[package.import_path])
+        for package in listed
+    ]
 
 
 def load_baseline(path: Path) -> Baseline:

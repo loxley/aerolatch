@@ -5,5 +5,6 @@
 /.github/coverage-baseline.json @loxley
 /.github/zizmor.yml @loxley
 /.github/CODEOWNERS @loxley
+/.github/scripts/coverability.go @loxley
 /scripts/coverage_gate.py @loxley
 /scripts/test_coverage_gate.py @loxley

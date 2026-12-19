@@ -94,11 +94,24 @@ Go block coverage limitations:
 
 ## New packages
 
-`go list -json ./...` independently discovers all module packages. A discovered
-package absent from the committed baseline is a new package. New packages with
-coverable code (Go functions in non-test files, or any statements in the profile)
-must reach **80%** statement coverage. A new coverable package missing from the
-coverage profile is treated as 0% and fails rather than bypassing the gate.
+`go list -json ./...` independently discovers all module packages and the active
+build-constrained `GoFiles`/`CgoFiles` for each package. A discovered package
+absent from the trusted baseline is a new package. New packages with coverable
+code must reach **80%** statement coverage. A new coverable package missing from
+the coverage profile is treated as 0% and fails rather than bypassing the gate.
+
+Coverability is determined by the stdlib-only Go helper
+`.github/scripts/coverability.go` (hidden `.github/scripts` is not part of
+`go list ./...` or release binaries), using `go/parser`, `go/ast`, and `go/token`
+against the active files selected by `go list`. A package is coverable when a
+function declaration or function literal contains executable statements. This
+matches Go coverage instrumentation behavior verified with `go test -covermode`:
+function type declarations, inline struct/interface result types, fields,
+comments, and strings are not coverable; empty function/literal bodies and
+nested empty blocks produce no statements; a semicolon-only body is treated as
+an `EmptyStmt` statement, matching Go's coverage output; multiline function
+literals and package-level `var f = func(...) { ... }` literals are coverable.
+Parse errors, malformed helper output, and missing files fail the gate safely.
 
 ## Static analysis and security
 
