@@ -15,7 +15,7 @@ import time
 
 
 class Terminal:
-    def __init__(self, binary, mode, cycles=1, returns=True, sessions=2):
+    def __init__(self, binary, mode, cycles=1, returns=True, sessions=2, test_name="TestNearbyCLITerminalHelper"):
         self.output = bytearray()
         self.answered = 0
         self.queries_allowed = True
@@ -34,7 +34,7 @@ class Terminal:
             if slave > 2:
                 os.close(slave)
             os.tcsetpgrp(0, os.getpgrp())
-            os.execve(binary, [binary, "-test.run=^TestNearbyCLITerminalHelper$", "-test.v"], {
+            os.execve(binary, [binary, "-test.run=^" + test_name + "$", "-test.v"], {
                 "TERM": "xterm-256color",
                 "AEROLATCH_TUI_TEST": mode,
                 "AEROLATCH_TUI_CYCLES": str(cycles),
@@ -78,7 +78,7 @@ class Terminal:
         os.write(self.master, keys)
         return offset
 
-    def finish(self, keys=b"q"):
+    def finish(self, keys=b"q", marker=b"CLI_NEARBY_LIFECYCLE_OK"):
         started = time.monotonic()
         self.send(keys)
         while self.status is None and time.monotonic() - started < 2:
@@ -86,11 +86,23 @@ class Terminal:
         assert self.status == 0, f"Quit stalled or failed: {bytes(self.output)!r}"
         assert time.monotonic() - started < 1, "Quit waited on network/cooldown/rendering"
         self.pump()
-        assert b"CLI_NEARBY_LIFECYCLE_OK" in self.output, bytes(self.output)
+        assert marker in self.output, bytes(self.output)
         assert termios.tcgetattr(self.master) == self.original, "TTY settings not restored"
         # Each scenario owns a fixed number of full-screen sessions regardless of switches.
         assert self.output.count(b"\x1b[?1049h") == self.sessions, "View switch restarted terminal"
         assert self.output.count(b"\x1b[?1049l") == self.sessions, "Alternate screen not restored"
+
+    def finish_auto(self):
+        started = time.monotonic()
+        while self.status is None and time.monotonic() - started < 5:
+            self.pump()
+        assert self.status == 0, f"Replay did not exit cleanly: {bytes(self.output)!r}"
+        for _ in range(5):
+            self.pump()
+        assert b"CLI_TRACK_LIFECYCLE_OK" in self.output, bytes(self.output)
+        assert termios.tcgetattr(self.master) == self.original, "TTY settings not restored"
+        assert self.output.count(b"\x1b[?1049h") == 1, "Track replay did not enter one alternate screen"
+        assert self.output.count(b"\x1b[?1049l") == 1, "Alternate screen not restored"
 
     def close(self):
         if self.status is None:
@@ -100,6 +112,32 @@ class Terminal:
             except ProcessLookupError:
                 pass
         os.close(self.master)
+
+
+def track_record_scenario(binary, name):
+    terminal = Terminal(binary, "track-record", sessions=1, test_name="TestTrackCLITerminalHelper")
+    try:
+        terminal.wait(b"AEROLATCH / RADAR VIEW")
+        terminal.queries_allowed = False
+        terminal.wait(b"TEST123")
+        terminal.finish(marker=b"CLI_TRACK_LIFECYCLE_OK")
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
+def track_replay_scenario(binary, name):
+    terminal = Terminal(binary, "track-replay", sessions=1, test_name="TestTrackCLITerminalHelper")
+    try:
+        terminal.wait(b"AEROLATCH / RADAR VIEW")
+        terminal.queries_allowed = False
+        terminal.finish_auto()
+        assert b"REPLAYFINAL" in terminal.output, "final TUI snapshot was not rendered before exit"
+        assert b"SE-FINAL" in terminal.output, "final TUI registration was not rendered before exit"
+        assert b"CLOCK SKEW" not in terminal.output, "compressed playback produced a false clock-skew state"
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
 
 
 def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
@@ -157,6 +195,8 @@ def replay_scenario(binary, name):
         terminal.wait(b"NEARBY AIRCRAFT")
         terminal.queries_allowed = False
         terminal.wait(b"REPLAY1")
+        terminal.wait(b"REPLAY2")
+        assert b"CLOCK SKEW" not in terminal.output, "compressed nearby playback produced a false clock-skew state"
         terminal.finish()
         print(f"PASS foreground PTY: {name}")
     finally:
@@ -177,6 +217,8 @@ def main():
     scenario(binary, "Esc during a stalled authenticated airport request", "nearby-cli-swedavia-slow")
     scenario(binary, "exported key with explicit Swedavia opt-out", "nearby-cli-swedavia-off")
     replay_scenario(binary, "recorded nearby replay without network access")
+    track_record_scenario(binary, "recorded track TUI closes cleanly on quit")
+    track_replay_scenario(binary, "recorded track replay renders final frame and exits without network access")
 
 
 if __name__ == "__main__":

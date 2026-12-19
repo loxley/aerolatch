@@ -273,6 +273,7 @@ func TestReplayJSONRoundTrip(t *testing.T) {
 		t.Errorf("replay made a network request: %s", r.URL)
 		return nil, errors.New("network disabled")
 	})
+	t.Setenv("SWEDAVIA_API_KEY", "replay-must-not-use-this-key")
 	start := time.Date(2026, 12, 5, 19, 20, 0, 0, time.UTC)
 	path := testRecording(t, []flight.NearbySnapshot{
 		replayTestSnapshot(start, "abc001", "TEST123", 8),
