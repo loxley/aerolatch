@@ -42,7 +42,9 @@ The baseline is a ratchet:
 
 - CI compares the proposed baseline against the target branch's committed
   baseline and rejects lower floors, lower percentage minimums, lower ratchet
-  increments, or removal of packages that still exist in `go list ./...`.
+  increments, removal of packages that still exist in `go list ./...`, and
+  addition of package paths not discovered by `go list ./...` (preventing a PR
+  from pre-authorizing a future package).
 - The overall floor never goes down.
 - When current coverage reaches the next 0.5-point step above the floor, the gate
   asks for a reviewed baseline update. Update it with:
@@ -72,11 +74,13 @@ modified lines in the new file, including the new path of renamed files.
 Deleted-only files and pure renames without content changes have no changed
 lines to check.
 
-Git-quoted paths (including non-ASCII filenames) are decoded, and Git diff
-generation disables path quoting so changed files cannot silently disappear from
-the changed-line denominator. Changed build-constrained files (`_windows.go`,
-`//go:build`-tagged files, etc.) that are absent from the active coverage profile
-fail closed: platform-specific changes require coverage collected on that target
+Git-quoted paths (including non-ASCII filenames) are decoded, Git diff
+generation disables path quoting and forces text diffs (`--text`, bypassing
+`binary`/`-diff` attributes), and binary diff markers for production Go files
+fail closed rather than silently reporting `n/a`. Changed build-constrained
+files (platform suffixes or `//go:build`/`// +build` constraints with Go's
+whitespace rules, etc.) that are absent from the active coverage profile fail
+closed: platform-specific changes require coverage collected on that target
 platform rather than being treated as non-coverable on Linux.
 
 Go block coverage limitations:

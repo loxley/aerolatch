@@ -400,6 +400,11 @@ def check_baseline_proposal(
             violations.append(
                 f"proposed baseline removes existing package {package!r}; exclusions are forbidden"
             )
+    for package in sorted(proposed.packages - base.packages):
+        if package not in discovered_paths:
+            violations.append(
+                f"proposed baseline adds unknown package {package!r} not discovered by go list"
+            )
     return violations
 
 
@@ -459,18 +464,63 @@ def parse_path(raw: str) -> str | None:
     return raw
 
 
+def diff_header_new_path(line: str) -> str | None:
+    rest = line[len("diff --git ") :].strip()
+    if rest.startswith('"'):
+        tokens: list[str] = []
+        index = 0
+        while index < len(rest) and len(tokens) < 2:
+            while index < len(rest) and rest[index].isspace():
+                index += 1
+            if index >= len(rest):
+                break
+            if rest[index] == '"':
+                start = index
+                index += 1
+                while index < len(rest):
+                    if rest[index] == "\\":
+                        index += 2
+                        continue
+                    if rest[index] == '"':
+                        index += 1
+                        break
+                    index += 1
+                tokens.append(rest[start:index])
+            else:
+                start = index
+                while index < len(rest) and not rest[index].isspace():
+                    index += 1
+                tokens.append(rest[start:index])
+        if len(tokens) != 2:
+            raise GateError(f"malformed quoted diff header: {line!r}")
+        return parse_path(tokens[1])
+    marker = " b/"
+    boundary = rest.rfind(marker)
+    if boundary < 0:
+        return None
+    return parse_path(rest[boundary + 1 :])
+
+
 def parse_unified_diff(diff_text: str) -> dict[str, set[int]]:
     """Return added/modified new-file line numbers for added/modified lines."""
     changed: dict[str, set[int]] = defaultdict(set)
     current_file: str | None = None
+    diff_file: str | None = None
     new_line: int | None = None
     in_hunk = False
 
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
             current_file = None
+            diff_file = diff_header_new_path(line)
             new_line = None
             in_hunk = False
+            continue
+        if line.startswith(("Binary files ", "GIT binary patch")):
+            if diff_file and diff_file.endswith(".go") and not diff_file.endswith("_test.go"):
+                raise GateError(
+                    f"binary diff for production Go file {diff_file!r}; supply a text diff"
+                )
             continue
         if not in_hunk and line.startswith("+++ "):
             current_file = parse_path(line[4:])
@@ -516,7 +566,7 @@ def file_has_build_constraint(path: str, root: Path | None) -> bool:
         raise GateError(f"cannot inspect changed build-constrained file {path}: {error}") from error
     for line in lines:
         stripped = line.strip()
-        if stripped.startswith("//go:build ") or stripped.startswith("// +build "):
+        if re.match(r"^//go:build\s", stripped) or re.match(r"^// \+build\s", stripped):
             return True
         if stripped and not stripped.startswith("//") and not stripped.startswith("/*"):
             break
@@ -782,6 +832,7 @@ def run_git_diff(root: Path, base: str) -> str:
     result = subprocess.run(
         [
             "git", "-c", "core.quotePath=false", "diff",
+            "--text", "--no-ext-diff", "--no-textconv",
             "--unified=0", "--no-color", "--find-renames", base, "HEAD", "--",
         ],
         cwd=root,

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 import io
 import json
 import os
@@ -232,6 +233,15 @@ diff --git a/deleted.go b/deleted.go
         self.assertTrue(any("overall_min_percent" in item for item in violations))
         self.assertTrue(any("changed_line_min_percent" in item for item in violations))
         self.assertTrue(any("mod/old" in item for item in violations))
+
+        # Adding a package path not discovered by go list is rejected so a
+        # future package cannot be pre-authorized into the baseline.
+        violations = gate.check_baseline_proposal(
+            replace(proposed, overall_min_percent=Decimal("86.5"), packages=frozenset({"mod", "mod/future"})),
+            base,
+            [gate.PackageInfo("mod", True), gate.PackageInfo("mod/old", True)],
+        )
+        self.assertTrue(any("mod/future" in item and "unknown package" in item for item in violations), violations)
 
         # Removing a package that no longer exists is allowed.
         violations = gate.check_baseline_proposal(
@@ -758,6 +768,33 @@ type Handler func(
         stats = gate.changed_line_coverage(blocks, changed)
         self.assertEqual((stats.covered, stats.total), (0, 1))
 
+    def test_binary_diff_fails_closed_and_git_diff_forces_text(self) -> None:
+        with self.assertRaises(gate.GateError):
+            gate.parse_unified_diff(
+                "diff --git a/foo.go b/foo.go\nBinary files a/foo.go and b/foo.go differ\n"
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / ".gitattributes", "*.go binary\n")
+            write(root / "foo.go", "package p\nfunc a() {}\n")
+            for args in (
+                ["git", "init", "-q"],
+                ["git", "config", "user.email", "qa@example.com"],
+                ["git", "config", "user.name", "QA"],
+                ["git", "add", "."],
+                ["git", "commit", "-qm", "base"],
+            ):
+                result = subprocess.run(args, cwd=root, capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            base = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True
+            ).stdout.strip()
+            write(root / "foo.go", "package p\nfunc a() { println(\"x\") }\n")
+            subprocess.run(["git", "add", "foo.go"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", "change"], cwd=root, check=True)
+            diff = gate.run_git_diff(root, base)
+            self.assertEqual(gate.parse_unified_diff(diff), {"foo.go": {2}})
+
     def test_build_constrained_changed_file_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -768,6 +805,14 @@ type Handler func(
             write(
                 root / "pkg/custom.go",
                 "//go:build custom_tag\n\npackage pkg\nfunc custom() { println(\"x\") }\n",
+            )
+            write(
+                root / "pkg/tab_go.go",
+                "//go:build\twindows\n\npackage pkg\nfunc tabGo() { println(\"x\") }\n",
+            )
+            write(
+                root / "pkg/tab_plus.go",
+                "// +build\twindows\n\npackage pkg\nfunc tabPlus() { println(\"x\") }\n",
             )
             write(root / "a.go", "package mod\nfunc a() {}\n")
             profile = root / "coverage.out"
@@ -788,7 +833,7 @@ type Handler func(
                 target_max_percent=Decimal("90"),
                 packages=frozenset({"example.com/mod"}),
             )
-            for path in ("pkg/win_windows.go", "pkg/custom.go"):
+            for path in ("pkg/win_windows.go", "pkg/custom.go", "pkg/tab_go.go", "pkg/tab_plus.go"):
                 result = gate.evaluate_gate(
                     stats,
                     blocks,
