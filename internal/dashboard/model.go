@@ -27,6 +27,7 @@ type model struct {
 	now                          time.Time
 	width, height                int
 	received, finished, showHelp bool
+	quitOnDone                   bool
 	liveDotOn                    bool
 	events                       []event // Newest first; bounded for long-running sessions.
 	eventOffset, bodyOffset      int
@@ -98,6 +99,9 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.addEvent("Tracking finished")
 		}
 		m.stateEvent()
+		if m.quitOnDone {
+			return m, tea.Quit
+		}
 	}
 	return m, nil
 }

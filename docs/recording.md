@@ -1,20 +1,22 @@
-# Nearby recording and replay
+# Recording and replay
 
-`nearby --record FILE` saves the nearby snapshots Aerolatch already displays.
-`aerolatch replay FILE` reads them again without network access, using the same
-plain, JSON, and TUI renderers and the experimental GNSS monitor.
+`nearby --record FILE` saves nearby area snapshots, and `track --record FILE`
+saves displayed tracked-flight snapshots. `aerolatch replay FILE` reads either
+versioned NDJSON format again without network access.
 
 Recordings are useful for:
 
-- reproducing a monitor state sequence instead of waiting for the same traffic;
-- comparing threshold changes against the same observations;
+- reproducing a nearby monitor state sequence instead of waiting for the same
+  traffic;
+- comparing threshold changes against the same recorded observations;
+- replaying a tracked flight's displayed telemetry and assessments offline;
 - deterministic fixtures for tests and layout checks;
 - sharing a local observation sequence for review.
 
 A recording is not a database, an archive service, or proof of interference. It
 contains only what the feed returned and Aerolatch displayed.
 
-## Record
+## Nearby recording
 
 ```sh
 aerolatch nearby --city Stockholm --country SE --radius 40 --tui \
@@ -40,7 +42,7 @@ Derived `interference` assessments are never stored. Replay recomputes them from
 the recorded observations, so threshold changes can be tested against the same
 inputs.
 
-## Format
+### Nearby format
 
 The file is newline-delimited JSON with one versioned header, one line per poll,
 and a footer on a clean close.
@@ -51,7 +53,7 @@ and a footer on a clean close.
 {"kind":"footer","snapshots":1,"last_checked_at":"2026-12-05T19:20:10Z","complete":true}
 ```
 
-### Header
+Header fields:
 
 | Field | Meaning |
 |---|---|
@@ -63,8 +65,6 @@ and a footer on a clean close.
 | `radius_nm` | Horizontal search radius in nautical miles. |
 | `interval` | Recorded polling cadence, such as `10s`. |
 | `app_version` | Aerolatch version that wrote the file, when known. |
-
-### Snapshots
 
 `seq` starts at 1 and increments across the whole recording, including after
 returning from the nearby detail view. Each `snapshot` is the same object used by
@@ -80,43 +80,109 @@ returning from the nearby detail view. Each `snapshot` is the same object used b
 Zero integrity values remain zero because the fields are pointers. Missing
 fields remain omitted.
 
-### Footer
+## Track recording
 
-A footer reports the number of snapshots, the last poll time, and a completeness
-flag:
+```sh
+aerolatch track D85373 --record flight.ndjson
+aerolatch track --hex 4aca87 --provider adsb.fi --tui --record flight.ndjson
+```
+
+`track --record FILE` writes a new `aerolatch.track/v1` recording. It works with
+plain, `--json`, `--once`, and `--tui` tracking. The file must not already exist,
+and a bad output path fails before any aircraft request is made.
+
+Each displayed `flight.Snapshot` emitted by the tracker is recorded unchanged:
+the target/query and callsign, route and destination, current aircraft, retained
+observations, tracking state, landing estimate, arrival assessment, airport
+report, and route source. Background reference or airport-report snapshots
+emitted by the tracker are recorded too. The initial placeholder frame shown
+before the first tracker emission in `--tui` is not a snapshot and is not
+recorded.
+
+Ctrl+C/SIGTERM, `q` in the TUI, `--once`, and normal completion close a track
+recording with a matching footer. A fatal run error writes `complete: false`.
+Crashes, `SIGKILL`, terminal closes, and write failures leave no footer, just as
+for nearby recordings. Recording writes are serialized, so concurrent emissions
+cannot interleave partial lines.
+
+Track replay preserves the displayed derived values; it does **not** recompute
+landing estimates or arrival assessments.
+
+### Track format
+
+The track header identifies the requested tracking session:
+
+```json
+{"kind":"header","schema":"aerolatch.track/v1","created_at":"2026-12-19T12:00:00Z","provider":"ADSB.fi","interval":"30s","query":"D85373","callsign":"NSZ5373","lookup":{"kind":"callsign","value":"NSZ5373"},"app_version":"0.5.0"}
+{"kind":"snapshot","seq":1,"snapshot":{"checked_at":"2026-12-19T12:00:05Z","query":"D85373","callsign":"NSZ5373","source":"ADSB.fi","status":"visible","aircraft":[],"tracking":{"lookup":{"kind":"callsign","value":"NSZ5373"},"flight_state":"tracking"}}}
+{"kind":"footer","snapshots":1,"last_checked_at":"2026-12-19T12:00:05Z","complete":true}
+```
+
+Header fields:
+
+| Field | Meaning |
+|---|---|
+| `kind` | Always `header`. |
+| `schema` | `aerolatch.track/v1`; replay rejects other versions. |
+| `created_at` | When recording started. |
+| `provider` | `ADSB.lol` or `ADSB.fi`. |
+| `interval` | Recorded polling cadence, such as `30s`. |
+| `query` | The original flight number, callsign, hex, or registration query. |
+| `callsign` | Resolved operational callsign, when known. |
+| `lookup` | Resolved lookup target, when known. |
+| `app_version` | Aerolatch version that wrote the file, when known. |
+
+Each snapshot is the complete `flight.Snapshot` JSON object displayed by
+`track --json`, including recorded `landing_estimate`, `arrival_assessment`,
+`airport_report`, `tracking`, and retained observations. `seq` starts at 1 and
+increments for every emitted snapshot.
+
+### Footer validation
+
+Both formats end with the same footer record fields: `kind: "footer"`,
+`snapshots`, optional `last_checked_at`, and `complete`.
 
 - `complete: true`: the run closed normally (`--once`, `q`, Ctrl+C, or SIGTERM).
 - `complete: false`: the run ended with an error after its last snapshot.
 - No footer: the process crashed, was killed (for example with `SIGKILL` or a
   terminal close), or could not write the footer.
 
-Replay warns for an incomplete or missing footer while keeping all complete
-snapshots before it.
+Replay validates contiguous snapshot sequence numbers, non-decreasing snapshot
+times, and footer consistency: the footer snapshot count and any
+`last_checked_at` must match the last snapshot read. Unsupported schema versions
+are rejected explicitly. Replay warns for an incomplete, truncated, or missing
+footer while keeping all complete snapshots before it. Snapshot lines larger
+than 64 KiB are supported, up to a 16 MiB corruption guard per line.
 
 ## Replay
 
 ```sh
 aerolatch replay stockholm.ndjson
-aerolatch replay stockholm.ndjson --json
-aerolatch replay stockholm.ndjson --summary
+aerolatch replay flight.ndjson --json
+aerolatch replay flight.ndjson --summary
 aerolatch replay stockholm.ndjson --gnss-monitor
 aerolatch replay stockholm.ndjson --tui --speed 10
+aerolatch replay flight.ndjson --tui --speed 10
 ```
 
-| Mode | Behaviour |
-|---|---|
-| `--plain` (default) | Existing nearby plain renderer, one snapshot after another, original timestamps. |
-| `--json` | Re-emit snapshots as newline-delimited JSON. With `--gnss-monitor`, include recomputed assessments. |
-| `--tui` | Existing nearby dashboard, with timestamps shifted so replay starts now and gaps paced at `--speed`. |
-| `--summary` | Aggregate statistics and monitor state transitions; no per-snapshot output. |
+Replay detects the schema from the header and rejects unsupported versions.
 
-`--gnss-monitor` recomputes the monitor from recorded inputs. It is optional for
-plain, JSON, and TUI modes. `--summary` always runs the monitor internally so it
-can report state counts and transitions.
+| Mode | Nearby recording | Track recording |
+|---|---|---|
+| `--plain` (default) | Existing nearby plain renderer, one snapshot after another, original timestamps. | Existing track plain renderer, one displayed snapshot after another, original timestamps. |
+| `--json` | Re-emits nearby snapshots as NDJSON. With `--gnss-monitor`, includes recomputed assessments. | Re-emits recorded `flight.Snapshot` objects unchanged as NDJSON. |
+| `--tui` | Existing nearby dashboard, with timestamps shifted so replay starts now and gaps paced at `--speed`. | Existing track dashboard, with all recorded timestamps shifted and gaps paced at `--speed`; exits cleanly after rendering the final snapshot. |
+| `--summary` | Nearby aggregate statistics and monitor state transitions. | Track session and displayed assessment counts. |
 
-`--speed` is valid only with `--tui`. The default is `1` (real time); `10` plays
-gaps ten times faster. Recorded gaps are not capped in this version, so a long
-pause in the recording waits at the selected speed.
+`--gnss-monitor` is only valid for nearby recordings and recomputes the monitor
+from recorded inputs. It is optional for nearby plain, JSON, and TUI modes.
+Nearby `--summary` always runs the monitor internally so it can report state
+counts and transitions.
+
+`--speed` is valid only with `--tui` and must be a finite number greater than
+zero; zero, negative, NaN, and infinite values are rejected. The default is `1`
+(real time); `10` plays gaps ten times faster. Recorded gaps are not capped in
+this version, so a long pause in the recording waits at the selected speed.
 
 Replay never constructs a provider, calls the geocoder, reads
 `SWEDAVIA_API_KEY`, or performs any network request.
@@ -124,16 +190,17 @@ Replay never constructs a provider, calls the geocoder, reads
 ## Time behaviour
 
 Analysis modes (`--plain`, `--json`, `--summary`) preserve the recorded
-timestamps exactly. This is the right choice for comparing monitor windows and
-evidence.
+timestamps exactly. This is the right choice for comparing monitor windows,
+evidence, and recorded track assessments.
 
-The TUI needs current-looking ages. `--tui` shifts every recorded timestamp by a
+The TUI needs current-looking ages. `--tui` shifts recorded timestamps by a
 constant so the first snapshot starts now, preserving relative gaps and fix
-ages. The shift is not written back to the recording.
+ages. Zero-value and missing (nil) timestamps are left untouched, and the shift
+is not written back to the recording.
 
 ## Summary
 
-`--summary` reports:
+Nearby `--summary` reports:
 
 - schema, creation time, provider, location, radius, and interval;
 - snapshot count and recorded duration;
@@ -145,38 +212,57 @@ ages. The shift is not written back to the recording.
 - first and last `possible_interference` time;
 - whether the recording closed normally (`complete: true`).
 
+Track `--summary` reports:
+
+- schema, creation time, provider, query, callsign, resolved lookup, and
+  interval;
+- snapshot count and recorded duration;
+- status counts and feed errors;
+- distinct aircraft, peak displayed aircraft/retained rows, and observations;
+- tracking-state, landing-estimate, and arrival-assessment counts;
+- whether the recording closed normally (`complete: true`).
+
 Warnings from an incomplete, truncated, or footerless recording are printed to
 standard error.
 
 ## Privacy and size
 
-A recording contains the search centre and aircraft positions. A city centre is
-unremarkable; user-supplied coordinates may reveal a location of interest.
-Recordings are local-only, explicitly requested, and contain no API keys,
-environment variables, HTTP headers, or command line.
+A track recording contains flight identity, route, destination, position, and
+any displayed airport/schedule information; a nearby recording contains the
+search centre and aircraft positions. A city centre is unremarkable;
+user-supplied coordinates or a tracked flight may reveal a location or flight of
+interest. Recordings are local-only, explicitly requested, and contain no API
+keys, environment variables, HTTP headers, or command line.
 
-A typical aircraft with navigation metadata is roughly 300–600 bytes of JSON.
-At a 10-second cadence, 20–50 aircraft per poll is roughly 4–11 MB per hour, more
-during feed errors because retained rows are repeated. Compression and rotation
-are not part of this version.
+A typical nearby aircraft with navigation metadata is roughly 300–600 bytes of
+JSON; track snapshots add route, tracking, ETA, arrival, and airport context.
+At a 10-second cadence, 20–50 nearby aircraft per poll is roughly 4–11 MB per
+hour, more during feed errors because retained rows are repeated. Compression
+and rotation are not part of this version.
 
 ## Limitations
 
-- The recording contains post-filter snapshots, not raw provider responses.
-  Aircraft rejected as stale, invalid, duplicate, or outside the radius cannot be
-  reconstructed. A separate raw-capture mode would be needed for decoder
+- Recordings contain post-filter displayed snapshots, not raw provider
+  responses. Nearby aircraft rejected as stale, invalid, duplicate, or outside
+  the radius, and raw track lookups rejected before a display snapshot, cannot
+  be reconstructed. A separate raw-capture mode would be needed for decoder
   debugging.
-- Resolution is the polling cadence. At 10 seconds, a fast aircraft moves roughly
-  0.5–0.8 nm between points.
+- Track replay is snapshot preservation (Option 1): landing estimates, arrival
+  assessments, and other derived fields are replayed as recorded and are not
+  recomputed. Algorithm or threshold changes do not retroactively alter a
+  recorded flight; recomputing them would require a separate input-replay mode.
+- Nearby resolution is the polling cadence. At 10 seconds, a fast aircraft moves
+  roughly 0.5–0.8 nm between points.
 - Use `position_updated` for fix time. `checked_at` is when Aerolatch polled, not
   when the aircraft was there.
 - Consecutive polls can carry the same fix; deduplicate by `position_updated`
   when drawing tracks.
 - Integrity fields may be carried forward across fixes. A fresh fix does not
   prove the quality fields were refreshed.
-- The recording retains enough position, timing, identity, motion, and
-  navigation data for a future map of what Aerolatch observed. It does not
-  contain a basemap, airports, airspace, receiver locations, or signal strength.
+- A recording retains enough position, timing, identity, motion, navigation,
+  route, and assessment data for offline analysis of what Aerolatch displayed.
+  It does not contain a basemap, airspace, receiver locations, or signal
+  strength.
 - A monitor cluster is an experimental feed pattern. It does not establish an
   interference source, a footprint, jamming, or spoofing.
 
