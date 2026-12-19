@@ -304,10 +304,59 @@ diff --git a/deleted.go b/deleted.go
         self.assertNotIn("mod/newpass", text)
         self.assertNotIn("mod/typesonly", text)
 
+    def test_new_package_added_to_proposed_baseline_still_checked_against_base(self) -> None:
+        base = gate.Baseline(
+            schema=1,
+            measured_percent=Decimal("100"),
+            overall_min_percent=Decimal("0"),
+            ratchet_increment_percent=Decimal("0.5"),
+            changed_line_min_percent=Decimal("80"),
+            new_package_min_percent=Decimal("80"),
+            target_min_percent=Decimal("85"),
+            target_max_percent=Decimal("90"),
+            packages=frozenset({"mod"}),
+        )
+        proposed = gate.Baseline(
+            schema=1,
+            measured_percent=Decimal("100"),
+            overall_min_percent=Decimal("0"),
+            ratchet_increment_percent=Decimal("0.5"),
+            changed_line_min_percent=Decimal("80"),
+            new_package_min_percent=Decimal("80"),
+            target_min_percent=Decimal("85"),
+            target_max_percent=Decimal("90"),
+            packages=frozenset({"mod", "mod/sneaky"}),
+        )
+        blocks = gate.parse_profile_from_text(
+            "mode: atomic\n"
+            + "mod/a.go:1.1,1.1 80 1\nmod/a.go:2.1,2.1 20 0\n"
+            + "mod/sneaky/a.go:1.1,1.1 1 1\nmod/sneaky/a.go:2.1,2.1 4 0\n",
+            "mod",
+        )
+        stats = gate.summarize_blocks(blocks, "mod")
+        result = gate.evaluate_gate(
+            stats,
+            blocks,
+            proposed,
+            base,
+            [gate.PackageInfo("mod", True), gate.PackageInfo("mod/sneaky", True)],
+            None,
+        )
+        self.assertTrue(any("mod/sneaky" in item for item in result.violations), result.violations)
+
+    def test_function_types_are_not_coverable_but_declarations_and_literals_are(self) -> None:
+        self.assertFalse(gate.go_source_has_func("package p\ntype Handler func(int) error\n"))
+        self.assertFalse(gate.go_source_has_func("package p\ntype S struct { Fn func(int) }\n"))
+        self.assertFalse(gate.go_source_has_func("package p\n// func fake() {}\nvar x func()\n"))
+        self.assertTrue(gate.go_source_has_func("package p\nfunc run() {}\n"))
+        self.assertTrue(gate.go_source_has_func("package p\nfunc (s *S) Run() {}\n"))
+        self.assertTrue(gate.go_source_has_func("package p\nfunc F[T any](v T) {}\n"))
+        self.assertTrue(gate.go_source_has_func("package p\nvar f = func() { work() }\n"))
+
     def test_go_list_package_coverability_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write(root / "a.go", 'package a\n// func in comment\nconst raw = `func in string`\n')
+            write(root / "a.go", 'package a\n// func in comment\nconst raw = `func in string`\ntype Handler func(int) error\n')
             write(root / "b.go", "package b\nfunc run() {}\n")
             payload = (
                 json.dumps({"ImportPath": "mod/a", "Dir": str(root), "GoFiles": ["a.go"]})

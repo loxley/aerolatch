@@ -31,7 +31,17 @@ PROFILE_LINE = re.compile(
     r"(?P<num_stmt>\d+) (?P<count>\d+)$"
 )
 HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-FUNC_KEYWORD = re.compile(r"\bfunc\b")
+# Function declarations, methods, and function literals contain coverage
+# blocks. Function type declarations (for example `type Handler func(int)
+# error`) and function-typed fields do not; match declarations/literals rather
+# than any `func` token.
+FUNC_DECLARATION = re.compile(
+    r"(?m)^[\t ]*func[\t ]+(?:\([^()\n]*(?:\([^()]*\)[^()\n]*)*\)[\t ]*)?"
+    r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?[\t ]*\("
+)
+FUNC_LITERAL = re.compile(
+    r"\bfunc[\t ]*\([^()\n]*(?:\([^()]*\)[^()\n]*)*\)[^{};\n]*\{"
+)
 
 
 class GateError(Exception):
@@ -283,7 +293,8 @@ def strip_go_comments_and_literals(source: str) -> str:
 
 
 def go_source_has_func(source: str) -> bool:
-    return FUNC_KEYWORD.search(strip_go_comments_and_literals(source)) is not None
+    stripped = strip_go_comments_and_literals(source)
+    return FUNC_DECLARATION.search(stripped) is not None or FUNC_LITERAL.search(stripped) is not None
 
 
 def parse_go_list(payload: str) -> list[PackageInfo]:
@@ -658,8 +669,12 @@ def evaluate_gate(
 
     new_packages: list[str] = []
     package_stats: dict[str, tuple[int, int]] = dict(stats.packages)
+    # On a pull request, identify new packages against the target branch's
+    # trusted baseline. Otherwise a PR could add a deficient package to its
+    # own baseline file and skip the new-package minimum.
+    trusted_packages = base_baseline.packages if base_baseline is not None else baseline.packages
     for info in sorted(discovered, key=lambda item: item.import_path):
-        if info.import_path in baseline.packages:
+        if info.import_path in trusted_packages:
             continue
         covered, total = package_stats.get(info.import_path, (0, 0))
         if total == 0 and not info.coverable:
@@ -773,8 +788,11 @@ def main(argv: list[str] | None = None) -> int:
             # being admitted into the baseline.
             if previous is not None:
                 package_stats = stats.packages
+                trusted_packages = (
+                    base_baseline.packages if base_baseline is not None else previous.packages
+                )
                 for info in discovered:
-                    if info.import_path in previous.packages:
+                    if info.import_path in trusted_packages:
                         continue
                     covered, total = package_stats.get(info.import_path, (0, 0))
                     if total == 0 and not info.coverable:

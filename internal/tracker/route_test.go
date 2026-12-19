@@ -51,6 +51,52 @@ func TestReferenceNotificationsDoNotPollRefreshFixesOrAddSurfaceEvidence(t *test
 	}
 }
 
+func TestReferenceChangeWhileConnectingEmitsUnavailableContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	route := dynamicRoute()
+	changed := make(chan struct{}, 1)
+	started := make(chan struct{})
+	source := lookupFunc(func(ctx context.Context, target flight.Target) ([]flight.Aircraft, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	emitted := make(chan flight.Snapshot, 2)
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, source, Options{
+			Target: flight.Target{Kind: flight.ByHex, Value: "abc001"}, Interval: time.Hour,
+			Reference:        func() *flight.Route { copy := *route; return &copy },
+			ReferenceChanged: changed,
+		}, func(s flight.Snapshot) error {
+			emitted <- s
+			return nil
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("lookup did not start")
+	}
+	route.Destination.IATA = "BBB"
+	changed <- struct{}{}
+	select {
+	case snapshot := <-emitted:
+		if snapshot.Status != "connecting" ||
+			snapshot.LandingEstimate == nil || snapshot.LandingEstimate.Reason != "destination reference changed; awaiting a current aircraft observation" ||
+			snapshot.Arrival == nil || snapshot.Arrival.Reason != "destination reference changed; awaiting a current aircraft observation" {
+			t.Fatalf("reference change while connecting lost unavailable context: %+v", snapshot)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("reference change did not emit a connecting snapshot")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+}
+
 func TestDestinationChangeResetsInferenceButPreservesHexLock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
