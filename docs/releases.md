@@ -20,6 +20,20 @@ supported version is Go 1.24.2, declared in `go.mod`. The Linux minimum-version
 job reads that file and tests source compatibility with automatic toolchain
 upgrades disabled.
 
+## AI review
+
+[Pullfrog](https://pullfrog.com) reviews human pull requests through
+`.github/workflows/pullfrog.yml`. The workflow maps the repository
+`OPENCODE_API_KEY` GitHub Actions secret into the agent step and selects the
+`opencode-go/deepseek-v4.1-flash` model for an OpenCode Go subscription.
+DeepSeek through OpenCode Go requires enabling the Global region in the
+workspace's OpenCode privacy settings.
+
+Pullfrog review is advisory. Configure the console to skip pull requests opened
+by bots, including `dependabot[bot]`, leave approvals off, and keep its review
+out of required status checks unless bot pull requests are also reviewed. Those
+settings live in the Pullfrog console rather than in repository files.
+
 ## Create a release
 
 Merge the release changes into `main` and wait for **CI passed**. From a clean
