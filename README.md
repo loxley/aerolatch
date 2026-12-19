@@ -700,7 +700,8 @@ for continued tracking, rather than downloading all aircraft.
 The [quality gates](docs/quality.md) cover formatting, module consistency,
 tests, race detection, cross-package coverage ratchets, static analysis,
 dependency and secret scanning, and CodeQL analysis in the
-[CI workflow](https://github.com/loxley/aerolatch/actions/workflows/ci.yml).
+[CI workflow](https://github.com/loxley/aerolatch/actions/workflows/ci.yml)
+and [CodeQL workflow](https://github.com/loxley/aerolatch/actions/workflows/codeql.yml).
 [CodeQL alerts](https://github.com/loxley/aerolatch/security) are tracked
 separately in GitHub Security. Report vulnerabilities privately through
 [GitHub private vulnerability
