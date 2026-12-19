@@ -848,6 +848,65 @@ type Handler func(
                     (path, result.violations),
                 )
 
+    def test_active_build_tagged_declaration_only_file_is_not_flagged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "go.mod", "module example.com/active2\n\ngo 1.24.2\n")
+            write(
+                root / "pkg/decl_linux.go",
+                "//go:build linux\n\npackage pkg\ntype Decl int\n",
+            )
+            write(
+                root / "pkg/win_windows.go",
+                "//go:build windows\n\npackage pkg\nfunc win() { println(\"x\") }\n",
+            )
+            write(root / "a.go", "package mod\nfunc a() {}\n")
+            _, active = gate.discover_packages_with_files(root)
+            self.assertIn("pkg/decl_linux.go", active)
+            self.assertNotIn("pkg/win_windows.go", active)
+
+            profile = root / "coverage.out"
+            write(profile, "mode: atomic\nexample.com/active2/a.go:2.15,2.19 1 1\n")
+            blocks = gate.parse_profile(profile, "example.com/active2")
+            stats = gate.summarize_blocks(blocks, "example.com/active2")
+            baseline = gate.Baseline(
+                schema=1,
+                measured_percent=Decimal("100"),
+                overall_min_percent=Decimal("100"),
+                ratchet_increment_percent=Decimal("0.5"),
+                changed_line_min_percent=Decimal("80"),
+                new_package_min_percent=Decimal("80"),
+                target_min_percent=Decimal("85"),
+                target_max_percent=Decimal("90"),
+                packages=frozenset({"example.com/active2"}),
+            )
+            result = gate.evaluate_gate(
+                stats,
+                blocks,
+                baseline,
+                None,
+                [gate.PackageInfo("example.com/active2", True)],
+                {"pkg/decl_linux.go": {4}},
+                root,
+                active,
+            )
+            self.assertFalse(
+                any("build-constrained" in item for item in result.violations), result.violations
+            )
+            result = gate.evaluate_gate(
+                stats,
+                blocks,
+                baseline,
+                None,
+                [gate.PackageInfo("example.com/active2", True)],
+                {"pkg/win_windows.go": {4}},
+                root,
+                active,
+            )
+            self.assertTrue(
+                any("build-constrained" in item for item in result.violations), result.violations
+            )
+
     def test_github_step_summary_env_is_honored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

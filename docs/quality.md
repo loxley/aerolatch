@@ -81,7 +81,9 @@ fail closed rather than silently reporting `n/a`. Changed build-constrained
 files (platform suffixes or `//go:build`/`// +build` constraints with Go's
 whitespace rules, etc.) that are absent from the active coverage profile fail
 closed: platform-specific changes require coverage collected on that target
-platform rather than being treated as non-coverable on Linux.
+platform rather than being treated as non-coverable on Linux. Active files
+selected by `go list` are recorded explicitly, so an active declaration-only
+build-tagged file is not mistaken for an inactive platform file.
 
 Go block coverage limitations:
 

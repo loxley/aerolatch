@@ -299,7 +299,7 @@ def run_coverability_helper(packages: Iterable[ListedPackage]) -> dict[str, bool
     return output
 
 
-def discover_packages(root: Path) -> list[PackageInfo]:
+def discover_packages_with_files(root: Path) -> tuple[list[PackageInfo], frozenset[str]]:
     try:
         result = subprocess.run(
             ["go", "list", "-json", "./..."],
@@ -314,10 +314,27 @@ def discover_packages(root: Path) -> list[PackageInfo]:
         raise GateError(f"go list ./... failed: {result.stderr.strip()}")
     listed = parse_go_list(result.stdout)
     coverability = run_coverability_helper(listed)
-    return [
-        PackageInfo(import_path=package.import_path, coverable=coverability[package.import_path])
-        for package in listed
-    ]
+    active_files: set[str] = set()
+    resolved_root = root.resolve()
+    for package in listed:
+        for path in package.files:
+            try:
+                relative = path.resolve().relative_to(resolved_root).as_posix()
+            except ValueError:
+                continue
+            active_files.add(relative)
+    return (
+        [
+            PackageInfo(import_path=package.import_path, coverable=coverability[package.import_path])
+            for package in listed
+        ],
+        frozenset(active_files),
+    )
+
+
+def discover_packages(root: Path) -> list[PackageInfo]:
+    packages, _ = discover_packages_with_files(root)
+    return packages
 
 
 def load_baseline(path: Path) -> Baseline:
@@ -682,6 +699,7 @@ def evaluate_gate(
     discovered: list[PackageInfo],
     changed_lines: Mapping[str, set[int]] | None,
     root: Path | None = None,
+    active_files: frozenset[str] | None = None,
 ) -> GateResult:
     lines: list[str] = []
     violations: list[str] = []
@@ -730,7 +748,10 @@ def evaluate_gate(
         missing_platform = [
             path
             for path, changed in sorted(changed_lines.items())
-            if changed and path not in covered_paths and file_has_build_constraint(path, root)
+            if changed
+            and path not in covered_paths
+            and (active_files is None or path not in active_files)
+            and file_has_build_constraint(path, root)
         ]
         if changed_stats.total == 0 and not missing_platform:
             changed_ok = True
@@ -871,7 +892,7 @@ def main(argv: list[str] | None = None) -> int:
         module = args.module or read_module(root)
         blocks = parse_profile(args.profile, module)
         stats = summarize_blocks(blocks, module)
-        discovered = discover_packages(root)
+        discovered, active_files = discover_packages_with_files(root)
         base_baseline = load_baseline(args.base_baseline) if args.base_baseline else None
         github_summary = args.github_summary
         if github_summary is None:
@@ -929,7 +950,9 @@ def main(argv: list[str] | None = None) -> int:
                 changed_lines = parse_unified_diff(args.diff_file.read_text(encoding="utf-8"))
             except OSError as error:
                 raise GateError(f"cannot read diff file {args.diff_file}: {error}") from error
-        result = evaluate_gate(stats, blocks, baseline, base_baseline, discovered, changed_lines, root)
+        result = evaluate_gate(
+            stats, blocks, baseline, base_baseline, discovered, changed_lines, root, active_files
+        )
         write_summary(result.lines, args.summary_file, github_summary)
         print("\n".join(result.lines))
         return 1 if result.violations else 0
