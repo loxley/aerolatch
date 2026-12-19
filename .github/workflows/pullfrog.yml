@@ -33,3 +33,4 @@ jobs:
         with:
           prompt: ${{ inputs.prompt }}
           model: opencode-go/deepseek-v4.1-flash
+          push: disabled
