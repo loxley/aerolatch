@@ -1,0 +1,229 @@
+# Contributing to Aerolatch
+
+## Introduction and contribution scope
+
+Aerolatch is a small Go CLI maintained as a single-maintainer, public project.
+Bug reports, reproduction details, bug fixes, focused features, tests,
+documentation suggestions, and tooling improvements are welcome, subject to
+the licensing and contribution-term considerations below.
+
+Tests must remain deterministic and must not require live credentials, paid
+accounts, or network access to external providers. Prefer local fixtures and
+mocked transports. Keep each contribution focused on a clear problem and avoid
+unrelated changes in the same pull request.
+
+## Development prerequisites and getting started
+
+- Go: use at least the minimum version declared in `go.mod`. CI checks the Go
+  minimum on Linux and the latest stable Go on Linux, macOS, and Windows.
+- Python 3: used by the coverage-gate tests and terminal smoke tooling.
+- Git and a shell environment. GitHub CLI (`gh`) is optional for opening pull
+  requests and inspecting checks.
+- No Node.js or additional build system is required.
+
+### Maintainers with repository write access
+
+Create a topic branch directly in the repository from `main`:
+
+```sh
+git switch main
+git pull --ff-only origin main
+git switch -c feature/short-description
+```
+
+### External contributors
+
+External contributors do not have write access to `loxley/aerolatch`. Use a
+fork and open a pull request against `loxley/aerolatch:main`:
+
+```sh
+git clone https://github.com/<your-account>/aerolatch.git
+cd aerolatch
+git remote add upstream https://github.com/loxley/aerolatch.git
+git fetch upstream
+git switch -c feature/short-description upstream/main
+git push -u origin feature/short-description
+```
+
+Keep your fork's topic branch synchronized with upstream before updating a
+pull request.
+
+Rebase workflow:
+
+```sh
+git fetch upstream
+git rebase upstream/main
+git push --force-with-lease
+```
+
+Alternative merge workflow:
+
+```sh
+git fetch upstream
+git merge upstream/main
+git push
+```
+
+`--force-with-lease` is appropriate only when updating a contributor-owned
+topic branch after rewriting its history. Coordinate with collaborators before
+rewriting shared branch history, and never force-push the protected `main`
+branch. Squash-only merging into `main` does not prohibit merging upstream
+changes into a topic branch.
+
+Before significant external code contributions, confirm with the maintainer
+that contribution terms are acceptable. See the licensing note below.
+
+Download modules with `go mod download`.
+
+## Local development, build, and test workflow
+
+Build the CLI with `go build -o aerolatch .`, then run `go test -race ./...` and
+`go vet ./...` as the basic local checks. See [README.md](README.md#development)
+for the development notes and opt-in terminal test helpers, and
+[docs/quality.md](docs/quality.md) for formatting, module consistency, coverage
+gates, static and security analysis, PTY smoke checks, and the full validation
+commands. CI and release workflows are described in
+[docs/releases.md](docs/releases.md).
+
+Tests use local fixtures and mocked transports; they should not need external
+API access or real API keys. Run the checks relevant to your change and record
+what you actually ran.
+
+## Branch naming and focused commits
+
+- Create a short topic branch from `main`. Recent branches use prefixes such as
+  `feature/`, `fix/`, `docs/`, and `chore/`; follow the repository's existing
+  style.
+- Keep commits and pull requests focused. Separate refactoring from behavior
+  changes where practical, and include related tests and documentation in the
+  same pull request.
+- Recent history uses short prefix-style commit subjects (for example `fix:`,
+  `feat:`, `docs:`, and `ci:`). Matching the surrounding style is helpful, but
+  a specific commit-message convention is not enforced.
+- Pull requests are squash-merged, so the pull request title and description
+  become the commit record on `main`.
+
+## Go coding conventions and maintainability
+
+- Follow standard Go formatting with `gofmt`; use `go vet` and keep the existing
+  package and file structure.
+- Keep packages small and cohesive under `internal/`, with tests alongside the
+  packages they cover. Prefer the standard library and simple, maintainable
+  designs over new dependencies or unnecessary abstractions.
+- Handle errors explicitly, preserve existing CLI and JSON compatibility unless
+  a breaking change is intentional and documented, and follow the existing
+  context and cancellation patterns in network and terminal code.
+- Update affected documentation when behavior, flags, schemas, or configuration
+  change.
+
+## Testing, regression prevention, and quality requirements
+
+- Add or update tests for behavior changes. Bug fixes should include a
+  regression test when practical.
+- Keep tests deterministic and offline: use local fixtures and mocked
+  transports rather than live API calls, live credentials, or paid accounts.
+- Run the relevant checks from [docs/quality.md](docs/quality.md), including
+  the coverage gate when changing Go production code. Do not weaken, delete,
+  skip, or bypass tests, coverage thresholds, static analysis, CodeQL, or other
+  security controls to make a change pass.
+- All required CI and CodeQL status checks must pass before merge. CI covers the
+  quality, test, coverage, static-analysis, security, terminal-smoke, and
+  release-packaging checks; the separate CodeQL workflow performs Go analysis
+  and uploads results to GitHub code scanning. A green CodeQL workflow is not a
+  guarantee of zero findings; SARIF results and code-scanning alerts remain
+  visible in the Security tab. See [docs/quality.md](docs/quality.md) for the
+  authoritative checks, policy, and coverage rules.
+- Never claim validation passed unless you observed the result. If a check was
+  not run or is still pending, say so explicitly in the pull request.
+
+## Pull request preparation
+
+- Use [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) for
+  pull requests. Fill in the sections that apply and mark non-applicable
+  sections `N/A` with a short reason.
+- Describe the motivation and behavior changes, link related issues or task
+  references, assess breaking changes, and record actual validation evidence
+  and CI/CodeQL results.
+- Keep the pull request branch up to date with `main`. Branch protection
+  requires checks to pass on the current branch state.
+- Resolve review conversations before merging. If a review finding is not
+  adopted, explain why in the pull request conversation.
+- Dependabot updates keep their generated descriptions; the pull request
+  template is intended for human and AI-assisted contributions.
+
+## AI-assisted contributions
+
+AI-assisted contributions are welcome when they meet the same quality, testing,
+documentation, and security requirements as any other change. Authors remain
+accountable for the entire submitted change, including:
+
+- understanding and reviewing generated code and text;
+- verifying tests, dependencies, compatibility, and edge cases;
+- checking that no secrets, credentials, or private data were introduced; and
+- responding to review findings with evidence or justification.
+
+AI coding agents must not bypass repository protections, expand the approved
+scope of a task, or merge pull requests without explicit maintainer
+authorization. Disclose material AI assistance in the pull request notes when
+it helps reviewers assess the change. Do not paste credentials, private data,
+or unreviewed confidential material into prompts or commits.
+
+## Dependency changes and cost policy
+
+- Prefer the standard library and existing dependencies. Add a new dependency
+  only when it provides clear value that does not justify maintaining the code
+  locally, and explain the reason and trade-offs in the pull request.
+- Keep dependency changes isolated and focused. Update `go.mod` and `go.sum`
+  with the Go toolchain and verify module consistency with the checks in
+  [docs/quality.md](docs/quality.md).
+- Do not introduce a mandatory paid service, subscription, or additional
+  infrastructure cost for building, testing, or using the project. Preserve
+  existing optional provider integrations and keep optional integrations
+  optional, documented, and outside the default test path.
+- Tests must remain deterministic and must not require live credentials, paid
+  accounts, or external provider access.
+- Dependabot proposes weekly grouped updates for Go modules and SHA-pinned
+  GitHub Actions in `.github/dependabot.yml`. Review and validate those pull
+  requests like any other change; do not disable Dependabot or unpin Actions
+  without a clear security or maintenance reason.
+
+## Security
+
+- Never commit secrets, API keys, tokens, credentials, or customer data. Use
+  dummy values in tests and test doubles for external services.
+- Report security vulnerabilities privately through
+  [GitHub private vulnerability reporting](https://github.com/loxley/aerolatch/security/advisories/new).
+  Do not open a public issue or disclose sensitive vulnerability details
+  publicly.
+- Security tooling, CodeQL analysis, and merge protections are part of the
+  repository quality policy; see [docs/quality.md](docs/quality.md).
+
+## Review and merging
+
+- Pull requests must satisfy the active branch protection rules, required status
+  checks, and applicable review requirements in `protect-main`. See
+  [docs/quality.md](docs/quality.md) for the authoritative current rules.
+- Pullfrog review is advisory and does not replace required CI/CodeQL checks or
+  branch protection. It is not a required status check, and bot-created updates
+  such as Dependabot pull requests are not reviewed by Pullfrog.
+- Pull request branches must be up to date with `main`, and review conversations
+  must be resolved before merge.
+- Merging is squash-only with linear history; merge commits and rebase merges
+  are disabled. The pull request title becomes the squash commit title and the
+  pull request description becomes the commit message. The repository is
+  configured to delete topic branches after merge.
+- Do not bypass protections or force-push over protected history. If a check
+  fails, fix the change or explain the failure in the pull request.
+
+## Licensing and contribution terms
+
+No project license has been selected. Public repository visibility does not by
+itself grant permission to reuse, modify, or redistribute the code, and no
+license terms should be assumed. License selection and contribution terms
+remain separate maintainer decisions.
+
+Do not treat this repository as accepting unrestricted external code
+contributions until those terms are clarified. For substantial external code
+contributions, confirm scope and contribution terms with the maintainer before
+investing significant work. This document does not grant any license or other
+rights to the repository contents.
