@@ -117,7 +117,7 @@ func TestSwedaviaRateLimitCooldownAndRedirectProtection(t *testing.T) {
 	var forwarded atomic.Bool
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { forwarded.Store(true) }))
 	defer other.Close()
-	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, 302) }))
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) }))
 	defer redirect.Close()
 	protected := NewSwedavia(redirect.Client(), "test-key")
 	protected.BaseURL = redirect.URL

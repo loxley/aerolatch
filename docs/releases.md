@@ -2,13 +2,20 @@
 
 ## Workflow layout
 
-- `.github/workflows/ci.yml`: read-only checks on pull requests, `main`, manual
+- `.github/workflows/ci.yml`: read-only quality, test, coverage, security,
+  static-analysis, and release-packaging checks on pull requests, `main`, manual
   dispatch, and a weekly schedule. It is also reusable by the release workflow.
+- `.github/workflows/codeql.yml`: CodeQL Go code scanning with required merge
+  protection for high/critical findings on public repositories.
 - `.github/workflows/release.yml`: validates a pushed version tag, runs the full
   CI workflow against that exact tagged commit, then publishes using GoReleaser.
 - `.goreleaser.yaml`: builds and archives Linux, macOS, and Windows binaries for
   amd64 and arm64, with CGO disabled, SHA-256 checksums, and commit-based notes.
 - `.github/dependabot.yml`: weekly Actions and Go dependency update PRs.
+- `.github/CODEOWNERS` and `.github/coverage-baseline.json`: ownership and the
+  measured coverage baseline for the quality gates.
+- [Quality gates](quality.md): thresholds, coverage ratchet, changed-line and
+  new-package rules, security tools, and local validation commands.
 
 Tests use fixtures and mocked transports. No flight-provider secrets are needed.
 Only the publishing job has `contents: write`; it uses the built-in
@@ -78,19 +85,27 @@ version tag.
 
 ## Validate locally without publishing
 
-Install [GoReleaser](https://goreleaser.com/install/) **v2.19.0**, matching the
+Install [GoReleaser](https://goreleaser.com/install/) **v2.20.6**, matching the
 workflows, and use the latest stable Go. From the repository root:
 
 ```sh
 go mod download
 go mod verify
+go mod tidy -diff
 go vet ./...
-go test -race -count=1 -timeout=5m ./...
-go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+go test -race -covermode=atomic -count=1 -timeout=5m \
+  -coverpkg=./... -coverprofile=coverage.out ./...
+python3 scripts/coverage_gate.py \
+  --profile coverage.out \
+  --baseline .github/coverage-baseline.json
+go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 goreleaser check
 goreleaser release --snapshot --clean --skip=publish
 ```
+
+See [quality gates](quality.md) for the pinned staticcheck, ShellCheck, zizmor,
+Gitleaks, and CodeQL checks, coverage artifacts, and baseline update process.
 
 Check formatting with `gofmt -l .`; it should print no files. Snapshot packaging
 builds all six targets into the ignored `dist/` directory without creating tags,
@@ -114,8 +129,10 @@ suite before merging. Repository rules are configured separately from workflow
 files.
 
 Weekly runs also check for newly disclosed reachable vulnerabilities using the
-current Go vulnerability database. The pinned `govulncheck` and `actionlint`
-versions are recorded in CI and the commands above. Keep these versions aligned
-when updating them. Keep the pinned GoReleaser version aligned in both workflows
-and this document, and validate a snapshot after changing it. Dependabot updates
-Action references, not tool version inputs or versions embedded in shell commands.
+current Go vulnerability database. The pinned `govulncheck`, `staticcheck`,
+`actionlint`, `zizmor`, `ShellCheck`, `Gitleaks`, GoReleaser, and CodeQL
+versions are recorded in CI and [quality gates](quality.md). Keep these versions
+aligned when updating them; keep the pinned GoReleaser version aligned in both
+workflows and this document, and validate a snapshot after changing it.
+Dependabot updates Action references, not tool version inputs or versions
+embedded in shell commands or checksummed release assets.

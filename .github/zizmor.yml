@@ -1,0 +1,10 @@
+# zizmor configuration.
+# Keep this file minimal and narrow: findings are fixed rather than ignored
+# unless required by a documented tool incompatibility.
+rules:
+  self-repository:
+    ignore:
+      # actionlint v1.7.12 does not yet parse GitHub's $/ self-repository
+      # syntax, so release.yml keeps the standard local reusable-workflow
+      # reference until actionlint supports it.
+      - release.yml
