@@ -29,17 +29,34 @@ upgrades disabled.
 
 ## AI review
 
-[Pullfrog](https://pullfrog.com) reviews human pull requests through
-`.github/workflows/pullfrog.yml`. The workflow maps the repository
-`OPENCODE_API_KEY` GitHub Actions secret into the agent step and selects the
-`opencode-go/deepseek-v4.1-flash` model for an OpenCode Go subscription.
-DeepSeek through OpenCode Go requires enabling the Global region in the
-workspace's OpenCode privacy settings.
+[Pullfrog](https://pullfrog.com) is an independent, advisory reviewer for human
+pull requests through `.github/workflows/pullfrog.yml`. The workflow maps the
+repository `OPENCODE_API_KEY` GitHub Actions secret into the agent step and
+selects the `opencode-go/deepseek-v4.1-flash` model for an OpenCode Go
+subscription. DeepSeek through OpenCode Go requires enabling the Global region
+in the workspace's OpenCode privacy settings.
 
-Pullfrog review is advisory. Configure the console to skip pull requests opened
-by bots, including `dependabot[bot]`, leave approvals off, and keep its review
-out of required status checks unless bot pull requests are also reviewed. Those
-settings live in the Pullfrog console rather than in repository files.
+The workflow sets the Pullfrog action's `push: disabled` input so the action
+does not publish commits or pushes to the repository. Pullfrog is expected to
+remain advisory: it must not implement changes, commit, push, approve, or merge
+pull requests. Normal review comments and advisory status reporting remain
+permitted. This workflow input controls code pushes from the action; it does not
+by itself restrict every possible GitHub App operation. CI, the coverage gates,
+CodeQL, and the `protect-main` ruleset remain independent enforcement
+mechanisms.
+
+Pullfrog is not a required merge check. Merge requirements remain enforced by
+the `protect-main` ruleset together with CI, the coverage gates, and CodeQL as
+documented in [quality gates](quality.md).
+
+`AGENTS.md` and the existing project documentation provide shared project
+standards. Reviewer-specific instructions and repository-specific review
+criteria are maintained through supported Pullfrog console configuration. That
+console configuration is externally managed and must be verified separately
+from repository files; its current values are not asserted here. Review
+triggers, bot filtering, and model selection are maintained through the
+Pullfrog console and the existing workflow inputs; they are unchanged by the
+push restriction.
 
 ## Create a release
 
