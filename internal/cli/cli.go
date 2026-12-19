@@ -16,6 +16,7 @@ import (
 	"aerolatch/internal/dashboard"
 	"aerolatch/internal/flight"
 	"aerolatch/internal/provider"
+	"aerolatch/internal/recording"
 	"aerolatch/internal/schedule"
 	"aerolatch/internal/tracker"
 
@@ -38,6 +39,7 @@ Examples:
   aerolatch track D85373 --once
   aerolatch track D85373 --interval 60s
   aerolatch track D85373 --once --json
+  aerolatch track D85373 --record flight.ndjson
   aerolatch track --callsign NSZ5373
   aerolatch track RYR9UJ --destination ALC
   aerolatch track RYR9UJ --destination ALC --provider adsb.fi
@@ -49,6 +51,7 @@ Examples:
   aerolatch nearby --city Stockholm --country SE --radius 25 --tui
   aerolatch nearby --city Stockholm --country SE --record stockholm.ndjson
   aerolatch replay stockholm.ndjson --summary
+  aerolatch replay flight.ndjson --tui --speed 10
 
 Free live data: adsbdb, ADSB.lol or ADSB.fi. Optional airport data: SWEDAVIA_API_KEY.
 Route mappings are reference data; codeshares and operational callsigns may differ.
@@ -58,7 +61,7 @@ No live match does not confirm landing or cancellation.
 var identifier = regexp.MustCompile(`^[A-Z0-9]{2,8}$`)
 var airportCode = regexp.MustCompile(`^[A-Z]{3,4}$`)
 
-func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
+func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		_, err := fmt.Fprint(out, usage)
 		return err
@@ -90,6 +93,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	originFlag := fs.String("origin", "", "explicit origin IATA/ICAO code; discovers a Swedavia departure board")
 	dateFlag := fs.String("date", "", "dated Swedavia flight selection, YYYY-MM-DD in Swedish airport local time")
 	swedaviaFlag := fs.String("swedavia", "auto", "airport enrichment: auto or off (requires SWEDAVIA_API_KEY)")
+	recordPath := fs.String("record", "", "write tracked snapshots to a new NDJSON recording file")
 	fs.Usage = func() {
 		fmt.Fprint(errOut, usage+"\nOptions:\n")
 		fs.PrintDefaults()
@@ -118,7 +122,9 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	modes := 0
 	var kind flight.TargetKind
 	var value string
+	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) {
+		set[f.Name] = true
 		switch f.Name {
 		case "callsign":
 			modes++
@@ -161,6 +167,9 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	if *swedaviaFlag != "auto" && *swedaviaFlag != "off" {
 		return errors.New("--swedavia must be auto or off")
+	}
+	if set["record"] && strings.TrimSpace(*recordPath) == "" {
+		return errors.New("--record requires a file path")
 	}
 	if *dateFlag != "" {
 		if _, err := provider.SwedaviaDate(*dateFlag, time.Now()); err != nil {
@@ -248,6 +257,45 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if watcher != nil {
 		options.Schedule = watcher
 	}
+	var recorder *recording.TrackWriter
+	if set["record"] {
+		var lookup *flight.Target
+		if target.Value != "" {
+			copied := target
+			lookup = &copied
+		}
+		recorder, err = recording.CreateTrack(*recordPath, recording.TrackMetadata{
+			Provider: live.Name(), Interval: *interval, Query: query, Callsign: callsign, Lookup: lookup,
+		})
+		if err != nil {
+			return err
+		}
+		defer func() {
+			switch {
+			case err == nil:
+				err = recorder.Close()
+			case errors.Is(err, context.Canceled):
+				if closeErr := recorder.Close(); closeErr != nil {
+					err = errors.Join(err, closeErr)
+				}
+			default:
+				if closeErr := recorder.CloseIncomplete(); closeErr != nil {
+					err = errors.Join(err, closeErr)
+				}
+			}
+		}()
+	}
+	recordEmit := func(emit func(flight.Snapshot) error) func(flight.Snapshot) error {
+		if recorder == nil {
+			return emit
+		}
+		return func(snapshot flight.Snapshot) error {
+			if err := recorder.Write(snapshot); err != nil {
+				return err
+			}
+			return emit(snapshot)
+		}
+	}
 	if *tui {
 		initial := flight.Snapshot{Query: query, Callsign: callsign, Route: route, Source: live.Name()}
 		initial.RouteSource, initial.AirportReport = routeSource, initialSchedule.Report
@@ -261,7 +309,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 			initial.Destination = &flight.Destination{Airport: route.Destination, Source: "adsbdb", DataSource: "adsbdb"}
 		}
 		return dashboard.Run(ctx, os.Stdin, out, initial, *interval, func(ctx context.Context, emit func(flight.Snapshot) error) error {
-			return tracker.Run(ctx, live, options, emit)
+			return tracker.Run(ctx, live, options, recordEmit(emit))
 		})
 	}
 	var emit func(flight.Snapshot) error
@@ -271,7 +319,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	} else {
 		emit = func(s flight.Snapshot) error { return render(out, s) }
 	}
-	return tracker.Run(ctx, live, options, emit)
+	return tracker.Run(ctx, live, options, recordEmit(emit))
 }
 
 func normalize(value string) string {

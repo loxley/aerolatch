@@ -97,10 +97,13 @@ Alternatively, run directly with `go run . track D85373` or install with
 # Opt in to the experimental cross-aircraft navigation-degradation monitor.
 ./aerolatch nearby --city Stockholm --country SE --tui --gnss-monitor
 
-# Record nearby snapshots locally, then replay them without network access.
+# Record nearby snapshots or a tracked flight locally, then replay offline.
 ./aerolatch nearby --city Stockholm --country SE --record stockholm.ndjson
 ./aerolatch replay stockholm.ndjson --summary
 ./aerolatch replay stockholm.ndjson --tui --speed 10
+./aerolatch track D85373 --record flight.ndjson
+./aerolatch replay flight.ndjson --summary
+./aerolatch replay flight.ndjson --tui --speed 10
 ```
 
 Flight numbers are case-insensitive; whitespace is ignored (quote input such as
@@ -183,13 +186,19 @@ NDJSON file, then replay it locally:
 ./aerolatch replay stockholm.ndjson --tui --speed 10
 ```
 
-`replay` supports plain (default), `--json`, `--tui`, and `--summary` output.
-It performs no network access, never reads `SWEDAVIA_API_KEY`, and recomputes
-the monitor from recorded observations rather than trusting stored assessments.
-The recording refuses to overwrite an existing file. Ctrl+C closes a recording
-cleanly; a fatal run error is marked incomplete. See
-[recording and replay](docs/recording.md) for the format, time behaviour,
-privacy, and limitations.
+`track ... --record FILE` saves the displayed tracked-flight snapshots in a
+separate `aerolatch.track/v1` format, including route, tracking state, landing
+estimates, arrival assessments, and airport reports. Replay preserves those
+recorded values without recomputing ETA or arrival results.
+
+`replay` supports plain (default), `--json`, `--tui`, and `--summary` output for
+both formats. It performs no network access, never reads `SWEDAVIA_API_KEY`,
+and recomputes the nearby GNSS monitor from recorded observations rather than
+trusting stored assessments. `--gnss-monitor` is nearby-only. Recordings refuse
+to overwrite existing files. Ctrl+C closes a recording cleanly; a fatal run
+error is marked incomplete. See
+[recording and replay](docs/recording.md) for both formats, closure semantics,
+time behaviour, privacy, and limitations.
 
 Distances are horizontal distances from the selected **city reference point or
 supplied coordinates**, not a detected device position. A city point may be far

@@ -19,9 +19,22 @@ type Runner func(context.Context, func(flight.Snapshot) error) error
 // Run owns the terminal and joins the tracker before returning. Backpressure
 // preserves status transitions; cancellation unblocks sends and HTTP requests.
 func Run(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner) error {
+	return run(ctx, input, output, initial, interval, track, false)
+}
+
+// RunReplay runs a finite recorded snapshot stream and exits cleanly after the
+// final snapshot has been rendered and the runner returns. The final view is
+// still flushed by the renderer during shutdown.
+func RunReplay(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner) error {
+	return run(ctx, input, output, initial, interval, track, true)
+}
+
+func run(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner, quitWhenDone bool) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	program := tea.NewProgram(newModel(initial, interval, output),
+	m := newModel(initial, interval, output)
+	m.quitOnDone = quitWhenDone
+	program := tea.NewProgram(m,
 		tea.WithInput(input), tea.WithOutput(output), tea.WithAltScreen(),
 		tea.WithContext(runCtx), tea.WithoutSignalHandler(), tea.WithFPS(15))
 	result := make(chan error, 1)

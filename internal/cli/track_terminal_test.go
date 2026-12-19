@@ -1,0 +1,97 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"aerolatch/internal/flight"
+	"aerolatch/internal/recording"
+)
+
+// TestTrackCLITerminalHelper is run in a separate PTY by scripts/tui_smoke.py
+// to verify tracked-flight replay renders its final snapshot and exits cleanly
+// without network access.
+func TestTrackCLITerminalHelper(t *testing.T) {
+	mode := os.Getenv("AEROLATCH_TUI_TEST")
+	if mode == "track-record" {
+		original := http.DefaultTransport
+		t.Cleanup(func() { http.DefaultTransport = original })
+		http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "api.adsb.lol" || r.URL.Path != "/v2/hex/abc001" {
+				t.Errorf("unexpected track request: %s", r.URL)
+			}
+			return mockResponse(r, http.StatusOK, liveTrackBody()), nil
+		})
+		path := filepath.Join(t.TempDir(), "tui-track.ndjson")
+		if err := Run(context.Background(), []string{"track", "--hex", "abc001", "--record", path, "--tui"}, os.Stdout, os.Stderr); err != nil {
+			t.Fatal(err)
+		}
+		reader, err := recording.OpenTrack(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for {
+			if _, err := reader.Next(); err != nil {
+				if !errors.Is(err, io.EOF) {
+					t.Fatal(err)
+				}
+				break
+			}
+			count++
+		}
+		complete, warnings := reader.Complete(), reader.Warnings()
+		reader.Close()
+		if count < 1 || !complete || len(warnings) != 0 {
+			t.Fatalf("TUI track recording incomplete: count=%d complete=%v warnings=%v", count, complete, warnings)
+		}
+		fmt.Fprintln(os.Stdout, "CLI_TRACK_LIFECYCLE_OK")
+		return
+	}
+	if mode != "track-replay" {
+		t.Skip("PTY CLI smoke helper")
+	}
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("track replay made a network request: %s", r.URL)
+		return nil, errors.New("network disabled")
+	})
+	t.Setenv("SWEDAVIA_API_KEY", "track-replay-must-not-use-this-key")
+	path := filepath.Join(t.TempDir(), "track.ndjson")
+	writer, err := recording.CreateTrack(path, recording.TrackMetadata{
+		Provider: "ADSB.fi", Interval: 10 * time.Second, Query: "D85373", Callsign: "REPLAY1",
+		Lookup: &flight.Target{Kind: flight.ByCallsign, Value: "REPLAY1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-30 * time.Second)
+	lat, lon := 59.33, 18.07
+	for i, callsign := range []string{"REPLAY1", "REPLAYFINAL"} {
+		at := now.Add(time.Duration(i) * 10 * time.Second)
+		fix := at.Add(-time.Second)
+		snapshot := flight.Snapshot{
+			CheckedAt: at, Query: "D85373", Callsign: callsign, Source: "ADSB.fi", Status: "visible",
+			Aircraft: []flight.Aircraft{{Hex: "abc001", Callsign: callsign, Registration: "SE-FINAL", Latitude: &lat, Longitude: &lon, AltitudeFeet: floatValue(8000), PositionUpdated: &fix, LastContact: &fix}},
+			Tracking: &flight.TrackingInfo{Lookup: flight.Target{Kind: flight.ByCallsign, Value: callsign}, LockedHex: "abc001", FlightState: "tracking", Reason: "replay fixture"},
+		}
+		if err := writer.Write(snapshot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(context.Background(), []string{"replay", path, "--tui", "--speed", "100"}, os.Stdout, os.Stderr); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintln(os.Stdout, "CLI_TRACK_LIFECYCLE_OK")
+}
