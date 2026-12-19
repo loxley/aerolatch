@@ -46,18 +46,32 @@ git push -u origin feature/short-description
 ```
 
 Keep your fork's topic branch synchronized with upstream before updating a
-pull request:
+pull request.
+
+Rebase workflow:
 
 ```sh
 git fetch upstream
-git rebase upstream/main   # or merge upstream/main into your topic branch
+git rebase upstream/main
 git push --force-with-lease
 ```
 
-Push force-updates only to your fork's topic branch, never to the protected
-`main` branch. Before significant external code contributions, confirm with
-the maintainer that contribution terms are acceptable. See the licensing note
-below.
+Alternative merge workflow:
+
+```sh
+git fetch upstream
+git merge upstream/main
+git push
+```
+
+`--force-with-lease` is appropriate only when updating a contributor-owned
+topic branch after rewriting its history. Coordinate with collaborators before
+rewriting shared branch history, and never force-push the protected `main`
+branch. Squash-only merging into `main` does not prohibit merging upstream
+changes into a topic branch.
+
+Before significant external code contributions, confirm with the maintainer
+that contribution terms are acceptable. See the licensing note below.
 
 Download modules with `go mod download`.
 
