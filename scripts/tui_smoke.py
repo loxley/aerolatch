@@ -134,6 +134,7 @@ def track_replay_scenario(binary, name):
         terminal.finish_auto()
         assert b"REPLAYFINAL" in terminal.output, "final TUI snapshot was not rendered before exit"
         assert b"SE-FINAL" in terminal.output, "final TUI registration was not rendered before exit"
+        assert b"CLOCK SKEW" not in terminal.output, "compressed playback produced a false clock-skew state"
         print(f"PASS foreground PTY: {name}")
     finally:
         terminal.close()
@@ -194,6 +195,8 @@ def replay_scenario(binary, name):
         terminal.wait(b"NEARBY AIRCRAFT")
         terminal.queries_allowed = False
         terminal.wait(b"REPLAY1")
+        terminal.wait(b"REPLAY2")
+        assert b"CLOCK SKEW" not in terminal.output, "compressed nearby playback produced a false clock-skew state"
         terminal.finish()
         print(f"PASS foreground PTY: {name}")
     finally:

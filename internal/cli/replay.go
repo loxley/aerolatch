@@ -298,15 +298,13 @@ func replayTrackTUI(ctx context.Context, reader *recording.TrackReader, out io.W
 	if err != nil {
 		return err
 	}
-	var delta time.Duration
-	if !first.CheckedAt.IsZero() {
-		delta = time.Now().UTC().Sub(first.CheckedAt)
-	}
-	firstShifted := first
-	shiftTrackSnapshot(&firstShifted, delta)
 	initial := flight.Snapshot{Query: reader.Header().Query, Callsign: reader.Header().Callsign, Source: reader.Header().Provider, Status: "connecting"}
 	scan := func(ctx context.Context, emit func(flight.Snapshot) error) error {
-		if err := emit(firstShifted); err != nil {
+		emitAtWallTime := func(snapshot flight.Snapshot) error {
+			shiftTrackToNow(&snapshot, time.Now().UTC())
+			return emit(snapshot)
+		}
+		if err := emitAtWallTime(first); err != nil {
 			return err
 		}
 		previous := first.CheckedAt
@@ -326,8 +324,7 @@ func replayTrackTUI(ctx context.Context, reader *recording.TrackReader, out io.W
 				}
 			}
 			previous = snapshot.CheckedAt
-			shiftTrackSnapshot(&snapshot, delta)
-			if err := emit(snapshot); err != nil {
+			if err := emitAtWallTime(snapshot); err != nil {
 				return err
 			}
 		}
@@ -340,8 +337,6 @@ func replayTUI(ctx context.Context, reader *recording.Reader, out io.Writer, spe
 	if err != nil {
 		return err
 	}
-	delta := time.Now().UTC().Sub(first.CheckedAt)
-	shiftNearby(&first, delta)
 	var monitor interference.Monitor
 	initial := flight.NearbySnapshot{
 		Location: reader.Header().Location,
@@ -353,14 +348,19 @@ func replayTUI(ctx context.Context, reader *recording.Reader, out io.Writer, spe
 	}
 	interval := reader.Interval()
 	scan := func(ctx context.Context, emit func(flight.NearbySnapshot) error) error {
-		previous := first.CheckedAt
-		snapshot := first
-		if monitorEnabled {
-			snapshot = observeSnapshot(&monitor, snapshot)
+		emitAtWallTime := func(snapshot flight.NearbySnapshot) error {
+			// Compute monitor state on recorded times, then shift the result
+			// with the display snapshot so TUI ages align with wall time.
+			if monitorEnabled {
+				snapshot = observeSnapshot(&monitor, snapshot)
+			}
+			shiftNearbyToNow(&snapshot, time.Now().UTC())
+			return emit(snapshot)
 		}
-		if err := emit(snapshot); err != nil {
+		if err := emitAtWallTime(first); err != nil {
 			return err
 		}
+		previous := first.CheckedAt
 		for {
 			snapshot, err := reader.Next()
 			if errors.Is(err, io.EOF) {
@@ -369,17 +369,15 @@ func replayTUI(ctx context.Context, reader *recording.Reader, out io.Writer, spe
 			if err != nil {
 				return err
 			}
-			shiftNearby(&snapshot, delta)
-			if gap := snapshot.CheckedAt.Sub(previous); gap > 0 {
-				if err := waitReplay(ctx, time.Duration(float64(gap)/speed)); err != nil {
-					return err
+			if !previous.IsZero() && !snapshot.CheckedAt.IsZero() {
+				if gap := snapshot.CheckedAt.Sub(previous); gap > 0 {
+					if err := waitReplay(ctx, time.Duration(float64(gap)/speed)); err != nil {
+						return err
+					}
 				}
 			}
 			previous = snapshot.CheckedAt
-			if monitorEnabled {
-				snapshot = observeSnapshot(&monitor, snapshot)
-			}
-			if err := emit(snapshot); err != nil {
+			if err := emitAtWallTime(snapshot); err != nil {
 				return err
 			}
 		}
@@ -399,6 +397,24 @@ func waitReplay(ctx context.Context, delay time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+// shiftNearbyToNow anchors a nearby snapshot's recorded timeline to wall time
+// so TUI ages stay aligned with tick updates at any playback speed.
+func shiftNearbyToNow(s *flight.NearbySnapshot, now time.Time) {
+	if s.CheckedAt.IsZero() {
+		return
+	}
+	shiftNearby(s, now.UTC().Sub(s.CheckedAt))
+}
+
+// shiftTrackToNow anchors a track snapshot's recorded timeline to wall time so
+// TUI ages stay aligned with tick updates at any playback speed.
+func shiftTrackToNow(s *flight.Snapshot, now time.Time) {
+	if s.CheckedAt.IsZero() {
+		return
+	}
+	shiftTrackSnapshot(s, now.UTC().Sub(s.CheckedAt))
 }
 
 func shiftNearby(s *flight.NearbySnapshot, delta time.Duration) {

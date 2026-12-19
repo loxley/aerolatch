@@ -233,10 +233,17 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		if err := writer.Write(snapshot); err != nil {
 			t.Fatal(err)
 		}
+		next := snapshot
+		next.CheckedAt = now.Add(10 * time.Second)
+		next.Aircraft = append([]flight.NearbyAircraft(nil), snapshot.Aircraft...)
+		next.Aircraft[0].Callsign = "REPLAY2"
+		if err := writer.Write(next); err != nil {
+			t.Fatal(err)
+		}
 		if err := writer.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if err := Run(context.Background(), []string{"replay", path, "--tui"}, os.Stdout, os.Stderr); err != nil {
+		if err := Run(context.Background(), []string{"replay", path, "--tui", "--speed", "10"}, os.Stdout, os.Stderr); err != nil {
 			t.Fatal(err)
 		}
 		fmt.Fprintln(os.Stdout, "CLI_NEARBY_LIFECYCLE_OK")

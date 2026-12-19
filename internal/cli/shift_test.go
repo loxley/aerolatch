@@ -98,6 +98,44 @@ func TestShiftTrackSnapshotShiftsEveryTimestamp(t *testing.T) {
 	expect("WaitUntil", snapshot.Inspection.WaitUntil, 31*time.Minute)
 }
 
+func TestShiftReplayToNowAnchorsWallClock(t *testing.T) {
+	wall := time.Date(2026, 12, 19, 15, 0, 0, 0, time.UTC)
+	recorded := wall.Add(-90 * time.Minute)
+	fix, contact := recorded.Add(-time.Second), recorded.Add(-time.Second)
+	track := flight.Snapshot{
+		CheckedAt: recorded,
+		Aircraft:  []flight.Aircraft{{PositionUpdated: &fix, LastContact: &contact}},
+	}
+	shiftTrackToNow(&track, wall)
+	if !track.CheckedAt.Equal(wall) {
+		t.Fatalf("track CheckedAt = %s, want %s", track.CheckedAt, wall)
+	}
+	if got := track.Aircraft[0].PositionUpdated; got == nil || !got.Equal(wall.Add(-time.Second)) {
+		t.Fatalf("track fix = %v, want %s", got, wall.Add(-time.Second))
+	}
+	zero := time.Time{}
+	trackZero := flight.Snapshot{CheckedAt: zero, Aircraft: []flight.Aircraft{{PositionUpdated: &zero}}}
+	shiftTrackToNow(&trackZero, wall)
+	if !trackZero.CheckedAt.IsZero() || trackZero.Aircraft[0].PositionUpdated == nil || !trackZero.Aircraft[0].PositionUpdated.IsZero() {
+		t.Fatal("shiftTrackToNow changed zero timestamps")
+	}
+
+	nearbyFix := recorded.Add(-time.Second)
+	nearby := flight.NearbySnapshot{
+		CheckedAt: recorded,
+		Aircraft:  []flight.NearbyAircraft{{Aircraft: flight.Aircraft{PositionUpdated: &nearbyFix}}},
+	}
+	shiftNearbyToNow(&nearby, wall)
+	if !nearby.CheckedAt.Equal(wall) || nearby.Aircraft[0].PositionUpdated == nil || !nearby.Aircraft[0].PositionUpdated.Equal(wall.Add(-time.Second)) {
+		t.Fatalf("nearby shifted incorrectly: checked=%s fix=%v", nearby.CheckedAt, nearby.Aircraft[0].PositionUpdated)
+	}
+	nearbyZero := flight.NearbySnapshot{CheckedAt: zero, Aircraft: []flight.NearbyAircraft{{Aircraft: flight.Aircraft{PositionUpdated: &zero}}}}
+	shiftNearbyToNow(&nearbyZero, wall)
+	if !nearbyZero.CheckedAt.IsZero() || nearbyZero.Aircraft[0].PositionUpdated == nil || !nearbyZero.Aircraft[0].PositionUpdated.IsZero() {
+		t.Fatal("shiftNearbyToNow changed zero timestamps")
+	}
+}
+
 func TestShiftTrackAndNearbyPreserveZeroAndNilTimestamps(t *testing.T) {
 	delta := 90 * time.Minute
 	zero := time.Time{}

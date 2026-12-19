@@ -90,7 +90,7 @@ func TestTrackCLITerminalHelper(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := Run(context.Background(), []string{"replay", path, "--tui", "--speed", "100"}, os.Stdout, os.Stderr); err != nil {
+	if err := Run(context.Background(), []string{"replay", path, "--tui", "--speed", "10"}, os.Stdout, os.Stderr); err != nil {
 		t.Fatal(err)
 	}
 	fmt.Fprintln(os.Stdout, "CLI_TRACK_LIFECYCLE_OK")

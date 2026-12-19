@@ -144,19 +144,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 			return err
 		}
 		defer func() {
-			switch {
-			case err == nil:
-				err = recorder.Close()
-			case errors.Is(err, context.Canceled):
-				// Ctrl+C/SIGTERM is a normal way to stop a continuous recording.
-				if closeErr := recorder.Close(); closeErr != nil {
-					err = errors.Join(err, closeErr)
-				}
-			default:
-				if closeErr := recorder.CloseIncomplete(); closeErr != nil {
-					err = errors.Join(err, closeErr)
-				}
-			}
+			err = finishRecordingExit(err, recorder.Close, recorder.CloseIncomplete)
 		}()
 	}
 	options := nearby.Options{Location: location, RadiusNM: *radius, Interval: *interval, Once: *once}
