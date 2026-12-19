@@ -153,3 +153,17 @@ aligned when updating them; keep the pinned GoReleaser version aligned in both
 workflows and this document, and validate a snapshot after changing it.
 Dependabot updates Action references, not tool version inputs or versions
 embedded in shell commands or checksummed release assets.
+
+Dependabot security updates are separate from routine scheduled version
+updates and remain subject to required checks and maintainer review. Security
+fixes should receive timely, evidence-based assessment. Prefer explicit
+vulnerability triage over blanket automatic dismissal; a zero Dependabot alert
+count does not prove the absence of vulnerabilities. Automatic approvals and
+automatic merging are not part of Aerolatch's dependency maintenance policy.
+
+Dependabot alert coverage for SHA-pinned GitHub Actions has documented
+limitations. Do not weaken SHA pinning to obtain additional alert coverage.
+Weekly version updates, immutable action pins, existing workflow security
+scanners, and maintainer review remain complementary protections; workflow
+security scanners are not a complete replacement for dependency vulnerability
+advisory coverage.

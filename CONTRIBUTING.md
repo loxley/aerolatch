@@ -182,10 +182,20 @@ or unreviewed confidential material into prompts or commits.
   optional, documented, and outside the default test path.
 - Tests must remain deterministic and must not require live credentials, paid
   accounts, or external provider access.
-- Dependabot proposes weekly grouped updates for Go modules and SHA-pinned
-  GitHub Actions in `.github/dependabot.yml`. Review and validate those pull
-  requests like any other change; do not disable Dependabot or unpin Actions
-  without a clear security or maintenance reason.
+- Dependabot proposes weekly version updates for Go modules and SHA-pinned
+  GitHub Actions in `.github/dependabot.yml`. Routine minor and patch updates
+  are grouped separately by ecosystem; eligible major updates are reviewed
+  individually. Minor and patch classifications do not guarantee backward
+  compatibility, and Go modules using `v0.x` versions may introduce breaking
+  changes in minor updates.
+- Every dependency pull request remains subject to mandatory CI, coverage gates,
+  CodeQL, and repository protections, and requires maintainer review and
+  explicit merge authorization. Assess dependency updates for correctness,
+  compatibility, security, licensing, and unnecessary resource consumption.
+- Dependency changes must preserve the approved minimum supported Go version in
+  `go.mod` unless an explicit maintainer decision authorizes changing that
+  policy. Do not disable Dependabot or unpin GitHub Actions; keep Actions
+  SHA-pinned according to the existing supply-chain policy.
 
 ## Security
 
