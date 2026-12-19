@@ -1,6 +1,10 @@
 # Aerolatch
 
 [![CI](https://github.com/loxley/aerolatch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/loxley/aerolatch/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/loxley/aerolatch/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/loxley/aerolatch/actions/workflows/codeql.yml)
+[![Coverage baseline](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Floxley%2Faerolatch%2Fmain%2F.github%2Fcoverage-baseline.json&query=$.measured_percent&label=coverage%20baseline&suffix=%25&color=brightgreen)](https://github.com/loxley/aerolatch/blob/main/.github/coverage-baseline.json)
+[![Release](https://img.shields.io/github/v/release/loxley/aerolatch)](https://github.com/loxley/aerolatch/releases)
+[![Go version](https://img.shields.io/github/go-mod/go-version/loxley/aerolatch)](https://github.com/loxley/aerolatch/blob/main/go.mod)
 
 A small Go CLI for tracking a live flight by passenger flight number, callsign,
 aircraft hex address, or registration. Uses
@@ -690,6 +694,22 @@ packages so a historical/arrival-status provider can be added later.
 These public community services can change availability and limits. The CLI uses
 targeted callsign/registration queries for acquisition and targeted hex queries
 for continued tracking, rather than downloading all aircraft.
+
+## Quality and security
+
+The [quality gates](docs/quality.md) cover formatting, module consistency,
+tests, race detection, cross-package coverage ratchets, static analysis,
+dependency and secret scanning, and CodeQL analysis in the
+[CI workflow](https://github.com/loxley/aerolatch/actions/workflows/ci.yml).
+[CodeQL alerts](https://github.com/loxley/aerolatch/security) are tracked
+separately in GitHub Security. Report vulnerabilities privately through
+[GitHub private vulnerability
+reporting](https://github.com/loxley/aerolatch/security/advisories/new).
+
+The **coverage baseline** badge reports the committed measured coverage baseline
+in [`.github/coverage-baseline.json`](.github/coverage-baseline.json), not live
+per-commit coverage. The **CodeQL** badge reports workflow status, not the
+absence of vulnerabilities.
 
 ## Development
 
