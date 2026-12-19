@@ -7,10 +7,11 @@ so GitHub rulesets and CodeQL code scanning are available without GitHub
 Advanced Security; a private repository would require a paid GitHub plan for
 CodeQL.
 
-The required status check is **CI passed**. It aggregates the `quality`, `test`,
-`vulnerabilities` (security and static analysis), and `snapshot` jobs. Pullfrog
-and Dependabot are separate existing integrations and are not changed by the
-quality gate.
+The required status checks are **CI passed**, **Analyze Go** (the CodeQL workflow
+job), and **CodeQL** (the code-scanning analysis check). **CI passed** aggregates
+the `quality`, `test`, `vulnerabilities` (security and static analysis), and
+`snapshot` jobs. Pullfrog and Dependabot are separate existing integrations and
+are not changed by the quality gate.
 
 ## Coverage baseline and ratchet
 
@@ -140,7 +141,12 @@ visible in the Security tab.
 
 - `protect-main` protects `main`, requires a pull request, disallows deleted or
   rewritten history, requires review-thread resolution, and requires the
-  **CI passed** status check.
+  **CI passed**, **Analyze Go**, and **CodeQL** status checks.
+- The ruleset code-scanning rule requires CodeQL results and blocks merges for
+  high/critical security alerts (`security_alerts_threshold: high_or_higher`) and
+  error-level code-scanning results (`alerts_threshold: errors`). A green CodeQL
+  workflow alone is not treated as proof of zero findings; SARIF results are
+  evaluated by the ruleset and remain visible in the Security tab.
 - CODEOWNERS lists the repository maintainer for `.github/workflows`,
   `.github/coverage-baseline.json`, `.github/zizmor.yml`, `.github/CODEOWNERS`,
   `scripts/coverage_gate.py`, and `scripts/test_coverage_gate.py`.
