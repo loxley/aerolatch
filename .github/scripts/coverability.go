@@ -17,30 +17,14 @@ import (
 
 type packageFiles map[string][]string
 
+// A function body or literal is coverable when it contains at least one
+// statement. Go coverage instrumentation is version-dependent for a body
+// containing only an empty nested block ({ {} }): Go 1.24.2 emits a
+// one-statement counter, while newer toolchains may emit zero statements. A
+// non-empty statement list is therefore treated conservatively as coverable,
+// while an empty body/literal ({}) is not.
 func blockHasCoverableStatements(block *ast.BlockStmt) bool {
-	if block == nil {
-		return false
-	}
-	for _, statement := range block.List {
-		if statementHasCoverableCode(statement) {
-			return true
-		}
-	}
-	return false
-}
-
-// Go's coverage instrumentation counts statements in function bodies. An
-// otherwise empty nested block contributes no statement counter, while any
-// other statement (including a semicolon EmptyStmt) produces coverable code.
-func statementHasCoverableCode(statement ast.Stmt) bool {
-	switch typed := statement.(type) {
-	case *ast.BlockStmt:
-		return blockHasCoverableStatements(typed)
-	case *ast.LabeledStmt:
-		return statementHasCoverableCode(typed.Stmt)
-	default:
-		return true
-	}
+	return block != nil && len(block.List) > 0
 }
 
 func packageHasStatements(fset *token.FileSet, files []string) (bool, error) {

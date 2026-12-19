@@ -107,11 +107,15 @@ against the active files selected by `go list`. A package is coverable when a
 function declaration or function literal contains executable statements. This
 matches Go coverage instrumentation behavior verified with `go test -covermode`:
 function type declarations, inline struct/interface result types, fields,
-comments, and strings are not coverable; empty function/literal bodies and
-nested empty blocks produce no statements; a semicolon-only body is treated as
-an `EmptyStmt` statement, matching Go's coverage output; multiline function
-literals and package-level `var f = func(...) { ... }` literals are coverable.
-Parse errors, malformed helper output, and missing files fail the gate safely.
+comments, and strings are not coverable; empty function/literal bodies produce
+no statements; a semicolon-only body is treated as an `EmptyStmt` statement;
+multiline function literals and package-level `var f = func(...) { ... }`
+literals with statements are coverable. A body containing only an empty nested
+block (`{ {} }`) is treated conservatively as coverable because Go 1.24.2
+emits a one-statement coverage counter for it, while Go 1.27.x may emit a
+zero-statement block; this avoids under-enforcing the new-package minimum on
+supported minimum toolchains. Parse errors, malformed helper output, and
+missing files fail the gate safely.
 
 ## Static analysis and security
 
