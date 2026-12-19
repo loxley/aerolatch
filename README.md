@@ -717,19 +717,25 @@ Live smoke tests can be run separately using the usage commands above.
 
 ### CI and releases
 
-GitHub Actions runs formatting, module verification, workflow linting, `go vet`,
-race tests with coverage, and a reachable-vulnerability scan. Tests and CLI smoke
-checks run on Linux, macOS, and Windows using the latest stable Go; a separate
-Linux job reads the minimum version from `go.mod` (currently Go 1.24.2) and checks
+GitHub Actions runs formatting, `go mod verify`/`go mod tidy` checks, workflow
+linting with actionlint and ShellCheck, `go vet`, staticcheck, zizmor, Gitleaks,
+govulncheck, cross-package unit and race tests with coverage, and the PTY smoke
+suite. Coverage gates enforce an overall threshold/ratchet, 80% changed-line
+coverage, and 80% for new coverable packages; CodeQL performs Go code scanning
+with merge protection for high/critical findings. Tests and CLI smoke checks run
+on Linux, macOS, and Windows using the latest stable Go; a separate Linux job
+reads the minimum version from `go.mod` (currently Go 1.24.2) and checks
 compatibility without automatic toolchain upgrades.
 Every CI run also builds all six release archives without publishing and verifies
-their checksums. Coverage and snapshot packages are downloadable as workflow
-artifacts for seven days.
+their checksums. Coverage reports (HTML, text, profile), summaries, and snapshot
+packages are downloadable as workflow artifacts for seven days.
 
 CI runs on pull requests, pushes to `main`, a weekly schedule, and manually from
 the [Actions tab](https://github.com/loxley/aerolatch/actions/workflows/ci.yml).
-The stable **CI passed** check aggregates all required jobs and can be selected
-as a required status check in a branch protection rule or ruleset for `main`.
-Dependabot proposes weekly updates for Go dependencies and SHA-pinned Actions.
+The stable **CI passed** check aggregates the required CI jobs, and the
+`protect-main` ruleset requires it (plus CodeQL analysis) for `main`.
+Dependabot proposes weekly updates for Go dependencies and SHA-pinned Actions;
+Pullfrog reviews human pull requests.
 
-See [release instructions and local packaging checks](docs/releases.md).
+See [quality gates and local validation](docs/quality.md) and
+[release instructions and local packaging checks](docs/releases.md).

@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "overall_min_percent": "86.5",
+  "ratchet_increment_percent": "0.5",
+  "changed_line_min_percent": "80",
+  "new_package_min_percent": "80",
+  "target_min_percent": "85",
+  "target_max_percent": "90",
+  "packages": [
+    "aerolatch",
+    "aerolatch/internal/arrival",
+    "aerolatch/internal/cli",
+    "aerolatch/internal/dashboard",
+    "aerolatch/internal/eta",
+    "aerolatch/internal/flight",
+    "aerolatch/internal/geo",
+    "aerolatch/internal/interference",
+    "aerolatch/internal/kinematics",
+    "aerolatch/internal/nearby",
+    "aerolatch/internal/provider",
+    "aerolatch/internal/recording",
+    "aerolatch/internal/schedule",
+    "aerolatch/internal/tracker"
+  ],
+  "measured_percent": "86.68"
+}
