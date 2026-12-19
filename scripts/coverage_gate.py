@@ -31,6 +31,12 @@ PROFILE_LINE = re.compile(
     r"(?P<num_stmt>\d+) (?P<count>\d+)$"
 )
 HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+PLATFORM_FILENAME = re.compile(
+    r"_(?:aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|"
+    r"netbsd|openbsd|plan9|solaris|wasip1|windows|386|amd64|amd64p32|arm|armbe|"
+    r"arm64|arm64be|loong64|mips|mipsle|mips64|mips64le|mips64p32|mips64p32le|"
+    r"ppc|ppc64|ppc64le|riscv|riscv64|s390|s390x|sparc|sparc64|wasm)(?:_test)?\.go$"
+)
 class GateError(Exception):
     """A malformed input or a rule violation."""
 
@@ -397,27 +403,68 @@ def check_baseline_proposal(
     return violations
 
 
+def decode_git_quoted_path(raw: str) -> str:
+    """Decode Git's C-style quoted path (core.quotePath=true) strictly."""
+    if not raw.startswith('"'):
+        return raw
+    if len(raw) < 2 or not raw.endswith('"'):
+        raise GateError(f"unterminated quoted path in diff header: {raw!r}")
+    inner = raw[1:-1]
+    decoded = bytearray()
+    index = 0
+    simple = {
+        "a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13,
+        '"': 34, "\\": 92,
+    }
+    while index < len(inner):
+        char = inner[index]
+        if char != "\\":
+            decoded.extend(char.encode("utf-8"))
+            index += 1
+            continue
+        index += 1
+        if index >= len(inner):
+            raise GateError(f"unterminated escape in quoted path: {raw!r}")
+        escaped = inner[index]
+        if escaped in simple:
+            decoded.append(simple[escaped])
+            index += 1
+            continue
+        if escaped in "0123":
+            octal = ""
+            while index < len(inner) and len(octal) < 3 and inner[index] in "01234567":
+                octal += inner[index]
+                index += 1
+            value = int(octal, 8)
+            if value > 255:
+                raise GateError(f"invalid octal escape in quoted path: {raw!r}")
+            decoded.append(value)
+            continue
+        raise GateError(f"unsupported escape \\{escaped} in quoted path: {raw!r}")
+    try:
+        return decoded.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise GateError(f"quoted path is not valid UTF-8: {raw!r}") from error
+
+
+def parse_path(raw: str) -> str | None:
+    raw = raw.rstrip("\r\n")
+    if "\t" in raw:
+        raw = raw.split("\t", 1)[0]
+    raw = decode_git_quoted_path(raw)
+    if raw == "/dev/null":
+        return None
+    if raw.startswith(("a/", "b/")):
+        raw = raw[2:]
+    return raw
+
+
 def parse_unified_diff(diff_text: str) -> dict[str, set[int]]:
     """Return added/modified new-file line numbers for added/modified lines."""
     changed: dict[str, set[int]] = defaultdict(set)
     current_file: str | None = None
     new_line: int | None = None
     in_hunk = False
-
-    def parse_path(raw: str) -> str | None:
-        raw = raw.rstrip("\r\n")
-        if "\t" in raw:
-            raw = raw.split("\t", 1)[0]
-        if raw.startswith('"') and raw.endswith('"'):
-            try:
-                raw = json.loads(raw)
-            except json.JSONDecodeError:
-                pass
-        if raw == "/dev/null":
-            return None
-        if raw.startswith(("a/", "b/")):
-            raw = raw[2:]
-        return raw
 
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
@@ -456,6 +503,24 @@ def parse_unified_diff(diff_text: str) -> dict[str, set[int]]:
             in_hunk = False
             new_line = None
     return dict(changed)
+
+
+def file_has_build_constraint(path: str, root: Path | None) -> bool:
+    if PLATFORM_FILENAME.search(Path(path).name):
+        return True
+    if root is None:
+        return False
+    try:
+        lines = (root / path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as error:
+        raise GateError(f"cannot inspect changed build-constrained file {path}: {error}") from error
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("//go:build ") or stripped.startswith("// +build "):
+            return True
+        if stripped and not stripped.startswith("//") and not stripped.startswith("/*"):
+            break
+    return False
 
 
 def changed_line_coverage(
@@ -566,6 +631,7 @@ def evaluate_gate(
     base_baseline: Baseline | None,
     discovered: list[PackageInfo],
     changed_lines: Mapping[str, set[int]] | None,
+    root: Path | None = None,
 ) -> GateResult:
     lines: list[str] = []
     violations: list[str] = []
@@ -610,11 +676,17 @@ def evaluate_gate(
         changed_stats = None
     else:
         changed_stats = changed_line_coverage(blocks, changed_lines)
-        if changed_stats.total == 0:
+        covered_paths = {block.file for block in blocks.values()}
+        missing_platform = [
+            path
+            for path, changed in sorted(changed_lines.items())
+            if changed and path not in covered_paths and file_has_build_constraint(path, root)
+        ]
+        if changed_stats.total == 0 and not missing_platform:
             changed_ok = True
             lines.append("- Changed-line coverage: n/a (no coverable changed lines)")
         else:
-            changed_ok = meets_threshold(
+            changed_ok = changed_stats.total > 0 and meets_threshold(
                 changed_stats.covered, changed_stats.total, baseline.changed_line_min_percent
             )
             lines.append(
@@ -623,16 +695,27 @@ def evaluate_gate(
                 f"{format_decimal(baseline.changed_line_min_percent)} "
                 f"[{'PASS' if changed_ok else 'FAIL'}]"
             )
-            if not changed_ok:
+            if changed_stats.total > 0 and not changed_ok:
                 violations.append(
                     f"changed-line coverage {format_percent(changed_stats.covered, changed_stats.total)} "
                     f"is below minimum {format_decimal(baseline.changed_line_min_percent)}"
                 )
-                if changed_stats.uncovered:
-                    preview = ", ".join(changed_stats.uncovered[:20])
-                    if len(changed_stats.uncovered) > 20:
-                        preview += f", … (+{len(changed_stats.uncovered) - 20} more)"
-                    lines.append(f"- Uncovered changed lines: {preview}")
+            if changed_stats.uncovered:
+                preview = ", ".join(changed_stats.uncovered[:20])
+                if len(changed_stats.uncovered) > 20:
+                    preview += f", … (+{len(changed_stats.uncovered) - 20} more)"
+                lines.append(f"- Uncovered changed lines: {preview}")
+            if missing_platform:
+                changed_ok = False
+                lines.append(
+                    "- Build-constrained changed files not covered by the active profile: "
+                    + ", ".join(missing_platform)
+                )
+                violations.append(
+                    "changed build-constrained file(s) not present in the active coverage "
+                    "profile: " + ", ".join(missing_platform)
+                    + "; collect coverage on the target platform or avoid uncovered platform-only changes"
+                )
 
     new_packages: list[str] = []
     package_stats: dict[str, tuple[int, int]] = dict(stats.packages)
@@ -697,7 +780,10 @@ def write_baseline_file(path: Path, baseline: Baseline) -> None:
 
 def run_git_diff(root: Path, base: str) -> str:
     result = subprocess.run(
-        ["git", "diff", "--unified=0", "--no-color", "--find-renames", base, "HEAD", "--"],
+        [
+            "git", "-c", "core.quotePath=false", "diff",
+            "--unified=0", "--no-color", "--find-renames", base, "HEAD", "--",
+        ],
         cwd=root,
         capture_output=True,
         text=True,
@@ -792,7 +878,7 @@ def main(argv: list[str] | None = None) -> int:
                 changed_lines = parse_unified_diff(args.diff_file.read_text(encoding="utf-8"))
             except OSError as error:
                 raise GateError(f"cannot read diff file {args.diff_file}: {error}") from error
-        result = evaluate_gate(stats, blocks, baseline, base_baseline, discovered, changed_lines)
+        result = evaluate_gate(stats, blocks, baseline, base_baseline, discovered, changed_lines, root)
         write_summary(result.lines, args.summary_file, github_summary)
         print("\n".join(result.lines))
         return 1 if result.violations else 0

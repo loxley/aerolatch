@@ -72,6 +72,13 @@ modified lines in the new file, including the new path of renamed files.
 Deleted-only files and pure renames without content changes have no changed
 lines to check.
 
+Git-quoted paths (including non-ASCII filenames) are decoded, and Git diff
+generation disables path quoting so changed files cannot silently disappear from
+the changed-line denominator. Changed build-constrained files (`_windows.go`,
+`//go:build`-tagged files, etc.) that are absent from the active coverage profile
+fail closed: platform-specific changes require coverage collected on that target
+platform rather than being treated as non-coverable on Linux.
+
 Go block coverage limitations:
 
 - Coverage is statement-block based, not branch or condition based. A branch
@@ -125,7 +132,9 @@ The `Security and static analysis` job runs in parallel with tests:
 - **staticcheck v0.8.2** for Go static analysis.
 - **zizmor 1.33.1** for GitHub Actions security analysis of `.github/workflows`.
 - **Gitleaks v8.30.1** CLI, pinned by release URL and SHA-256 checksum, for
-  working-tree secret scanning (`gitleaks dir`).
+  working-tree and full git-history secret scanning (`gitleaks dir` and
+  `gitleaks git` with full checkout history, so a secret added and then removed
+  in later PR commits is still detected).
 
 The `quality` job also runs:
 
@@ -218,6 +227,7 @@ curl -fsSL -o /tmp/gitleaks.tar.gz \
 echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum --check --status
 tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
 /tmp/gitleaks dir --no-banner --redact .
+/tmp/gitleaks git --no-banner --redact .
 ```
 
 For release validation, install GoReleaser **v2.20.6** and run:

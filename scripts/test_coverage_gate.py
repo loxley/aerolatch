@@ -6,6 +6,8 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -33,6 +35,14 @@ def weighted_profile(covered: int, total: int, file: str = "mod/a.go", start_lin
 
 
 class CoverageGateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._saved_step_summary = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+
+    def tearDown(self) -> None:
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        if self._saved_step_summary is not None:
+            os.environ["GITHUB_STEP_SUMMARY"] = self._saved_step_summary
+
     def test_profile_duplicates_statement_weight_and_overlaps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "coverage.out"
@@ -727,6 +737,132 @@ type Handler func(
             self.assertEqual(code, 2)
             self.assertIn("refusing to lower", stderr)
             self.assertEqual(baseline.read_text(encoding="utf-8"), original)
+
+    def test_git_quoted_diff_paths_and_malformed_headers(self) -> None:
+        self.assertEqual(gate.decode_git_quoted_path(r'"b/caf\303\251.go"'), "b/café.go")
+        self.assertEqual(gate.decode_git_quoted_path('"b/space name.go"'), "b/space name.go")
+        for bad in ('"b/unterminated.go', r'"b/bad\q.go"', r'"b/octal\777.go"'):
+            with self.assertRaises(gate.GateError, msg=bad):
+                gate.decode_git_quoted_path(bad)
+        diff = (
+            'diff --git "a/caf\\303\\251.go" "b/caf\\303\\251.go"\n'
+            '--- "a/caf\\303\\251.go"\n'
+            '+++ "b/caf\\303\\251.go"\n'
+            "@@ -1 +1,2 @@\n-old\n+new\n+next\n"
+        )
+        changed = gate.parse_unified_diff(diff)
+        self.assertEqual(changed, {"café.go": {1, 2}})
+        blocks = gate.parse_profile_from_text(
+            "mode: atomic\ncafé.go:1.1,1.1 1 0\n", "mod"
+        )
+        stats = gate.changed_line_coverage(blocks, changed)
+        self.assertEqual((stats.covered, stats.total), (0, 1))
+
+    def test_build_constrained_changed_file_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root / "pkg/win_windows.go",
+                "//go:build windows\n\npackage pkg\nfunc win() { println(\"x\") }\n",
+            )
+            write(
+                root / "pkg/custom.go",
+                "//go:build custom_tag\n\npackage pkg\nfunc custom() { println(\"x\") }\n",
+            )
+            write(root / "a.go", "package mod\nfunc a() {}\n")
+            profile = root / "coverage.out"
+            write(
+                profile,
+                "mode: atomic\nexample.com/mod/a.go:2.15,2.19 1 1\n",
+            )
+            blocks = gate.parse_profile(profile, "example.com/mod")
+            stats = gate.summarize_blocks(blocks, "example.com/mod")
+            baseline = gate.Baseline(
+                schema=1,
+                measured_percent=Decimal("100"),
+                overall_min_percent=Decimal("100"),
+                ratchet_increment_percent=Decimal("0.5"),
+                changed_line_min_percent=Decimal("80"),
+                new_package_min_percent=Decimal("80"),
+                target_min_percent=Decimal("85"),
+                target_max_percent=Decimal("90"),
+                packages=frozenset({"example.com/mod"}),
+            )
+            for path in ("pkg/win_windows.go", "pkg/custom.go"):
+                result = gate.evaluate_gate(
+                    stats,
+                    blocks,
+                    baseline,
+                    None,
+                    [gate.PackageInfo("example.com/mod", True)],
+                    {path: {4}},
+                    root,
+                )
+                self.assertTrue(
+                    any("build-constrained" in item for item in result.violations),
+                    (path, result.violations),
+                )
+
+    def test_github_step_summary_env_is_honored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "go.mod", "module example.com/summary\n\ngo 1.24.2\n")
+            write(root / "a.go", "package summary\nfunc work() {}\n")
+            write(profile := root / "coverage.out", weighted_profile(90, 100, file="example.com/summary/a.go"))
+            baseline = root / "baseline.json"
+            summary = root / "step-summary.md"
+            os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+            code, _, _ = self._run_main(
+                [
+                    "--profile", str(profile), "--baseline", str(baseline),
+                    "--repo-root", str(root), "--write-baseline",
+                ]
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("# Coverage baseline updated", summary.read_text(encoding="utf-8"))
+
+    def test_go_parser_coverability_matches_actual_go_coverage_profile(self) -> None:
+        cases = {
+            "type_only": "package p\ntype Handler func(int) error\ntype Inline func(int) struct{ A int }\n",
+            "comment_only": "package p\n// func fake() {}\nconst raw = `func fake() {}`\nvar x func()\n",
+            "empty_body": "package p\nfunc nothing() {}\n",
+            "empty_literal": "package p\nvar f = func() {}\n",
+            "empty_statement": "package p\nfunc semicolon() { ; }\n",
+            "declaration": 'package p\nfunc run() { println("x") }\n',
+            "method": 'package p\ntype S struct{}\nfunc (s *S) Run() { println("x") }\n',
+            "generic": "package p\nfunc F[T any](v T) { println(v) }\n",
+            "multiline_literal": "package p\nvar f = func(\n    x int,\n) {\n    println(x)\n}\n",
+            "multiline_function_type": "package p\ntype Handler func(\n    int,\n) struct{ A int }\n",
+            "function_literal_assignment": 'package p\nvar f = func() { println("x") }\n',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "go.mod", "module example.com/verify\n\ngo 1.24.2\n")
+            for name, source in cases.items():
+                write(root / name / "a.go", source)
+                write(root / name / "a_test.go", "package p\nimport \"testing\"\nfunc TestX(t *testing.T) {}\n")
+            profile = root / "coverage.out"
+            result = subprocess.run(
+                [
+                    "go", "test", "-covermode=atomic", "-coverpkg=./...",
+                    "-coverprofile", str(profile), "./...",
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            blocks = gate.parse_profile(profile, "example.com/verify")
+            stats = gate.summarize_blocks(blocks, "example.com/verify")
+            helper = {item.import_path: item.coverable for item in gate.discover_packages(root)}
+            for name in cases:
+                package = f"example.com/verify/{name}"
+                self.assertEqual(
+                    helper[package],
+                    package in stats.packages,
+                    f"coverability mismatch for {name}: helper={helper[package]}",
+                )
 
 # Small helper used by tests to parse inline profiles without touching disk.
 def _parse_profile_from_text(text: str, module: str) -> dict:
