@@ -7,6 +7,8 @@ policy source is the target branch's committed go.mod. Policy validation runs
 cannot trigger implicit toolchain switching or module downloads.
 """
 
+# Temporary QA-GO-01C Scenario F protected-path authorization test; never merge.
+
 from __future__ import annotations
 
 import argparse
