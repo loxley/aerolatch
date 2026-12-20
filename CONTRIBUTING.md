@@ -213,18 +213,28 @@ or unreviewed confidential material into prompts or commits.
 - Any intentional Go minimum-version change, whether an increase or decrease,
   requires explicit maintainer authorization through the
   `go-policy-change` environment and documented security-support and
-  compatibility justification. Changes to protected enforcement paths
-  (`.github/workflows/ci.yml`, `.github/workflows/codeql.yml`,
-  `scripts/go_version_gate.py`, `scripts/test_go_version_gate.py`) also require
-  environment authorization; this intentionally includes Dependabot GitHub
-  Actions updates that modify those workflows. Maintainers must verify the
-  environment configuration manually before approving or merging; environment
-  approval alone does not prove the proposed version is secure or supported,
-  environment drift is not automatically fail-closed, and single-maintainer
-  self-approval is not independent dual control. The supported CI event
-  allowlist (`pull_request`, `push`, `schedule`, `workflow_dispatch`,
-  `workflow_call`) and its Python/shell implementations must stay synchronized.
-  See the authoritative
+  compatibility justification. Changes to protected policy surfaces also require
+  explicit environment authorization; those surfaces include the CI and CodeQL
+  workflows, the Go policy gate scripts and tests, release workflows,
+  GoReleaser configuration, and release security policy scripts and tests. The
+  authoritative protected-path inventory is maintained in the
+  [Go version policy and authorization section of the quality gates](docs/quality.md#go-version-policy-and-authorization);
+  do not duplicate or maintain a conflicting list here. Dependabot or other
+  automated updates that affect protected workflow or policy paths may therefore
+  require manual environment authorization. Routine application changes and
+  ordinary dependency updates that do not change the approved Go minimum or a
+  protected policy surface remain subject to normal CI, CodeQL, review, and
+  repository protections. Environment authorization is not merge or release
+  authorization; separate maintainer review and explicit merge/release
+  authorization remain required. This policy does not itself implement release
+  binary vulnerability validation or a new release publication workflow.
+  Maintainers must verify the environment configuration manually before
+  approving or merging; environment approval alone does not prove the proposed
+  version is secure or supported, environment drift is not automatically
+  fail-closed, and single-maintainer self-approval is not independent dual
+  control. The supported CI event allowlist (`pull_request`, `push`, `schedule`,
+  `workflow_dispatch`, `workflow_call`) and its Python/shell implementations
+  must stay synchronized. See the authoritative
   [release and toolchain policy](docs/releases.md#go-version-policy-enforcement)
   and [quality gates](docs/quality.md).
 - Dependency changes should be validated with a supported, patched Go toolchain.

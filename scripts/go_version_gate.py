@@ -37,8 +37,13 @@ PROTECTED_PATHS = frozenset(
     {
         ".github/workflows/ci.yml",
         ".github/workflows/codeql.yml",
+        ".github/workflows/release-publish.yml",
+        ".github/workflows/release.yml",
+        ".goreleaser.yaml",
         "scripts/go_version_gate.py",
+        "scripts/release_security.py",
         "scripts/test_go_version_gate.py",
+        "scripts/test_release_security.py",
     }
 )
 ALLOWED_APPROVAL_REASONS = frozenset(
