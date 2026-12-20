@@ -76,31 +76,27 @@ minimum policy; there is no separate policy JSON file.
     `python3 -I -B` so user-site packages, `PYTHONPATH` and workspace modules
     cannot influence the gate. Any Git, metadata, mode, extraction, integrity,
     syntax, parsing or execution error fails closed.
+  - After all trusted extraction, object, path, mode, integrity and syntax checks
+    succeed, the helper writes a concise stderr audit line identifying the
+    trusted base SHA, expected script path, verified Git blob SHA and
+    `integrity=verified`. The line is not written on extraction failure, does
+    not identify temporary paths or expose script contents or secrets, and does
+    not modify `GITHUB_OUTPUT`. The non-PR current-checkout path does not emit
+    this extraction audit line.
   - The trusted base implementation is authoritative for policy evaluation
     and protected-path detection in `go-policy`, actual toolchain verification
     in `test-minimum`, and CI aggregation including authorization-binding
     validation in `passed`.
-- **One-time bootstrap exception for PR #27.** The initial QA-GO-01C
-  implementation changes a protected path while the trusted base does not yet
-  contain the gate script. Only when repository `loxley/aerolatch`, event
-  `pull_request`, PR number `27`, base SHA
-  `911f0c727532f1518767dc4ee313cfac5cd0e042`, and genuine absence of the
-  `scripts/go_version_gate.py` tree entry at that trusted base all match may the
-  workflow copy the proposed workspace script into the isolated temporary
-  directory for syntax checking and proposed-implementation testing; it logs an
-  explicit `BOOTSTRAP EXCEPTION` line. Genuine absence is distinguished from
-  Git, integrity or execution errors and never activates bootstrap on failure.
-  During bootstrap the workflow independently requires environment authorization
-  regardless of proposed-script output, requires consistent
-  `approval_required=true`, protected-path output, canonical allowlists and
-  matching SHAs/versions, and rejects inconsistent bootstrap outputs. `CI
-  passed` independently requires all required jobs to succeed and requires a
-  matching successful authorization binding for the current run and attempt,
-  so it cannot succeed through proposed-script output alone. There is no
-  permanent or general proposed-script fallback: outside the exact bootstrap
-  exception, a missing, invalid or inaccessible trusted script fails closed, and
-  after PR #27 merges the exception is dormant because future bases contain the
-  script.
+- **No bootstrap or proposed-script fallback.** Every pull request evaluates
+  with the gate implementation extracted from the exact trusted base commit.
+  Missing, invalid or inaccessible trusted base script data fails closed on
+  every pull request, and there is no bootstrap, repository-specific, PR-number
+  or proposed-workspace fallback that executes the PR-checkout script. The
+  initial QA-GO-01C PR #27 temporarily used a narrow one-time bootstrap exception
+  before the trusted base contained the gate script; that exception has been
+  removed. Any policy or protected-path change still requires the normal
+  `go-policy-change` environment authorization and matching `CI passed`
+  authorization binding.
 - **Event allowlist.** One shared explicit validation helper in
   `scripts/go_version_gate.py` is used by both policy evaluation and CI
   aggregation. It allows only `pull_request`, `push`, `schedule`,
@@ -128,8 +124,8 @@ minimum policy; there is no separate policy JSON file.
   `.github/workflows/release.yml`) and historical release eligibility remain
   QA-GO-01E work; QA-GO-01C does not modify `release.yml` or add it to protected
   paths.
-- `go-policy-approval` runs only for pull requests requiring authorization (or
-  the exact bootstrap context) and references the `go-policy-change`
+- `go-policy-approval` runs only for pull requests requiring authorization and
+  references the `go-policy-change`
   environment with `deployment: false`, `permissions: {}`, no checkout, no Go
   installation, no project dependencies, no secrets, no network/API calls, no
   application execution and no deployment object. After environment approval, a
@@ -173,9 +169,8 @@ are advisory for review routing and do not enforce approval.
 1. Verify the environment exists with the approved reviewer and protection
    configuration.
 2. Review the exact PR diff, proposed Go version, protected paths, security
-   support and compatibility justification, trusted base enforcement
-   extraction, and the exact workflow run (including the `BOOTSTRAP EXCEPTION`
-   log if the one-time bootstrap applies).
+   support and compatibility justification, trusted base enforcement extraction
+   verification audit log, and the exact workflow run.
 3. Approve only the intended authorization job for that run.
 4. Verify all required checks and the authorization evidence before merge.
 5. If environment protection has drifted, do not approve or merge.
@@ -209,11 +204,12 @@ binding protect against accidental drift, dependency changes and unapproved
 policy changes when the workflow logic remains intact, but they do not replace
 maintainer review of workflow changes or explicit merge authorization.
 
-The initial bootstrap implementation PR changes protected enforcement paths and
-therefore itself requires explicit maintainer approval through the environment
-before merge. It uses proposed-implementation testing only under the exact
-narrow exception above and otherwise follows the normal protected-check path
-without bypassing branch protection or rulesets.
+The initial QA-GO-01C PR #27 temporarily used a narrow one-time bootstrap
+exception because it needed to be tested before the trusted base contained the
+gate script. That exception has been removed; permanent enforcement always uses
+the trusted base implementation, and a PR changing protected enforcement paths
+or policy still requires explicit maintainer environment approval and merge
+authorization without bypassing branch protection or rulesets.
 
 ### Historical release eligibility limitation
 
