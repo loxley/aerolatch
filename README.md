@@ -743,20 +743,28 @@ Live smoke tests can be run separately using the usage commands above.
 
 GitHub Actions runs formatting, `go mod verify`/`go mod tidy` checks, workflow
 linting with actionlint and ShellCheck, `go vet`, staticcheck, zizmor, Gitleaks,
-govulncheck, cross-package unit and race tests with coverage, and the PTY smoke
-suite. Coverage gates enforce an overall threshold/ratchet, 80% changed-line
-coverage, and 80% for new coverable packages; CodeQL performs Go code scanning
-with merge protection for high/critical findings. Tests and CLI smoke checks run
-on Linux, macOS, and Windows using the latest stable Go; a separate Linux job
-enforces the approved minimum from the target branch's `go.mod` (currently Go
-1.26.12), installs that exact version with `GOTOOLCHAIN=local`, asserts the
-actual toolchain, and checks compatibility. Go-version changes and
-protected enforcement-path changes require explicit maintainer authorization
-through the `go-policy-change` environment; routine dependency updates that
-preserve the minimum do not.
+cross-package unit and race tests with coverage, and the PTY smoke suite.
+`govulncheck v1.11.0` scans source-mode for all six release targets (Linux,
+macOS, and Windows on amd64 and arm64) with release-compatible `CGO_ENABLED=0`
+and structured JSON validation; reachable symbol findings fail the mandatory
+security job and CI aggregation, while non-reachable package/module findings are
+preserved and reported as informational in per-target reports and artifacts.
+The CI workflow also validates the release target matrix against
+`.goreleaser.yaml`; source scanning is not release-binary validation (that
+remains QA-GO-01E work). Coverage gates enforce an overall threshold/ratchet,
+80% changed-line coverage, and 80% for new coverable packages; CodeQL performs
+Go code scanning with merge protection for high/critical findings. Tests and CLI
+smoke checks run on Linux, macOS, and Windows using the latest stable Go; a
+separate Linux job enforces the approved minimum from the target branch's
+`go.mod` (currently Go 1.26.12), installs that exact version with
+`GOTOOLCHAIN=local`, asserts the actual toolchain, and checks compatibility.
+Go-version changes and protected enforcement-path changes require explicit
+maintainer authorization through the `go-policy-change` environment; routine
+dependency updates that preserve the minimum do not.
 Every CI run also builds all six release archives without publishing and verifies
-their checksums. Coverage reports (HTML, text, profile), summaries, and snapshot
-packages are downloadable as workflow artifacts for seven days.
+their checksums. Coverage reports (HTML, text, profile), summaries, the
+`vulnerability-scan` reports, and snapshot packages are downloadable as workflow
+artifacts for seven days.
 
 CI runs on pull requests, pushes to `main`, a weekly schedule, and manually from
 the [Actions tab](https://github.com/loxley/aerolatch/actions/workflows/ci.yml).

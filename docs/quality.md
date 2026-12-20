@@ -206,9 +206,11 @@ python3 -m unittest -v scripts/test_go_version_gate.py
 
 ## Static analysis and security
 
-The `Security and static analysis` job runs in parallel with tests:
+The `Security and static analysis` job runs in parallel with tests and remains mandatory through `CI passed`:
 
-- **govulncheck v1.11.0** against the current Go vulnerability database.
+- **govulncheck v1.11.0** against the live Go vulnerability database for all six GoReleaser release targets in deterministic order: `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`, `windows/arm64`. The Linux runner executes the scanner in source mode for each target with `GOOS`/`GOARCH`, `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, `GOFLAGS=""`, `GOENV=off`, `GOWORK=off`, no release build tags, and exact invocation `govulncheck -mode=source -scan=symbol -format=json ./...`. This matches release CGO/tag configuration but is cross-target source analysis, not native execution or binary validation.
+  - **Release matrix drift protection.** The inline orchestrator validates the constrained single-build `.goreleaser.yaml` shape (core fields, block-list indentation, `goos`, `goarch`, `CGO_ENABLED=0`, flags, ldflags) and compares it with the scanner matrix. Unknown keys, build tags, exclusions/overrides, extra builds, inline/ambiguous values, GoOS/GoArch additions/removals, or CGO changes fail closed. Updating the release matrix therefore requires an intentional update to the orchestrator matrix/validator and its regression tests; no partial YAML parsing silently accepts unsupported configuration.
+  - **JSON validation and finding policy.** The inline Python 3 standard-library orchestrator parses the complete streaming JSON stream, validates the unique first config (protocol `v1.0.0`, `govulncheck v1.11.0`, canonical `https://vuln.go.dev`, valid `db_last_modified`, matching host Go version, source/symbol mode), required SBOM roots/modules, OSV record IDs, finding references, and trace structure; it rejects empty/malformed/trailing/excessive output, unexpected metadata, malformed traces and nonzero/unexpected exit codes. There is no explicit terminal protocol message: successful process termination plus structural validation cannot independently detect every possible valid-prefix truncation. JSON mode exits 0 even when findings exist, so reachable symbol findings are explicitly enforced after parsing. Reachable symbol findings fail the step/job and mandatory `CI passed` aggregation. Package- and module-level non-reachable findings do not fail by themselves, but every finding is preserved in raw JSON and clearly reported in per-target text reports, `report.md`, the step summary, and artifacts; they are never counted as clean zero findings. OSV catalog entries are not findings. Six targets run sequentially with a 60-second per-target timeout; timeouts terminate the scanner process group. Stdout/stderr are bounded (4 MiB/256 KiB) and excessive output fails; all six target results must be present exactly once. Reports are written under a clean `$RUNNER_TEMP/vulnerability-scan` directory (`linux_amd64.json`, `linux_amd64.stderr.log`, `linux_amd64.txt`, etc., plus `report.md`), with scanner/database/package text sanitized before console, Markdown, and `GITHUB_STEP_SUMMARY` output; raw output remains in artifacts. The `vulnerability-scan` artifact is uploaded with `if: always()` and `if-no-files-found: error`; upload failure fails the job. Cancellation or infrastructure failure may prevent artifact publication despite `always()`. This scan remains source analysis: it is not native execution or published-binary analysis, uses host Go version for standard-library vulnerability matching, depends on live network access to the canonical database without an independent database freshness guarantee, and source-mode OSV `goos`/`goarch` filtering is limited because target package graphs are selected through Go build configuration. Zero findings do not prove absence of vulnerabilities; release binary validation remains QA-GO-01E work.
 - **staticcheck v0.8.2** for Go static analysis.
 - **zizmor 1.33.1** for GitHub Actions security analysis of `.github/workflows`.
 - **Gitleaks v8.30.1** CLI, pinned by release URL and SHA-256 checksum, for
@@ -273,12 +275,15 @@ implementation, rejects missing or malformed policy data and toolchain
 directives, and requires explicit environment authorization for version changes
 or protected enforcement-path changes. The `test-minimum` job
 installs the validated exact minimum and asserts `GOTOOLCHAIN=local` and actual
-`GOVERSION` before tests. The existing `govulncheck` step runs source-mode
-analysis with the stable Linux toolchain; permanent cross-platform source scans
-and release-binary vulnerability gates are not currently configured. Historical
-release eligibility limitations and release workflow protection remain separate
-QA-GO-01E work. See [docs/releases.md](releases.md#go-version-policy-enforcement)
-for the authoritative toolchain, authorization and limitation policy.
+`GOVERSION` before tests. The `vulnerabilities` job runs source-mode
+`govulncheck v1.11.0` for all six supported release targets with release-compatible
+`CGO_ENABLED=0`, validating structured JSON output and rejecting reachable
+symbol findings while preserving non-reachable package/module findings in
+reports and artifacts. Source scanning is not native execution or
+release-binary vulnerability validation; historical release eligibility
+limitations and release workflow protection remain separate QA-GO-01E work.
+See [docs/releases.md](releases.md#go-version-policy-enforcement) for the
+authoritative toolchain, authorization and limitation policy.
 
 Run the policy gate unit tests locally (offline fixtures using the local Go
 parser and isolated shell fixtures for trusted extraction, no-fallback behavior
@@ -286,6 +291,13 @@ and audit logging; no repository settings or network required):
 
 ```sh
 python3 -m unittest -v scripts/test_go_version_gate.py
+```
+
+Run the vulnerability-scan orchestration regression tests locally (deterministic
+fake scanner fixtures, offline; no repository settings or network required):
+
+```sh
+python3 -m unittest -v scripts/test_vulnerability_scan.py
 ```
 
 Run the same checks locally from the repository root:
@@ -309,8 +321,15 @@ go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
 go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 staticcheck ./...
 go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-govulncheck ./...
+for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+  GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 GOTOOLCHAIN=local \
+    govulncheck -mode=source -scan=symbol ./...
+done
 ```
+
+Local govulncheck commands use text mode, which exits nonzero on reachable
+findings; CI uses the inline JSON orchestration and explicitly enforces the
+reachable finding policy after parsing JSON.
 
 ShellCheck and Python-based tools can be run in a temporary virtual environment:
 
