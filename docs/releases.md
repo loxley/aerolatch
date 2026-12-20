@@ -8,8 +8,20 @@
   by the release workflow.
 - `.github/workflows/codeql.yml`: CodeQL Go code scanning with required merge
   protection for high/critical findings on public repositories.
-- `.github/workflows/release.yml`: validates a pushed version tag, runs the full
-  CI workflow against that exact tagged commit, then publishes using GoReleaser.
+- `.github/workflows/release.yml`: legacy tag-triggered release workflow. It
+  validates a pushed version tag, runs the full CI workflow against that exact
+  tagged commit, then publishes using GoReleaser. It remains active and
+  unmodified in QA-GO-01E.3B; validation-only changes do not retire it or add a
+  new publication capability.
+- `.github/workflows/release-publish.yml`: manual validation-only workflow
+  (`workflow_dispatch` with required `version`) implementing preflight,
+  build-once GoReleaser packaging without publication, archive/executable
+  validation and six-target `govulncheck v1.11.0` binary-mode validation. It has
+  read-only permissions, no environment or publication path, and does not
+  create tags or releases.
+- `scripts/release_security.py` and `scripts/test_release_security.py`: release
+  validation/evidence helper and its deterministic regression tests; protected
+  by the nine-path Go policy.
 - `.goreleaser.yaml`: builds and archives Linux, macOS, and Windows binaries for
   amd64 and arm64, with CGO disabled, SHA-256 checksums, and commit-based notes.
   The mandatory security job validates this target matrix and build settings and
@@ -134,12 +146,13 @@ minimum policy; there is no separate policy JSON file.
   implements this expansion is evaluated by the original trusted base policy
   on `main`, which recognizes only the original four paths; the expanded
   workflow allowlists remain compatible with valid outputs from that original
-  policy. The expanded nine-path policy becomes authoritative only after that
-  pull request is merged. This expansion does not implement release binary
-  validation: the release security workflow and helper scripts remain future
-  work, and historical release eligibility remains unresolved. Release workflow
-  and `.goreleaser.yaml` changes are protected now, but publication is not yet
-  protected by a release binary validation gate.
+  policy. The expanded nine-path policy became authoritative after that pull
+  request merged. QA-GO-01E.3B now implements the validation-only
+  `release-publish.yml` workflow and release security scripts/tests; it does
+  not implement publication, retire the legacy workflow, configure tag
+  rulesets or a protected release environment, or resolve historical release
+  eligibility. Publication is not yet protected by the release binary
+  validation gate.
 - `go-policy-approval` runs only for pull requests requiring authorization and
   references the `go-policy-change`
   environment with `deployment: false`, `permissions: {}`, no checkout, no Go
@@ -233,10 +246,94 @@ Release tag validation permits tags pointing to ancestors of `main`, not only
 the current `main` tip. Historical commits can retain obsolete Go minimums and
 vulnerable dependency versions, and a release from a historical commit may not
 satisfy the current security baseline. Historical release eligibility remains
-unresolved and is retained for later QA-GO-01E work. Protected-path
-authorization now covers the release workflow and release configuration
-surfaces, but it does not by itself enforce historical-tag eligibility or
-implement release binary vulnerability validation.
+unresolved and is retained for later QA-GO-01E work. The legacy tag-triggered
+`release.yml` workflow remains active; tag rulesets, protected release
+environment design, legacy workflow retirement and publication integration are
+still separate blockers. Protected-path authorization covers the release
+workflow and release configuration surfaces, while QA-GO-01E.3B adds only a
+manual validation-only workflow and does not enforce historical-tag eligibility
+or remediate existing published artifacts (including `v0.6.0` binaries).
+
+## Release binary security validation (validation-only)
+
+QA-GO-01E.3B adds a manual, validation-only workflow that builds the six
+release targets once and validates the exact binaries without publishing:
+
+- **Request gating.** `workflow_dispatch` only, on `refs/heads/main`, exact
+  repository/workflow path, current main commit/tree, and `run_attempt=1`.
+  Version input is canonical SemVer with `v` prefix, no leading-zero numeric
+  identifiers and no build metadata; prereleases are classified explicitly and
+  must progress forward in strict SemVer precedence against published releases.
+  Existing tags/releases conflict and fail closed. Missing, failed, conflicting,
+  stale or ambiguous production push CI/CodeQL evidence fails closed; existing
+  exact-commit CI/CodeQL evidence is reused. Null CodeQL warning/error/notice
+  counters are unavailable metadata, not numeric zero.
+- **Build once and immutable handoff.** The build job checks out the exact clean
+  commit, uses stable Go with `GOTOOLCHAIN=local`, pins GoReleaser OSS
+  `v2.20.6`, creates an ephemeral local-only tag at the exact commit (never
+  pushed; no remote or publication credentials), and runs `goreleaser check`
+  and `goreleaser release --clean --skip=publish`. It captures the six archives,
+  `checksums.txt`, `CHANGELOG.md`, GoReleaser metadata/artifacts/config and a
+  non-circular build manifest. The `release-build` artifact is retained 7 days;
+  its artifact ID, digest, manifest SHA-256, source/tree/version and run/attempt
+  are bound to validation.
+- **Validation.** The validation job downloads the exact artifact by ID and
+  verifies API metadata/digest/size/repository/run/head/expiration and manifest
+  binding. Outer artifact ZIP and inner release archives are validated with
+  bounded streaming, strict inventory, CRC/checksum/EOF checks, safe isolated
+  extraction and source-commit asset hashes; traversal/absolute/drive/UNC/
+  backslash paths, duplicate/case-colliding names, links, special files,
+  directories, unsupported compression, encryption, malformed/trailing/
+  truncated data and resource violations fail closed. No `extractall` and no
+  release-binary execution occur. Executable names/modes, ELF/Mach-O/PE format
+  and architecture, Go version, GOOS/GOARCH, `CGO_ENABLED=0`, trimpath,
+  `vcs.revision` equal to source commit and `vcs.modified=false` are verified by
+  non-executing build-info inspection. Version evidence is GoReleaser build
+  metadata/archive names/checksums plus manifest, not a byte-string proof of
+  runtime version. Limits: outer artifact ZIP 64 MiB compressed / 128 MiB
+  extracted / 32 entries; archive 32 MiB compressed / 64 MiB extracted / 32
+  members; executable 48 MiB; other member 8 MiB; expansion ratio 20:1; total
+  extracted release contents 256 MiB; checksums 4 KiB; individual manifests/notes
+  1 MiB; validation report artifact 128 MiB.
+- **Binary scanner.** `govulncheck v1.11.0` runs in binary mode
+  (`-mode=binary -scan=symbol -format=json -db=https://vuln.go.dev`) against
+  all six extracted release binaries in canonical target order with sanitized
+  environment, isolated storage, explicit argv, process-group termination,
+  60-second per-target timeout, 16 MiB stdout and 256 KiB stderr limits. The
+  strict binary protocol parser requires unique seven-field config (no
+  `go_version`), unique SBOM cross-checked against build info, valid progress/OSV
+  records (identical duplicate OSV accepted, conflicting rejected), findings
+  referencing previously emitted OSV IDs, single-frame traces without position
+  metadata and explicit symbol/package/module classification. Any validated
+  finding at any level blocks with `FAIL_BINARY_FINDINGS` even when the scanner
+  exits 0; no exceptions are permitted. Binary findings do not establish source
+  call-graph reachability. PASS requires exit 0, complete valid protocol,
+  expected config/SBOM, zero findings, no unexpected stderr and bounded
+  execution; protocol/execution/database/binary findings are distinguished.
+  Database identity must be `https://vuln.go.dev`, modification timestamps must
+  be identical valid UTC across all six scans, not future-dated and no older
+  than 7 days at validation completion. Candidate findings are never described as
+  source-call-graph reachable. `govulncheck` JSON has no terminal record, so
+  valid-prefix truncation remains a residual documented limitation.
+- **Evidence and retention.** The validation manifest records build/source/run
+  bindings, archive/member/executable hashes, seven prospective asset hashes,
+  scanner metadata and all six target results, completion timestamp and a
+  24-hour maximum future publication evidence age. Raw JSON, stderr, per-target
+  summaries, sanitized `report.md` and manifest are uploaded as
+  `release-validation` on success or failure (`if: always()`, retention 90 days,
+  `if-no-files-found: error`); missing mandatory evidence or upload failure fails
+  validation. Exact main/CI/CodeQL eligibility is rechecked before successful
+  completion. This workflow has no publication job, no environment, no
+  `contents: write`, no activation variable, no tag/release write capability and
+  does not modify the legacy `release.yml` workflow. Publication, tag ruleset,
+  protected environment and historical-release integration remain unresolved
+  future work; existing published `v0.6.0` binaries are not remediated.
+
+Local release security regression tests are offline and deterministic:
+
+```sh
+python3 -m unittest -v scripts/test_release_security.py
+```
 
 ## AI review
 
@@ -270,6 +367,12 @@ Pullfrog console and the existing workflow inputs; they are unchanged by the
 push restriction.
 
 ## Create a release
+
+> **Legacy path status:** this section documents the still-active legacy
+> tag-triggered `.github/workflows/release.yml` workflow. QA-GO-01E.3B adds only
+> a manual validation-only workflow and does not add publication capability,
+> tag rulesets, a protected release environment, or historical-tag eligibility
+> enforcement. Do not treat validation-only evidence as publication approval.
 
 Merge the release changes into `main` and wait for **CI passed**. From a clean
 working tree, select the desired version and push its annotated tag:

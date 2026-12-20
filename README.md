@@ -750,8 +750,14 @@ and structured JSON validation; reachable symbol findings fail the mandatory
 security job and CI aggregation, while non-reachable package/module findings are
 preserved and reported as informational in per-target reports and artifacts.
 The CI workflow also validates the release target matrix against
-`.goreleaser.yaml`; source scanning is not release-binary validation (that
-remains QA-GO-01E work). Coverage gates enforce an overall threshold/ratchet,
+`.goreleaser.yaml`; this source scanning is not release-binary validation.
+QA-GO-01E.3B adds a separate manual, validation-only workflow that builds the
+six targets once with GoReleaser without publishing, validates archive/executable
+integrity and runs binary-mode `govulncheck v1.11.0` across all six exact
+executables; any binary finding blocks validation even if the scanner exits 0.
+It has read-only permissions, no publication/tag/release/environment path and
+does not retire the legacy tag-triggered release workflow or remediate existing
+`v0.6.0` artifacts. Coverage gates enforce an overall threshold/ratchet,
 80% changed-line coverage, and 80% for new coverable packages; CodeQL performs
 Go code scanning with merge protection for high/critical findings. Tests and CLI
 smoke checks run on Linux, macOS, and Windows using the latest stable Go; a
@@ -775,3 +781,6 @@ Pullfrog reviews human pull requests.
 
 See [quality gates and local validation](docs/quality.md) and
 [release instructions and local packaging checks](docs/releases.md).
+The validation-only release binary workflow does not publish, create tags or
+releases, configure tag rulesets/environments, retire the legacy release
+workflow, or resolve historical release eligibility; those remain future work.

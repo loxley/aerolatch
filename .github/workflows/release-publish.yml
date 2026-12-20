@@ -1,0 +1,216 @@
+name: Release validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Canonical release version tag (vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  preflight:
+    name: Preflight release request and evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      security-events: read
+    outputs:
+      release_tag: ${{ steps.preflight.outputs.release_tag }}
+      release_version: ${{ steps.preflight.outputs.release_version }}
+      prerelease: ${{ steps.preflight.outputs.prerelease }}
+      source_commit: ${{ steps.preflight.outputs.source_commit }}
+      source_tree: ${{ steps.preflight.outputs.source_tree }}
+      ci_run_id: ${{ steps.preflight.outputs.ci_run_id }}
+      ci_run_attempt: ${{ steps.preflight.outputs.ci_run_attempt }}
+      codeql_run_id: ${{ steps.preflight.outputs.codeql_run_id }}
+      codeql_run_attempt: ${{ steps.preflight.outputs.codeql_run_attempt }}
+      codeql_analysis_id: ${{ steps.preflight.outputs.codeql_analysis_id }}
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Validate release request and production evidence
+        id: preflight
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          python3 -I -B scripts/release_security.py preflight \
+            --version "$RELEASE_VERSION" \
+            --source-root "$GITHUB_WORKSPACE" \
+            --output "$RUNNER_TEMP/release-preflight.json"
+
+  build:
+    name: Build release artifacts once
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs['artifact-id'] }}
+      artifact_digest: ${{ steps.upload.outputs['artifact-digest'] }}
+      manifest_sha256: ${{ steps.manifest.outputs.build_manifest_sha256 }}
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.source_commit }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set up stable Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install GoReleaser OSS v2.20.6
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.6
+          install-only: true
+      - name: Build six release archives without publishing
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.preflight.outputs.source_tree }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain)"
+          go_version="$(go env GOVERSION)"
+          [[ "$go_version" =~ ^go[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          test "$(go env GOTOOLCHAIN)" = "local"
+          git remote remove origin 2>/dev/null || true
+          test -z "$(git remote)"
+          git tag "$RELEASE_TAG" "$SOURCE_COMMIT"
+          cleanup_tag() {
+            git tag -d "$RELEASE_TAG" >/dev/null 2>&1 || true
+          }
+          trap cleanup_tag EXIT
+          goreleaser_version="$(goreleaser --version)"
+          grep -Eq '^GitVersion:[[:space:]]+2\.20\.6$' <<< "$goreleaser_version"
+          env -u GITHUB_TOKEN -u GH_TOKEN goreleaser check
+          env -u GITHUB_TOKEN -u GH_TOKEN GOTOOLCHAIN=local \
+            goreleaser release --clean --skip=publish
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Create non-circular build manifest and stage artifact
+        id: manifest
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.preflight.outputs.source_tree }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          env -u GITHUB_TOKEN -u GH_TOKEN python3 -I -B scripts/release_security.py \
+            create-build-manifest \
+            --tag "$RELEASE_TAG" \
+            --source-commit "$SOURCE_COMMIT" \
+            --source-tree "$SOURCE_TREE" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --go-version "$(go env GOVERSION)" \
+            --goreleaser-version v2.20.6 \
+            --source-root "$GITHUB_WORKSPACE" \
+            --dist-dir "$GITHUB_WORKSPACE/dist" \
+            --stage-dir "$RUNNER_TEMP/release-build"
+      - name: Upload immutable release build artifact
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build
+          path: ${{ runner.temp }}/release-build
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: false
+
+  validate:
+    name: Validate release binaries and evidence
+    needs:
+      - preflight
+      - build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      security-events: read
+    steps:
+      - name: Checkout exact source for source-asset verification
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.source_commit }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set up stable Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install govulncheck v1.11.0
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Download, verify, extract, and scan exact release binaries
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.preflight.outputs.source_tree }}
+          BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          BUILD_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+          BUILD_MANIFEST_SHA256: ${{ needs.build.outputs.manifest_sha256 }}
+          EXPECTED_CI_RUN_ID: ${{ needs.preflight.outputs.ci_run_id }}
+          EXPECTED_CI_RUN_ATTEMPT: ${{ needs.preflight.outputs.ci_run_attempt }}
+          EXPECTED_CODEQL_RUN_ID: ${{ needs.preflight.outputs.codeql_run_id }}
+          EXPECTED_CODEQL_ANALYSIS_ID: ${{ needs.preflight.outputs.codeql_analysis_id }}
+          VALIDATION_OUTPUT_DIR: ${{ runner.temp }}/release-validation
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          python3 -I -B scripts/release_security.py validate \
+            --version "$RELEASE_TAG" \
+            --source-commit "$SOURCE_COMMIT" \
+            --source-tree "$SOURCE_TREE" \
+            --build-artifact-id "$BUILD_ARTIFACT_ID" \
+            --build-artifact-digest "$BUILD_ARTIFACT_DIGEST" \
+            --build-manifest-sha256 "$BUILD_MANIFEST_SHA256" \
+            --expected-ci-run-id "$EXPECTED_CI_RUN_ID" \
+            --expected-ci-run-attempt "$EXPECTED_CI_RUN_ATTEMPT" \
+            --expected-codeql-run-id "$EXPECTED_CODEQL_RUN_ID" \
+            --expected-codeql-analysis-id "$EXPECTED_CODEQL_ANALYSIS_ID" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --source-root "$GITHUB_WORKSPACE" \
+            --output-dir "$VALIDATION_OUTPUT_DIR" \
+            --scanner govulncheck
+      - name: Upload release validation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-validation
+          path: ${{ runner.temp }}/release-validation
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: false
