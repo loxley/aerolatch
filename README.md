@@ -36,7 +36,9 @@ the matching entry in `checksums.txt`.
 
 ## Build
 
-Requires Go 1.26.12 or newer. Use a supported, patched Go toolchain; see
+Requires Go 1.26.12 or newer. The approved minimum is an exact stable patch
+version in the target branch's `go.mod`; toolchain directives are not permitted.
+Use a supported, patched Go toolchain; see
 [release and toolchain policy](docs/releases.md). The dashboard uses Bubble Tea
 and Lip Gloss; Go downloads the pinned dependencies on the first build.
 
@@ -746,8 +748,12 @@ suite. Coverage gates enforce an overall threshold/ratchet, 80% changed-line
 coverage, and 80% for new coverable packages; CodeQL performs Go code scanning
 with merge protection for high/critical findings. Tests and CLI smoke checks run
 on Linux, macOS, and Windows using the latest stable Go; a separate Linux job
-reads the minimum version from `go.mod` (currently Go 1.26.12) and checks
-compatibility without automatic toolchain upgrades.
+enforces the approved minimum from the target branch's `go.mod` (currently Go
+1.26.12), installs that exact version with `GOTOOLCHAIN=local`, asserts the
+actual toolchain, and checks compatibility. Go-version changes and
+protected enforcement-path changes require explicit maintainer authorization
+through the `go-policy-change` environment; routine dependency updates that
+preserve the minimum do not.
 Every CI run also builds all six release archives without publishing and verifies
 their checksums. Coverage reports (HTML, text, profile), summaries, and snapshot
 packages are downloadable as workflow artifacts for seven days.
