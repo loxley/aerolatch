@@ -204,10 +204,11 @@ CLI/output compatibility rules and limitations are in
   implements this expansion is evaluated by the original trusted base policy on
   `main`, which recognizes only the original four paths; expanded workflow
   allowlists remain compatible with valid outputs from that original policy.
-  The expanded nine-path policy becomes authoritative only after that pull
-  request is merged. Release binary security validation is not yet implemented,
-  and historical release eligibility remains unresolved until later authorized
-  work.
+  The expanded nine-path policy became authoritative after that pull request
+  merged. The QA-GO-01E.3B validation-only release workflow and release security
+  scripts/tests are implemented under this policy; publication, tag rulesets,
+  protected release environment integration, legacy workflow retirement, and
+  historical release eligibility remain separate later work.
 
 Run the policy gate unit tests locally (offline fixtures using the local Go
 parser and isolated shell fixtures for trusted extraction, no-fallback rejection
@@ -223,7 +224,8 @@ The `Security and static analysis` job runs in parallel with tests and remains m
 
 - **govulncheck v1.11.0** against the live Go vulnerability database for all six GoReleaser release targets in deterministic order: `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`, `windows/arm64`. The Linux runner executes the scanner in source mode for each target with `GOOS`/`GOARCH`, `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, `GOFLAGS=""`, `GOENV=off`, `GOWORK=off`, no release build tags, and exact invocation `govulncheck -mode=source -scan=symbol -format=json ./...`. This matches release CGO/tag configuration but is cross-target source analysis, not native execution or binary validation.
   - **Release matrix drift protection.** The inline orchestrator validates the constrained single-build `.goreleaser.yaml` shape (core fields, block-list indentation, `goos`, `goarch`, `CGO_ENABLED=0`, flags, ldflags) and compares it with the scanner matrix. Unknown keys, build tags, exclusions/overrides, extra builds, inline/ambiguous values, GoOS/GoArch additions/removals, or CGO changes fail closed. Updating the release matrix therefore requires an intentional update to the orchestrator matrix/validator and its regression tests; no partial YAML parsing silently accepts unsupported configuration.
-  - **JSON validation and finding policy.** The inline Python 3 standard-library orchestrator parses the complete streaming JSON stream, validates the unique first config (protocol `v1.0.0`, `govulncheck v1.11.0`, canonical `https://vuln.go.dev`, valid `db_last_modified`, matching host Go version, source/symbol mode), required SBOM roots/modules, OSV record IDs, finding references, and trace structure; it rejects empty/malformed/trailing/excessive output, unexpected metadata, malformed traces and nonzero/unexpected exit codes. There is no explicit terminal protocol message: successful process termination plus structural validation cannot independently detect every possible valid-prefix truncation. JSON mode exits 0 even when findings exist, so reachable symbol findings are explicitly enforced after parsing. Reachable symbol findings fail the step/job and mandatory `CI passed` aggregation. Package- and module-level non-reachable findings do not fail by themselves, but every finding is preserved in raw JSON and clearly reported in per-target text reports, `report.md`, the step summary, and artifacts; they are never counted as clean zero findings. OSV catalog entries are not findings. Six targets run sequentially with a 60-second per-target timeout; timeouts terminate the scanner process group. Stdout/stderr are bounded (4 MiB/256 KiB) and excessive output fails; all six target results must be present exactly once. Reports are written under a clean `$RUNNER_TEMP/vulnerability-scan` directory (`linux_amd64.json`, `linux_amd64.stderr.log`, `linux_amd64.txt`, etc., plus `report.md`), with scanner/database/package text sanitized before console, Markdown, and `GITHUB_STEP_SUMMARY` output; raw output remains in artifacts. The `vulnerability-scan` artifact is uploaded with `if: always()` and `if-no-files-found: error`; upload failure fails the job. Cancellation or infrastructure failure may prevent artifact publication despite `always()`. This scan remains source analysis: it is not native execution or published-binary analysis, uses host Go version for standard-library vulnerability matching, depends on live network access to the canonical database without an independent database freshness guarantee, and source-mode OSV `goos`/`goarch` filtering is limited because target package graphs are selected through Go build configuration. Zero findings do not prove absence of vulnerabilities; release binary validation remains QA-GO-01E work.
+  - **JSON validation and finding policy.** The inline Python 3 standard-library orchestrator parses the complete streaming JSON stream, validates the unique first config (protocol `v1.0.0`, `govulncheck v1.11.0`, canonical `https://vuln.go.dev`, valid `db_last_modified`, matching host Go version, source/symbol mode), required SBOM roots/modules, OSV record IDs, finding references, and trace structure; it rejects empty/malformed/trailing/excessive output, unexpected metadata, malformed traces and nonzero/unexpected exit codes. There is no explicit terminal protocol message: successful process termination plus structural validation cannot independently detect every possible valid-prefix truncation. JSON mode exits 0 even when findings exist, so reachable symbol findings are explicitly enforced after parsing. Reachable symbol findings fail the step/job and mandatory `CI passed` aggregation. Package- and module-level non-reachable findings do not fail by themselves, but every finding is preserved in raw JSON and clearly reported in per-target text reports, `report.md`, the step summary, and artifacts; they are never counted as clean zero findings. OSV catalog entries are not findings. Six targets run sequentially with a 60-second per-target timeout; timeouts terminate the scanner process group. Stdout/stderr are bounded (4 MiB/256 KiB) and excessive output fails; all six target results must be present exactly once. Reports are written under a clean `$RUNNER_TEMP/vulnerability-scan` directory (`linux_amd64.json`, `linux_amd64.stderr.log`, `linux_amd64.txt`, etc., plus `report.md`), with scanner/database/package text sanitized before console, Markdown, and `GITHUB_STEP_SUMMARY` output; raw output remains in artifacts. The `vulnerability-scan` artifact is uploaded with `if: always()` and `if-no-files-found: error`; upload failure fails the job. Cancellation or infrastructure failure may prevent artifact publication despite `always()`. This scan remains source analysis: it is not native execution or published-binary analysis, uses host Go version for standard-library vulnerability matching, depends on live network access to the canonical database without an independent database freshness guarantee, and source-mode OSV `goos`/`goarch` filtering is limited because target package graphs are selected through Go build configuration. Zero findings do not prove absence of vulnerabilities; manual release binary validation is implemented separately in the validation-only release workflow below.
+
 - **staticcheck v0.8.2** for Go static analysis.
 - **zizmor 1.33.1** for GitHub Actions security analysis of `.github/workflows`.
 - **Gitleaks v8.30.1** CLI, pinned by release URL and SHA-256 checksum, for
@@ -244,6 +246,98 @@ The `quality` job also runs:
 - mandatory Python coverage-gate and Go-version-policy unit tests
 - mandatory unit tests, race detection, and cross-package coverage
 - the PTY smoke suite
+
+## Release binary security validation (validation-only)
+
+`.github/workflows/release-publish.yml` is a manual, validation-only
+`workflow_dispatch` workflow with a required `version` input. It has no publish
+job, no `contents: write` permission, no publication credentials, no environment
+approval, no activation variable, and no tag or release write capability.
+`.github/workflows/release.yml` remains the active legacy release workflow; it is
+not retired or modified by this stage, and the validation-only workflow does not
+publish binaries or replace legacy historical-tag behavior.
+
+- **Request and evidence gating.** Only `workflow_dispatch` from
+  `refs/heads/main` for the exact repository/workflow path, current `main`
+  commit and tree, and `run_attempt=1` is accepted. Version input must be
+  canonical SemVer with `v` prefix, no leading-zero numeric identifiers and no
+  build metadata; strict SemVer precedence requires forward progression against
+  all published releases, with prereleases classified explicitly and excluded
+  from `make_latest`. Existing tags and draft/published releases conflict and
+  fail closed. The workflow reuses the latest successful production `push`
+  CI run for the exact commit (expected CI workflow identity/jobs, including
+  skipped push authorization job) and exact CodeQL run/analysis with zero
+  results; missing, failed, conflicting, stale or ambiguous evidence fails
+  closed. Null CodeQL warning/error/notice counters are unavailable metadata,
+  not numeric zero.
+- **Build once.** The build job checks out the exact clean source commit,
+  uses stable Go with `GOTOOLCHAIN=local`, pins GoReleaser OSS `v2.20.6`, and
+  creates an ephemeral local-only tag at the exact commit (never pushed; no
+  remotes or publication tokens). It runs `goreleaser check` and
+  `goreleaser release --clean --skip=publish`, capturing the six archives,
+  `checksums.txt`, `CHANGELOG.md`, GoReleaser metadata/artifacts/config and a
+  non-circular build manifest. The immutable `release-build` artifact is
+  retained for 7 days and bound by artifact ID, digest, manifest SHA-256,
+  source commit/tree, version, run ID and attempt.
+- **Artifact, archive and executable validation.** The validation job downloads
+  the exact artifact by ID and checks API metadata, digest, size, repository/run/
+  head identity, expiration and manifest binding. It validates the outer GitHub
+  artifact ZIP and all six release archives with bounded streaming, strict
+  inventories, CRC/checksum checks and exact EOF; rejects traversal/absolute/
+  drive/UNC/backslash paths, duplicate/case-colliding names, links, special
+  files, directories, unsupported compression, encryption, malformed headers,
+  trailing/truncated data and resource violations; never uses `extractall` and
+  never executes release binaries. Expected README/screenshot/docs inventory and
+  hashes are derived from the exact source commit and verified against archive
+  members. Executable names/modes, ELF/Mach-O/PE format/architecture, Go version,
+  `GOOS`/`GOARCH`, `CGO_ENABLED=0`, `trimpath`, `vcs.revision` equal to the
+  source commit and `vcs.modified=false` are verified through non-executing
+  build-info inspection. Release version is verified from GoReleaser
+  build metadata/archive names/checksums rather than a byte-string match alone;
+  that is build metadata evidence, not proof of runtime version. Limits: outer
+  artifact ZIP 64 MiB compressed/128 MiB extracted/32 entries; release archive
+  32 MiB compressed/64 MiB extracted/32 members; executable 48 MiB; other
+  archive member 8 MiB; expansion ratio 20:1; total extracted release contents
+  256 MiB; `checksums.txt` 4 KiB; individual manifests/notes 1 MiB; report
+  artifacts 128 MiB.
+- **Binary vulnerability scanner.** The validation job installs pinned
+  `govulncheck v1.11.0` and runs
+  `govulncheck -mode=binary -scan=symbol -format=json -db=https://vuln.go.dev EXECUTABLE`
+  over the six exact extracted release binaries in canonical target order with
+  sanitized environment, isolated storage, explicit argv, process-group
+  termination, 60-second per-target timeout, 16 MiB stdout and 256 KiB stderr
+  limits. The dedicated binary-mode parser requires unique first config
+  (seven observed fields, no `go_version`), required unique SBOM cross-checked
+  against executable build info, structurally valid progress messages, valid
+  OSV records (identical duplicates allowed; conflicting duplicates rejected),
+  findings referencing previously emitted OSV IDs, single-frame findings without
+  position metadata and explicit symbol/package/module classification; it
+  rejects malformed/ambiguous records, duplicate JSON keys, invalid types,
+  unknown messages, incomplete JSON, trailing content and invalid ordering.
+  Any validated finding at any level blocks with `FAIL_BINARY_FINDINGS`, even
+  when the scanner exits 0; no exceptions are permitted. Binary findings do not
+  establish source call-graph reachability. PASS requires exit 0, complete
+  valid protocol, expected config/SBOM, zero findings, no unexpected stderr and
+  bounded execution. Protocol, execution, database and binary-finding failures
+  are reported distinctly. Database identity must be
+  `https://vuln.go.dev`, with identical valid UTC modification timestamps across
+  all six scans, not future-dated and no older than 7 days at validation
+  completion. The scanner JSON stream has no terminal record, so valid-prefix
+  truncation remains a documented residual limitation.
+- **Evidence and freshness.** The validation job records a versioned validation
+  manifest binding artifact identity, build manifest, source/version/run,
+  archive/member/executable hashes, seven prospective asset hashes, scanner
+  metadata and six target results, completion time and a 24-hour maximum future
+  publication evidence age. Raw JSON, stderr, per-target summaries, sanitized
+  `report.md` and the manifest are uploaded as `release-validation` with
+  `if: always()` and `if-no-files-found: error`, retention 90 days; missing
+  mandatory evidence or upload failure fails validation. Exact main and
+  CI/CodeQL eligibility are rechecked before successful completion. No
+  publication, tag creation, remote write, environment or repository setting is
+  performed. Legacy historical tags, tag ruleset configuration, protected
+  release environment design and future publication integration remain
+  unresolved and outside this validation-only stage. Existing published v0.6.0
+  binaries are not remediated by this workflow.
 
 ## CodeQL
 
@@ -295,8 +389,10 @@ installs the validated exact minimum and asserts `GOTOOLCHAIN=local` and actual
 `CGO_ENABLED=0`, validating structured JSON output and rejecting reachable
 symbol findings while preserving non-reachable package/module findings in
 reports and artifacts. Source scanning is not native execution or
-release-binary vulnerability validation; release binary validation and historical
-release eligibility remain separate later QA-GO-01E work.
+release-binary vulnerability validation. Manual release binary validation is
+implemented separately as a validation-only workflow; it does not publish or
+resolve legacy historical-tag eligibility. Historical release eligibility
+remains separate later QA-GO-01E work.
 See [docs/releases.md](releases.md#go-version-policy-enforcement) for the
 authoritative toolchain, authorization and limitation policy.
 
@@ -313,6 +409,14 @@ fake scanner fixtures, offline; no repository settings or network required):
 
 ```sh
 python3 -m unittest -v scripts/test_vulnerability_scan.py
+```
+
+Run the validation-only release security regression tests locally
+(deterministic archive, SemVer, evidence, protocol and workflow fixtures;
+offline; no repository settings or network required):
+
+```sh
+python3 -m unittest -v scripts/test_release_security.py
 ```
 
 Run the same checks locally from the repository root:
