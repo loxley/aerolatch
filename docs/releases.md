@@ -22,10 +22,21 @@ Only the publishing job has `contents: write`; it uses the built-in
 `GITHUB_TOKEN`, so no personal access token is required. Checkout credentials are
 not persisted. Actions are pinned to commit SHAs.
 
-The Go compiler for release binaries is the latest stable version. The minimum
-supported version is Go 1.24.2, declared in `go.mod`. The Linux minimum-version
-job reads that file and tests source compatibility with automatic toolchain
-upgrades disabled.
+The Go compiler for release binaries and stable CI jobs follows the latest
+patched stable Go release, currently Go 1.27.5. The minimum supported version is
+Go 1.26.12, declared in `go.mod`; building from source requires Go 1.26.12 or
+newer and should use a currently supported, patched Go release. The minimum
+follows an officially security-supported Go release series and is reviewed
+when Go publishes security patches or changes its supported release window.
+Raising the minimum version or changing the toolchain policy requires explicit
+maintainer approval.
+
+A `go` directive is a minimum language/toolchain compatibility requirement, not
+a guarantee that every toolchain used to build Aerolatch is patched or secure.
+The Linux minimum-version job reads the `go.mod` file from the proposed revision
+and tests source compatibility with automatic toolchain upgrades disabled; it
+checks compatibility with that file and is not an independent trusted-baseline
+enforcement of minimum-version changes.
 
 ## AI review
 

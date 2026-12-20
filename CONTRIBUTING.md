@@ -14,8 +14,10 @@ unrelated changes in the same pull request.
 
 ## Development prerequisites and getting started
 
-- Go: use at least the minimum version declared in `go.mod`. CI checks the Go
-  minimum on Linux and the latest stable Go on Linux, macOS, and Windows.
+- Go: use a supported, patched Go toolchain and at least the minimum version
+  declared in `go.mod` (currently Go 1.26.12). CI checks that minimum on Linux
+  and the latest stable Go on Linux, macOS, and Windows. See the
+  [release and toolchain policy](docs/releases.md).
 - Python 3: used by the coverage-gate tests and terminal smoke tooling.
 - Git and a shell environment. GitHub CLI (`gh`) is optional for opening pull
   requests and inspecting checks.
@@ -194,8 +196,9 @@ or unreviewed confidential material into prompts or commits.
   compatibility, security, licensing, and unnecessary resource consumption.
 - Dependency changes must preserve the approved minimum supported Go version in
   `go.mod` unless an explicit maintainer decision authorizes changing that
-  policy. Do not disable Dependabot or unpin GitHub Actions; keep Actions
-  SHA-pinned according to the existing supply-chain policy.
+  policy, and should be validated with a supported, patched Go toolchain. Do not
+  disable Dependabot or unpin GitHub Actions; keep Actions SHA-pinned according
+  to the existing supply-chain policy.
 
 ## Security
 

@@ -125,9 +125,9 @@ no statements; a semicolon-only body is treated as an `EmptyStmt` statement;
 multiline function literals and package-level `var f = func(...) { ... }`
 literals with statements are coverable. A body containing only an empty nested
 block (`{ {} }`) is treated conservatively as coverable because Go 1.24.2
-emits a one-statement coverage counter for it, while Go 1.27.x may emit a
-zero-statement block; this avoids under-enforcing the new-package minimum on
-supported minimum toolchains. Parse errors, malformed helper output, and
+historically emitted a one-statement coverage counter for it, while Go 1.27.x
+may emit a zero-statement block; this avoids under-enforcing the new-package
+minimum across observed toolchains. Parse errors, malformed helper output, and
 missing files fail the gate safely.
 
 ## Static analysis and security
@@ -190,6 +190,16 @@ visible in the Security tab.
   existing protections.
 
 ## Local validation
+
+Local validation should use a supported, patched Go toolchain at or above the
+minimum declared in `go.mod` (currently Go 1.26.12). The CI minimum-version job
+reads the `go.mod` file from the proposed revision and runs with
+`GOTOOLCHAIN=local`; it verifies compatibility with that file's declared version
+but does not independently enforce a trusted minimum if a pull request changes
+the `go` or `toolchain` directive. The existing `govulncheck` step runs
+source-mode analysis with the stable Linux toolchain; permanent cross-platform
+source scans and release-binary vulnerability gates are not currently
+configured. See [docs/releases.md](releases.md) for the toolchain policy.
 
 Run the same checks locally from the repository root:
 
