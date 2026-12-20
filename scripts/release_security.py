@@ -1430,6 +1430,8 @@ def _inspect_zip(
                 raise ArchiveError(f"unsupported ZIP flags for {safe_text(name)}")
             if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                 raise ArchiveError(f"unsupported ZIP compression method for {safe_text(name)}")
+            if info.compress_type == zipfile.ZIP_STORED and info.compress_size != info.file_size:
+                raise ArchiveError(f"ZIP stored member compressed/declared size mismatch for {safe_text(name)}")
             if info.create_system != 3:
                 raise ArchiveError(f"unexpected ZIP creator OS for {safe_text(name)}")
             if info.internal_attr != 0:
@@ -1534,6 +1536,41 @@ def _inspect_zip(
         raise
 
 
+def _zip_member_compressed_bytes(raw: bytes, info: zipfile.ZipInfo) -> bytes:
+    header = raw[info.header_offset : info.header_offset + 30]
+    name_len = int.from_bytes(header[26:28], "little")
+    extra_len = int.from_bytes(header[28:30], "little")
+    data_start = info.header_offset + 30 + name_len + extra_len
+    data_end = data_start + info.compress_size
+    return raw[data_start:data_end]
+
+
+def _verify_zip_member_compressed_stream(raw: bytes, info: zipfile.ZipInfo, name: str) -> None:
+    compressed = _zip_member_compressed_bytes(raw, info)
+    if info.compress_type == zipfile.ZIP_STORED:
+        if info.compress_size != info.file_size:
+            raise ArchiveError(f"ZIP stored member compressed/declared size mismatch for {safe_text(name)}")
+        return
+    decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+    try:
+        output = decompressor.decompress(compressed, info.file_size + 1)
+        if len(output) > info.file_size:
+            raise ArchiveError(f"ZIP member decompressed size exceeds declared size: {safe_text(name)}")
+        if decompressor.unconsumed_tail:
+            raise ArchiveError(f"ZIP member deflate stream has unconsumed compressed data: {safe_text(name)}")
+        output += decompressor.flush()
+        if len(output) != info.file_size:
+            raise ArchiveError(f"ZIP member decompressed size mismatch for {safe_text(name)}")
+        if not decompressor.eof:
+            raise ArchiveError(f"ZIP member deflate stream is incomplete: {safe_text(name)}")
+        if decompressor.unused_data:
+            raise ArchiveError(f"ZIP member deflate stream has trailing compressed data: {safe_text(name)}")
+    except ArchiveError:
+        raise
+    except zlib.error as exc:
+        raise ArchiveError(f"malformed ZIP member deflate stream for {safe_text(name)}: {safe_text(exc)}") from exc
+
+
 def validate_and_extract_zip(
     archive_path: Path,
     dest_dir: Path,
@@ -1571,6 +1608,7 @@ def validate_and_extract_zip(
     try:
         for info in infos:
             name = info.filename
+            _verify_zip_member_compressed_stream(raw, info, name)
             destination = dest_dir / "files" / name
             file_hash = hashlib.sha256()
             written = 0
@@ -2279,7 +2317,17 @@ def run_target_scan(
 
     stdout_sha, stdout_chunk = hash_limited(stdout_path, MAX_SCANNER_STDOUT_BYTES)
     stderr_sha, stderr_chunk = hash_limited(stderr_path, MAX_SCANNER_STDERR_BYTES)
-    stderr_text = stderr_chunk.decode("utf-8", errors="replace")
+    if stderr_path.exists() and stderr_bytes <= MAX_SCANNER_STDERR_BYTES:
+        stderr_data = stderr_path.read_bytes()
+    else:
+        stderr_data = stderr_chunk
+    stderr_text = stderr_data.decode("utf-8", errors="replace")
+
+    def stderr_excerpt(text: str) -> str:
+        if len(text) <= MAX_DIAGNOSTIC_CHARS:
+            return safe_text(text, MAX_DIAGNOSTIC_CHARS)
+        half = MAX_DIAGNOSTIC_CHARS // 2
+        return safe_text(text[:half] + " ... " + text[-half:], MAX_DIAGNOSTIC_CHARS)
 
     result = TargetScanResult(
         target=target,
@@ -2300,8 +2348,8 @@ def run_target_scan(
     )
     if timed_out or output_limit_exceeded:
         result.status = "FAIL_EXECUTION"
-        if stderr_text.strip():
-            result.failure_diagnostics.append(f"stderr excerpt: {safe_text(stderr_text[:600], MAX_DIAGNOSTIC_CHARS)}")
+        if stderr_bytes != 0:
+            result.failure_diagnostics.append(f"stderr excerpt: {stderr_excerpt(stderr_text)}")
         write_target_summary(summary_path, result)
         return result
     if exit_code != 0:
@@ -2311,13 +2359,13 @@ def run_target_scan(
             result.failure_diagnostics.append("scanner did not report an exit status")
         else:
             result.failure_diagnostics.append(f"scanner exited with status {exit_code}")
-        if stderr_text.strip():
-            result.failure_diagnostics.append(f"stderr excerpt: {safe_text(stderr_text[:600], MAX_DIAGNOSTIC_CHARS)}")
+        if stderr_bytes != 0:
+            result.failure_diagnostics.append(f"stderr excerpt: {stderr_excerpt(stderr_text)}")
         write_target_summary(summary_path, result)
         return result
-    if stderr_text.strip():
+    if stderr_bytes != 0:
         result.status = "FAIL_EXECUTION"
-        result.failure_diagnostics.append(f"unexpected scanner stderr: {safe_text(stderr_text[:600], MAX_DIAGNOSTIC_CHARS)}")
+        result.failure_diagnostics.append(f"unexpected scanner stderr: {stderr_excerpt(stderr_text)}")
         write_target_summary(summary_path, result)
         return result
     try:
@@ -2804,17 +2852,22 @@ def _validation_report(manifest: Mapping[str, Any]) -> str:
                 f"- Overall binary scan status: {md_code(binary_scan.get('overall_status'))}",
                 f"- Database validation: {md_code((binary_scan.get('database_validation') or {}).get('status'))}",
                 "",
-                "| Target | Status | Exit | Duration ms | Findings (symbol/package/module) | Unique OSV IDs |",
-                "|---|---|---:|---:|---|---:|",
+                "| Target | Status | Exit | Duration ms | Findings total (symbol/package/module) | Unique OSV IDs |",
+                "|---|---|---:|---:|---|---|",
             ]
         )
         for target in binary_scan["targets"]:
             findings = target.get("findings", {})
+            unique_ids = [safe_text(item, 80) for item in findings.get("unique_osv_ids", [])]
+            if findings.get("unique_osv_ids_truncated"):
+                unique_ids.append("... [truncated]")
+            unique_text = ", ".join(unique_ids) if unique_ids else "none"
             lines.append(
                 f"| {md_code(target.get('target'))} | {md_code(target.get('status'))} | "
                 f"{md_code(target.get('exit_code'))} | {md_code(target.get('duration_ms'))} | "
-                f"{md_code(findings.get('symbol', 0))}/{md_code(findings.get('package', 0))}/{md_code(findings.get('module', 0))} | "
-                f"{md_code(findings.get('total', 0))} |"
+                f"{md_code(findings.get('total', 0))} "
+                f"({md_code(findings.get('symbol', 0))}/{md_code(findings.get('package', 0))}/{md_code(findings.get('module', 0))}) | "
+                f"{md_code(unique_text)} |"
             )
         for db_message in (binary_scan.get("database_validation") or {}).get("errors", []):
             lines.append(f"- Database validation error: {md_plain(db_message)}")
@@ -3017,6 +3070,7 @@ def validate_release_artifact(
         expected_codeql_analysis_id=expected_codeql_analysis_id,
     )
     failures: list[str] = []
+    completion_time: dt.datetime | None = None
 
     def fail(code: str, message: str) -> None:
         if code not in failures:
@@ -3404,12 +3458,39 @@ def validate_release_artifact(
         if final_eligibility != manifest.get("eligibility"):
             raise EligibilityError("eligibility evidence changed during validation")
         verify_version_eligibility(client, semver)
+        completion_time = now_fn()
+        if (
+            not scanner_execution_or_protocol_failure
+            and len(db_values) == 6
+            and len(set(db_values)) == 1
+            and db_validation["status"] != "FAIL"
+        ):
+            try:
+                parsed_db_completion = parse_utc_timestamp(db_values[0], "db_last_modified", DatabaseFailure)
+            except DatabaseFailure:
+                pass
+            else:
+                completion_db_issue = None
+                if parsed_db_completion > completion_time:
+                    completion_db_issue = "database modification timestamp is in the future at validation completion"
+                elif (completion_time - parsed_db_completion).total_seconds() > MAX_DB_AGE_SECONDS:
+                    completion_db_issue = "vulnerability database is older than seven days at validation completion"
+                if completion_db_issue is not None:
+                    db_validation["status"] = "FAIL"
+                    db_validation["errors"].append(completion_db_issue)
+                    if manifest["binary_scan"]["overall_status"] == "PASS":
+                        manifest["binary_scan"]["overall_status"] = "FAIL_DATABASE"
+                    if "FAIL_DATABASE" not in failures:
+                        failures.append("FAIL_DATABASE")
+                    manifest["validation"]["errors"].append(
+                        f"FAIL_DATABASE: {safe_text(completion_db_issue, MAX_DIAGNOSTIC_CHARS)}"
+                    )
     except ReleaseSecurityError as exc:
         fail(exc.failure_code, str(exc))
     except Exception as exc:  # fail closed for unexpected parser/internal errors
         fail("FAIL_VALIDATION", f"unexpected validation error: {safe_text(exc)}")
     finally:
-        completion = now_fn()
+        completion = completion_time if completion_time is not None else now_fn()
         manifest["validation"]["completion_timestamp"] = format_timestamp(completion)
         manifest["validation"]["evidence_expires_at"] = format_timestamp(
             completion + dt.timedelta(seconds=MAX_PUBLICATION_EVIDENCE_AGE_SECONDS)
@@ -3694,16 +3775,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Build manifest created: sha256={result['manifest_sha256']}")
             return 0
         if args.command == "validate":
-            run_id = _parse_int(args.run_id, "run-id")
-            run_attempt = _parse_int(args.run_attempt, "run-attempt")
-            build_artifact_id = _parse_int(args.build_artifact_id, "build-artifact-id")
-            expected_ci_run_id = _parse_int(args.expected_ci_run_id, "expected-ci-run-id")
-            expected_ci_run_attempt = _parse_int(args.expected_ci_run_attempt, "expected-ci-run-attempt")
-            expected_codeql_run_id = _parse_int(args.expected_codeql_run_id, "expected-codeql-run-id")
-            expected_codeql_analysis_id = _parse_int(args.expected_codeql_analysis_id, "expected-codeql-analysis-id")
-            client = _build_client_from_env()
-            output_dir = Path(args.output_dir).resolve()
+            output_dir: Path | None = None
+            run_id = None
+            run_attempt = None
+            build_artifact_id = None
+            expected_ci_run_id = None
+            expected_ci_run_attempt = None
+            expected_codeql_run_id = None
+            expected_codeql_analysis_id = None
             try:
+                output_dir = Path(args.output_dir).resolve()
+                run_id = _parse_int(args.run_id, "run-id")
+                run_attempt = _parse_int(args.run_attempt, "run-attempt")
+                build_artifact_id = _parse_int(args.build_artifact_id, "build-artifact-id")
+                expected_ci_run_id = _parse_int(args.expected_ci_run_id, "expected-ci-run-id")
+                expected_ci_run_attempt = _parse_int(args.expected_ci_run_attempt, "expected-ci-run-attempt")
+                expected_codeql_run_id = _parse_int(args.expected_codeql_run_id, "expected-codeql-run-id")
+                expected_codeql_analysis_id = _parse_int(
+                    args.expected_codeql_analysis_id, "expected-codeql-analysis-id"
+                )
+                client = _build_client_from_env()
                 code, _manifest = validate_release_artifact(
                     client=client,
                     source_root=Path(args.source_root).resolve(),
@@ -3749,8 +3840,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 fallback["validation"]["evidence_expires_at"] = format_timestamp(
                     completion + dt.timedelta(seconds=MAX_PUBLICATION_EVIDENCE_AGE_SECONDS)
                 )
-                with contextlib.suppress(Exception):
-                    write_validation_evidence(output_dir, fallback)
+                if output_dir is not None:
+                    with contextlib.suppress(Exception):
+                        write_validation_evidence(output_dir, fallback)
                 print(
                     f"ERROR [release-security] validation failed: status=FAIL failure_codes={code_name}: "
                     f"{safe_text(exc, MAX_DIAGNOSTIC_CHARS)}"

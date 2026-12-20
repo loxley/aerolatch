@@ -185,15 +185,23 @@ def make_streaming_zip(
     extended_timestamp: bool = True,
     corrupt_descriptor: bool = False,
     gap_before_central: bytes = b"",
+    method: int = zipfile.ZIP_DEFLATED,
+    declared_sizes: dict[str, int] | None = None,
 ) -> bytes:
     out = bytearray()
     central: list[tuple[bytes, int, int, int, int, int, bytes]] = []
     for index, (name, data) in enumerate(members.items()):
         encoded = name.encode("utf-8")
         mode = modes.get(name, 0o755 if name in ("aerolatch", "aerolatch.exe") else 0o644)
-        compressor = zlib.compressobj(6, zlib.DEFLATED, -15)
-        compressed = compressor.compress(data) + compressor.flush()
-        crc = zlib.crc32(data) & 0xFFFFFFFF
+        declared_size = (declared_sizes or {}).get(name, len(data))
+        if method == zipfile.ZIP_DEFLATED:
+            compressor = zlib.compressobj(6, zlib.DEFLATED, -15)
+            compressed = compressor.compress(data) + compressor.flush()
+        elif method == zipfile.ZIP_STORED:
+            compressed = data
+        else:
+            raise ValueError(f"unsupported test method: {method}")
+        crc = zlib.crc32(data[:declared_size]) & 0xFFFFFFFF
         extra = b""
         if extended_timestamp:
             extra = b"UT\x05\x00\x01" + (1797802844 + index).to_bytes(4, "little")
@@ -205,7 +213,7 @@ def make_streaming_zip(
                 0x04034B50,
                 20,
                 flags,
-                8,
+                method,
                 0,
                 0,
                 0,
@@ -219,12 +227,12 @@ def make_streaming_zip(
         out.extend(extra)
         out.extend(compressed)
         descriptor_crc = crc ^ 1 if corrupt_descriptor else crc
-        descriptor = struct.pack("<III", descriptor_crc, len(compressed), len(data))
+        descriptor = struct.pack("<III", descriptor_crc, len(compressed), declared_size)
         if signed_descriptor:
             out.extend(b"PK\x07\x08" + descriptor)
         else:
             out.extend(descriptor)
-        central.append((encoded, mode, crc, len(compressed), len(data), offset, extra))
+        central.append((encoded, mode, crc, len(compressed), declared_size, offset, extra))
     out.extend(gap_before_central)
     cd_offset = len(out)
     for encoded, mode, crc, compressed_size, size, offset, extra in central:
@@ -236,7 +244,7 @@ def make_streaming_zip(
                 (3 << 8) | 20,
                 20,
                 0x8,
-                8,
+                method,
                 0,
                 0,
                 crc,
@@ -339,6 +347,11 @@ def make_scanner_script(directory: Path) -> Path:
 import json, os, sys, time
 mode = os.environ.get("FAKE_SCANNER_MODE", "clean")
 db_modified = os.environ.get("FAKE_SCANNER_DB_MODIFIED", "2026-12-16T21:59:06Z")
+tail_stderr = None
+if mode == "stderr_whitespace":
+    tail_stderr = " \\n\\t\\n"
+if mode == "stderr_late":
+    tail_stderr = (" " * 65536) + "late warning\\n"
 value = sys.argv[-1]
 if mode == "sleep":
     time.sleep(10)
@@ -419,6 +432,8 @@ else:
     messages.append({"progress": {"message": "Checking the binary against the vulnerabilities..."}})
 for message in messages:
     sys.stdout.write(json.dumps(message) + "\\n")
+if tail_stderr is not None:
+    sys.stderr.write(tail_stderr)
 """,
         encoding="utf-8",
     )
@@ -1291,6 +1306,21 @@ class ArchiveAndMetadataTests(unittest.TestCase):
         gap_raw = make_streaming_zip(members, modes, gap_before_central=b"hidden-bytes")
         with self.assertRaises((rs.ArchiveError, rs.ArtifactError)):
             rs.validate_and_extract_zip(self._write_zip(gap_raw), self.root / "streaming-gap", self.specs)
+        hidden_members = dict(members)
+        hidden_members["README.md"] = b"hello" + (b"X" * 95)
+        hidden_raw = make_streaming_zip(hidden_members, modes, declared_sizes={"README.md": 5})
+        with self.assertRaises((rs.ArchiveError, rs.ArtifactError)):
+            rs.validate_and_extract_zip(self._write_zip(hidden_raw), self.root / "streaming-hidden-deflate", self.specs)
+        stored_members = dict(members)
+        stored_members["README.md"] = b"hello" + b"extra"
+        stored_raw = make_streaming_zip(
+            stored_members,
+            modes,
+            method=zipfile.ZIP_STORED,
+            declared_sizes={"README.md": 5},
+        )
+        with self.assertRaises((rs.ArchiveError, rs.ArtifactError)):
+            rs.validate_and_extract_zip(self._write_zip(stored_raw), self.root / "streaming-stored-mismatch", self.specs)
 
     def test_executable_format_and_machine_validation(self):
         for target_obj in rs.TARGET_OBJECTS:
@@ -1461,11 +1491,20 @@ class BuildManifestAndValidationTests(unittest.TestCase):
                 self.assertTrue(all(t["status"] == "FAIL_BINARY_FINDINGS" for t in manifest["binary_scan"]["targets"]))
                 self.assertTrue((output / "validation-manifest.json").is_file())
                 self.assertTrue((output / "report.md").is_file())
+                report = (output / "report.md").read_text(encoding="utf-8")
+                self.assertIn("Unique OSV IDs", report)
+                self.assertIn("GO-2026-9999", report)
+                if level == "mixed":
+                    self.assertIn("<code>3</code> (", report)
+                else:
+                    self.assertIn("<code>1</code> (", report)
 
     def test_validator_execution_protocol_database_failures(self):
         cases = [
             ("exit", "FAIL_EXECUTION", {}),
             ("stderr", "FAIL_EXECUTION", {}),
+            ("stderr_whitespace", "FAIL_EXECUTION", {}),
+            ("stderr_late", "FAIL_EXECUTION", {}),
             ("dbfailure", "FAIL_DATABASE", {}),
             ("malformed", "FAIL_PROTOCOL", {}),
             ("inconsistent_db", "FAIL_DATABASE", {}),
@@ -1594,6 +1633,103 @@ class BuildManifestAndValidationTests(unittest.TestCase):
             code, manifest = rs.validate_release_artifact(**kwargs)
         self.assertEqual(code, 1)
         self.assertIn("FAIL_ARTIFACT", manifest["validation"]["failure_codes"])
+
+    def test_database_freshness_rechecked_at_validation_completion(self):
+        fixture = build_validation_fixture(self.root)
+        output = self.root / "out-completion-boundary"
+        calls = {"count": 0}
+
+        def advancing_now():
+            calls["count"] += 1
+            if calls["count"] >= 3:
+                return NOW + dt.timedelta(seconds=1)
+            return NOW
+
+        with patch_build_info(fixture), mock.patch.dict(
+            os.environ,
+            {
+                "FAKE_SCANNER_MODE": "clean",
+                "FAKE_SCANNER_DB_MODIFIED": "2026-12-13T23:00:00Z",
+            },
+            clear=False,
+        ):
+            code, manifest = rs.validate_release_artifact(
+                client=fixture["client"],
+                source_root=fixture["root"],
+                output_dir=output,
+                version=fixture["version"],
+                source_commit=fixture["commit"],
+                source_tree=fixture["tree"],
+                build_artifact_id=555,
+                build_artifact_digest=fixture["outer_digest"],
+                build_manifest_sha256=fixture["manifest_sha"],
+                expected_ci_run_id=50678407170,
+                expected_ci_run_attempt=1,
+                expected_codeql_run_id=50678407154,
+                expected_codeql_analysis_id=2448411699,
+                run_id=123456,
+                run_attempt=1,
+                scanner=str(fixture["scanner"]),
+                now_fn=advancing_now,
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(manifest["validation"]["status"], "FAIL")
+        self.assertIn("FAIL_DATABASE", manifest["validation"]["failure_codes"])
+        self.assertEqual(manifest["validation"]["completion_timestamp"], "2026-12-20T23:00:01Z")
+        self.assertEqual(manifest["binary_scan"]["overall_status"], "FAIL_DATABASE")
+        self.assertEqual(manifest["binary_scan"]["database_validation"]["status"], "FAIL")
+        self.assertIn(
+            "vulnerability database is older than seven days at validation completion",
+            manifest["binary_scan"]["database_validation"]["errors"],
+        )
+        self.assertTrue((output / "validation-manifest.json").is_file())
+        self.assertTrue((output / "report.md").is_file())
+
+    def test_cli_argument_failure_writes_mandatory_evidence(self):
+        output = self.root / "cli-invalid"
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        argv = [
+            "validate",
+            "--version",
+            "v0.7.0",
+            "--source-commit",
+            SOURCE_COMMIT,
+            "--source-tree",
+            SOURCE_TREE,
+            "--build-artifact-id",
+            "",
+            "--build-artifact-digest",
+            "sha256:" + "a" * 64,
+            "--build-manifest-sha256",
+            "b" * 64,
+            "--expected-ci-run-id",
+            "50678407170",
+            "--expected-ci-run-attempt",
+            "1",
+            "--expected-codeql-run-id",
+            "50678407154",
+            "--expected-codeql-analysis-id",
+            "2448411699",
+            "--run-id",
+            "123456",
+            "--run-attempt",
+            "1",
+            "--source-root",
+            str(self.root),
+            "--output-dir",
+            str(output),
+            "--scanner",
+            "govulncheck",
+        ]
+        with mock.patch.object(sys, "stdout", stdout), mock.patch.object(sys, "stderr", stderr):
+            code = rs.main(argv)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL_INPUT", stdout.getvalue())
+        manifest = json.loads((output / "validation-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["validation"]["status"], "FAIL")
+        self.assertIn("FAIL_INPUT", manifest["validation"]["failure_codes"])
+        self.assertTrue((output / "report.md").is_file())
 
     def test_prerelease_validator_pass(self):
         fixture = build_validation_fixture(self.root, version="v0.7.0-rc.1")
