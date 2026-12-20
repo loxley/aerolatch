@@ -26,6 +26,160 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
+  go-policy:
+    name: Go version policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      base_sha: ${{ steps.policy.outputs.base_sha }}
+      pr_head_sha: ${{ steps.policy.outputs.pr_head_sha }}
+      merge_sha: ${{ steps.policy.outputs.merge_sha }}
+      base_go_version: ${{ steps.policy.outputs.base_go_version }}
+      proposed_go_version: ${{ steps.policy.outputs.proposed_go_version }}
+      effective_go_version: ${{ steps.policy.outputs.effective_go_version }}
+      approval_required: ${{ steps.policy.outputs.approval_required }}
+      approval_reasons: ${{ steps.policy.outputs.approval_reasons }}
+      protected_paths_changed: ${{ steps.policy.outputs.protected_paths_changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Validate trusted Go version policy
+        id: policy
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+        run: |
+          python3 scripts/go_version_gate.py evaluate \
+            --repo-root . \
+            --event-name "$EVENT_NAME" \
+            --base-sha "$BASE_SHA" \
+            --pr-head-sha "$PR_HEAD_SHA" \
+            --merge-sha "$MERGE_SHA" \
+            --github-output "$GITHUB_OUTPUT"
+
+  go-policy-approval:
+    name: Authorize Go policy change (${{ needs.go-policy.outputs.base_go_version }} -> ${{ needs.go-policy.outputs.proposed_go_version }})
+    needs: [go-policy]
+    if: ${{ github.event_name == 'pull_request' && needs.go-policy.outputs.approval_required == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    environment:
+      name: go-policy-change
+      deployment: false
+    outputs:
+      base_sha: ${{ steps.bind.outputs.base_sha }}
+      pr_head_sha: ${{ steps.bind.outputs.pr_head_sha }}
+      merge_sha: ${{ steps.bind.outputs.merge_sha }}
+      proposed_go_version: ${{ steps.bind.outputs.proposed_go_version }}
+      approval_reasons: ${{ steps.bind.outputs.approval_reasons }}
+      protected_paths_changed: ${{ steps.bind.outputs.protected_paths_changed }}
+      run_id: ${{ steps.bind.outputs.run_id }}
+      run_attempt: ${{ steps.bind.outputs.run_attempt }}
+    steps:
+      - name: Bind authorized Go policy change
+        id: bind
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          APPROVAL_REQUIRED: ${{ needs.go-policy.outputs.approval_required }}
+          POLICY_BASE_SHA: ${{ needs.go-policy.outputs.base_sha }}
+          POLICY_PR_HEAD_SHA: ${{ needs.go-policy.outputs.pr_head_sha }}
+          POLICY_MERGE_SHA: ${{ needs.go-policy.outputs.merge_sha }}
+          POLICY_PROPOSED_GO_VERSION: ${{ needs.go-policy.outputs.proposed_go_version }}
+          POLICY_APPROVAL_REASONS: ${{ needs.go-policy.outputs.approval_reasons }}
+          POLICY_PROTECTED_PATHS_CHANGED: ${{ needs.go-policy.outputs.protected_paths_changed }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CURRENT_MERGE_SHA: ${{ github.sha }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          CURRENT_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          validate_sha() {
+            [[ "$1" =~ ^[0-9a-f]{40}$ ]]
+          }
+          validate_paths() {
+            local raw="$1" previous="" path
+            local -a paths
+            [[ -z "$raw" ]] && return 0
+            IFS=',' read -r -a paths <<< "$raw"
+            for path in "${paths[@]}"; do
+              case "$path" in
+                .github/workflows/ci.yml|.github/workflows/codeql.yml|scripts/go_version_gate.py|scripts/test_go_version_gate.py) ;;
+                *) echo "Invalid protected path: $path" >&2; exit 1 ;;
+              esac
+              if [[ -n "$previous" ]] && [[ ! "$previous" < "$path" ]]; then
+                echo "Protected paths are not canonical" >&2
+                exit 1
+              fi
+              previous="$path"
+            done
+          }
+          validate_reasons() {
+            local raw="$1" previous="" reason
+            local -a reasons
+            [[ -z "$raw" ]] && { echo "Approval reasons are empty" >&2; exit 1; }
+            IFS=',' read -r -a reasons <<< "$raw"
+            for reason in "${reasons[@]}"; do
+              case "$reason" in
+                protected_paths|version_decrease|version_increase) ;;
+                *) echo "Invalid approval reason: $reason" >&2; exit 1 ;;
+              esac
+              if [[ -n "$previous" ]] && [[ ! "$previous" < "$reason" ]]; then
+                echo "Approval reasons are not canonical" >&2
+                exit 1
+              fi
+              previous="$reason"
+            done
+          }
+          [[ "$EVENT_NAME" == "pull_request" ]]
+          [[ "$APPROVAL_REQUIRED" == "true" ]]
+          validate_sha "$POLICY_BASE_SHA"
+          validate_sha "$POLICY_PR_HEAD_SHA"
+          validate_sha "$POLICY_MERGE_SHA"
+          validate_sha "$EVENT_BASE_SHA"
+          validate_sha "$EVENT_PR_HEAD_SHA"
+          validate_sha "$CURRENT_MERGE_SHA"
+          [[ "$POLICY_BASE_SHA" == "$EVENT_BASE_SHA" ]]
+          [[ "$POLICY_PR_HEAD_SHA" == "$EVENT_PR_HEAD_SHA" ]]
+          [[ "$POLICY_MERGE_SHA" == "$CURRENT_MERGE_SHA" ]]
+          [[ "$POLICY_PROPOSED_GO_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          validate_reasons "$POLICY_APPROVAL_REASONS"
+          validate_paths "$POLICY_PROTECTED_PATHS_CHANGED"
+          [[ "$CURRENT_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$CURRENT_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          {
+            echo "base_sha=$POLICY_BASE_SHA"
+            echo "pr_head_sha=$POLICY_PR_HEAD_SHA"
+            echo "merge_sha=$POLICY_MERGE_SHA"
+            echo "proposed_go_version=$POLICY_PROPOSED_GO_VERSION"
+            echo "approval_reasons=$POLICY_APPROVAL_REASONS"
+            echo "protected_paths_changed=$POLICY_PROTECTED_PATHS_CHANGED"
+            echo "run_id=$CURRENT_RUN_ID"
+            echo "run_attempt=$CURRENT_RUN_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## Go version policy authorization"
+            echo ""
+            echo "- Base SHA: \`$POLICY_BASE_SHA\`"
+            echo "- PR head SHA: \`$POLICY_PR_HEAD_SHA\`"
+            echo "- Tested merge SHA: \`$POLICY_MERGE_SHA\`"
+            echo "- Proposed Go version: \`$POLICY_PROPOSED_GO_VERSION\`"
+            echo "- Approval reasons: \`$POLICY_APPROVAL_REASONS\`"
+            echo "- Protected paths: \`${POLICY_PROTECTED_PATHS_CHANGED:-none}\`"
+            echo "- Run ID / attempt: \`$CURRENT_RUN_ID\` / \`$CURRENT_RUN_ATTEMPT\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Authorized Go policy binding recorded for run $CURRENT_RUN_ID attempt $CURRENT_RUN_ATTEMPT"
+
   quality:
     name: Formatting, tests, coverage, and race
     runs-on: ubuntu-latest
@@ -70,7 +224,7 @@ jobs:
           fi
       - name: Vet
         run: go vet ./...
-      - name: Coverage gate unit tests
+      - name: Coverage and Go policy gate unit tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
       - name: Race tests and cross-package coverage
         run: |
@@ -126,16 +280,44 @@ jobs:
             go: stable
           - os: windows-latest
             go: stable
-          - os: ubuntu-latest
-            go: minimum
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ matrix.go != 'minimum' && matrix.go || '' }}
-          go-version-file: ${{ matrix.go == 'minimum' && 'go.mod' || '' }}
+          go-version: stable
+      - name: Test
+        run: go test -count=1 -timeout=5m ./...
+      - name: Build and smoke-test the CLI
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          binary=./aerolatch
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary=./aerolatch.exe
+          fi
+          go build -trimpath -o "$binary" .
+          "$binary" --help
+
+  test-minimum:
+    name: Test (ubuntu-latest, Go minimum)
+    needs: [go-policy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ needs.go-policy.outputs.effective_go_version }}
+      - name: Verify actual minimum Go toolchain
+        env:
+          EXPECTED_GO_VERSION: ${{ needs.go-policy.outputs.effective_go_version }}
+        run: |
+          python3 scripts/go_version_gate.py verify-actual \
+            --expected-version "$EXPECTED_GO_VERSION"
       - name: Test
         run: go test -count=1 -timeout=5m ./...
       - name: Build and smoke-test the CLI
@@ -228,16 +410,81 @@ jobs:
   passed:
     name: CI passed
     if: ${{ always() }}
-    needs: [quality, test, vulnerabilities, snapshot]
+    needs:
+      - quality
+      - test
+      - test-minimum
+      - vulnerabilities
+      - snapshot
+      - go-policy
+      - go-policy-approval
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Require every check to pass
         env:
           QUALITY: ${{ needs.quality.result }}
           TEST: ${{ needs.test.result }}
+          MINIMUM: ${{ needs.test-minimum.result }}
           VULNERABILITIES: ${{ needs.vulnerabilities.result }}
           SNAPSHOT: ${{ needs.snapshot.result }}
+          POLICY: ${{ needs.go-policy.result }}
+          APPROVAL: ${{ needs.go-policy-approval.result }}
+          EVENT_NAME: ${{ github.event_name }}
+          CURRENT_MERGE_SHA: ${{ github.sha }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          CURRENT_RUN_ATTEMPT: ${{ github.run_attempt }}
+          POLICY_APPROVAL_REQUIRED: ${{ needs.go-policy.outputs.approval_required }}
+          POLICY_BASE_SHA: ${{ needs.go-policy.outputs.base_sha }}
+          POLICY_PR_HEAD_SHA: ${{ needs.go-policy.outputs.pr_head_sha }}
+          POLICY_MERGE_SHA: ${{ needs.go-policy.outputs.merge_sha }}
+          POLICY_BASE_GO_VERSION: ${{ needs.go-policy.outputs.base_go_version }}
+          POLICY_PROPOSED_GO_VERSION: ${{ needs.go-policy.outputs.proposed_go_version }}
+          POLICY_EFFECTIVE_GO_VERSION: ${{ needs.go-policy.outputs.effective_go_version }}
+          POLICY_APPROVAL_REASONS: ${{ needs.go-policy.outputs.approval_reasons }}
+          POLICY_PROTECTED_PATHS_CHANGED: ${{ needs.go-policy.outputs.protected_paths_changed }}
+          APPROVAL_BASE_SHA: ${{ needs.go-policy-approval.outputs.base_sha }}
+          APPROVAL_PR_HEAD_SHA: ${{ needs.go-policy-approval.outputs.pr_head_sha }}
+          APPROVAL_MERGE_SHA: ${{ needs.go-policy-approval.outputs.merge_sha }}
+          APPROVAL_PROPOSED_GO_VERSION: ${{ needs.go-policy-approval.outputs.proposed_go_version }}
+          APPROVAL_APPROVAL_REASONS: ${{ needs.go-policy-approval.outputs.approval_reasons }}
+          APPROVAL_PROTECTED_PATHS_CHANGED: ${{ needs.go-policy-approval.outputs.protected_paths_changed }}
+          APPROVAL_RUN_ID: ${{ needs.go-policy-approval.outputs.run_id }}
+          APPROVAL_RUN_ATTEMPT: ${{ needs.go-policy-approval.outputs.run_attempt }}
         run: |
-          [[ "$QUALITY" == success && "$TEST" == success &&
-             "$VULNERABILITIES" == success && "$SNAPSHOT" == success ]]
+          python3 scripts/go_version_gate.py aggregate \
+            --event-name "$EVENT_NAME" \
+            --quality "$QUALITY" \
+            --test "$TEST" \
+            --vulnerabilities "$VULNERABILITIES" \
+            --snapshot "$SNAPSHOT" \
+            --policy "$POLICY" \
+            --minimum "$MINIMUM" \
+            --approval "$APPROVAL" \
+            --current-merge-sha "$CURRENT_MERGE_SHA" \
+            --event-base-sha "$EVENT_BASE_SHA" \
+            --event-pr-head-sha "$EVENT_PR_HEAD_SHA" \
+            --current-run-id "$CURRENT_RUN_ID" \
+            --current-run-attempt "$CURRENT_RUN_ATTEMPT" \
+            --policy-approval-required "$POLICY_APPROVAL_REQUIRED" \
+            --policy-base-sha "$POLICY_BASE_SHA" \
+            --policy-pr-head-sha "$POLICY_PR_HEAD_SHA" \
+            --policy-merge-sha "$POLICY_MERGE_SHA" \
+            --policy-base-go-version "$POLICY_BASE_GO_VERSION" \
+            --policy-proposed-go-version "$POLICY_PROPOSED_GO_VERSION" \
+            --policy-effective-go-version "$POLICY_EFFECTIVE_GO_VERSION" \
+            --policy-approval-reasons "$POLICY_APPROVAL_REASONS" \
+            --policy-protected-paths-changed "$POLICY_PROTECTED_PATHS_CHANGED" \
+            --approval-base-sha "$APPROVAL_BASE_SHA" \
+            --approval-pr-head-sha "$APPROVAL_PR_HEAD_SHA" \
+            --approval-merge-sha "$APPROVAL_MERGE_SHA" \
+            --approval-proposed-go-version "$APPROVAL_PROPOSED_GO_VERSION" \
+            --approval-reasons "$APPROVAL_APPROVAL_REASONS" \
+            --approval-protected-paths-changed "$APPROVAL_PROTECTED_PATHS_CHANGED" \
+            --approval-run-id "$APPROVAL_RUN_ID" \
+            --approval-run-attempt "$APPROVAL_RUN_ATTEMPT"

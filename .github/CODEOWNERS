@@ -8,3 +8,5 @@
 /.github/scripts/coverability.go @loxley
 /scripts/coverage_gate.py @loxley
 /scripts/test_coverage_gate.py @loxley
+/scripts/go_version_gate.py @loxley
+/scripts/test_go_version_gate.py @loxley
