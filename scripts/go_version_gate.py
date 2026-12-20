@@ -24,6 +24,15 @@ CANONICAL_GO_VERSION = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 RUN_ID_RE = re.compile(r"^[0-9]+$")
 
+# Keep this allowlist in sync with supported CI workflow triggers and the
+# shell extraction allowlist in .github/workflows/ci.yml. Workflow trigger
+# lists and shell reason/path allowlists there must be reviewed together when
+# intentionally changing policy. GitHub reports "workflow_call" inside a
+# reusable workflow; it is a non-PR context without pull_request payload data.
+ALLOWED_EVENTS = frozenset(
+    {"pull_request", "push", "schedule", "workflow_dispatch", "workflow_call"}
+)
+
 PROTECTED_PATHS = frozenset(
     {
         ".github/workflows/ci.yml",
@@ -153,6 +162,15 @@ class PolicyResult:
 def validate_sha(value: object, field: str) -> str:
     if not isinstance(value, str) or not SHA_RE.fullmatch(value):
         raise GateError(f"{field} must be a 40-character lowercase hexadecimal SHA")
+    return value
+
+
+def validate_event_name(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise GateError("event name is required")
+    if value not in ALLOWED_EVENTS:
+        allowed = ", ".join(sorted(ALLOWED_EVENTS))
+        raise GateError(f"unsupported event name {value!r}; allowed events: {allowed}")
     return value
 
 
@@ -329,10 +347,9 @@ def git_show_file(root: Path, revision: str, path: str) -> bytes:
     return result.stdout
 
 
-def git_changed_paths(root: Path, base_revision: str, head_revision: str = "HEAD") -> set[str]:
+def git_changed_paths(root: Path, base_revision: str, head_revision: str) -> set[str]:
     validate_sha(base_revision, "trusted base SHA")
-    if head_revision != "HEAD":
-        validate_sha(head_revision, "tested merge SHA")
+    validate_sha(head_revision, "tested merge SHA")
     result = _run_git(
         root,
         [
@@ -392,8 +409,7 @@ def evaluate_policy(
     merge_sha: str = "",
 ) -> PolicyResult:
     root = root.resolve()
-    if not isinstance(event_name, str) or not event_name.strip():
-        raise GateError("event name is required")
+    event_name = validate_event_name(event_name)
     merge = validate_sha(merge_sha, "tested merge SHA")
     head = git_head(root)
     if head != merge:
@@ -462,9 +478,10 @@ def evaluate_policy(
 
 
 def write_github_output(path: Path, result: PolicyResult) -> None:
+    outputs = result.outputs()
     lines: list[str] = []
     for key in POLICY_OUTPUT_KEYS:
-        value = result.outputs()[key]
+        value = outputs[key]
         if any(character in value for character in "\r\n\0"):
             raise GateError(f"policy output {key!r} contains unsafe characters")
         lines.append(f"{key}={value}")
@@ -492,8 +509,11 @@ def evaluate_aggregate(values: Mapping[str, object]) -> list[str]:
         expect_success(job)
 
     event_name = value("event_name")
-    if not event_name:
-        violations.append("event name is missing")
+    try:
+        event_name = validate_event_name(event_name)
+    except GateError as error:
+        violations.append(str(error))
+        return violations
     approval_required = value("policy_approval_required")
     if approval_required not in {"true", "false"}:
         violations.append(
@@ -562,6 +582,8 @@ def evaluate_aggregate(values: Mapping[str, object]) -> list[str]:
             violations.append(
                 "non-PR policy SHA outputs must all equal the current tested commit"
             )
+        if value("event_base_sha") or value("event_pr_head_sha"):
+            violations.append("non-PR event must not provide pull request SHA fields")
         if base_version != proposed_version or reasons or protected_paths:
             violations.append("non-PR policy must not report a policy change")
         if approval_required != "false":

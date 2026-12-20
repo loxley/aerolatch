@@ -24,6 +24,10 @@ defaults:
 env:
   # The minimum-version compatibility job must not upgrade itself.
   GOTOOLCHAIN: local
+  # Exact one-time bootstrap exception for PR #27; see docs/releases.md.
+  GO_POLICY_BOOTSTRAP_REPOSITORY: loxley/aerolatch
+  GO_POLICY_BOOTSTRAP_PR_NUMBER: '27'
+  GO_POLICY_BOOTSTRAP_BASE_SHA: 911f0c727532f1518767dc4ee313cfac5cd0e042
 
 jobs:
   go-policy:
@@ -53,22 +57,318 @@ jobs:
         id: policy
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_SHA: ${{ github.sha }}
         run: |
-          python3 scripts/go_version_gate.py evaluate \
+          set -euo pipefail
+          export LC_ALL=C
+          # BEGIN TRUSTED_GATE_HELPER
+          TRUSTED_GATE_TEMP=""
+          TRUSTED_GATE_SCRIPT=""
+          TRUSTED_GATE_BOOTSTRAP="false"
+          BOOTSTRAP_SCRIPT_PATH="scripts/go_version_gate.py"
+          cleanup_trusted_gate() {
+            if [[ -n "${TRUSTED_GATE_TEMP:-}" && -d "${TRUSTED_GATE_TEMP}" ]]; then
+              rm -rf -- "$TRUSTED_GATE_TEMP"
+            fi
+          }
+          prepare_trusted_gate_script() {
+            local event_name="$1"
+            local repository="$2"
+            local pr_number="$3"
+            local base_sha="$4"
+            local pr_head_sha="$5"
+            local merge_sha="$6"
+            local workspace="$7"
+            local script_rel="$BOOTSTRAP_SCRIPT_PATH"
+            local actual_head="" temp_dir="" tree_entry="" metadata="" tree_path=""
+            local mode="" type="" object_sha="" blob_sha="" extracted_sha=""
+            local proposed_script="" staged="" trusted_path="" candidate=""
+            TRUSTED_GATE_TEMP=""
+            TRUSTED_GATE_SCRIPT=""
+            TRUSTED_GATE_BOOTSTRAP="false"
+            # Keep this event allowlist in sync with ALLOWED_EVENTS in
+            # scripts/go_version_gate.py and the workflow triggers above.
+            case "$event_name" in
+              pull_request) ;;
+              push|schedule|workflow_dispatch|workflow_call) ;;
+              *)
+                echo "unsupported event name: $event_name" >&2
+                return 1
+                ;;
+            esac
+            if [[ ! "$merge_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "tested merge SHA is invalid" >&2
+              return 1
+            fi
+            if ! actual_head="$(git -C "$workspace" rev-parse --verify HEAD)"; then
+              echo "cannot resolve checked-out HEAD" >&2
+              return 1
+            fi
+            if [[ "$actual_head" != "$merge_sha" ]]; then
+              echo "checked-out HEAD $actual_head does not equal tested merge SHA $merge_sha" >&2
+              return 1
+            fi
+            if ! temp_dir="$(mktemp -d "${RUNNER_TEMP:?}/go-policy-gate.XXXXXX")"; then
+              echo "cannot create temporary directory" >&2
+              return 1
+            fi
+            if ! chmod 700 "$temp_dir"; then
+              rm -rf -- "$temp_dir"
+              return 1
+            fi
+            TRUSTED_GATE_TEMP="$temp_dir"
+            if [[ "$event_name" != "pull_request" ]]; then
+              candidate="$workspace/$script_rel"
+              if [[ -L "$candidate" || ! -f "$candidate" ]]; then
+                echo "gate script is missing or not a regular file: $candidate" >&2
+                return 1
+              fi
+              TRUSTED_GATE_SCRIPT="$candidate"
+              return 0
+            fi
+            if [[ ! "$base_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "trusted base SHA is invalid" >&2
+              return 1
+            fi
+            if [[ ! "$pr_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "PR head SHA is invalid" >&2
+              return 1
+            fi
+            if ! git -C "$workspace" cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+              echo "trusted base commit is unavailable: $base_sha" >&2
+              return 1
+            fi
+            if ! tree_entry="$(git -C "$workspace" ls-tree "$base_sha" -- "$script_rel")"; then
+              echo "failed to inspect trusted base gate script tree entry" >&2
+              return 1
+            fi
+            if [[ -z "$tree_entry" ]]; then
+              if [[ "$repository" == "${GO_POLICY_BOOTSTRAP_REPOSITORY:-}" && "$event_name" == "pull_request" && "$pr_number" == "${GO_POLICY_BOOTSTRAP_PR_NUMBER:-}" && "$base_sha" == "${GO_POLICY_BOOTSTRAP_BASE_SHA:-}" ]]; then
+                proposed_script="$workspace/$script_rel"
+                if [[ -L "$proposed_script" || ! -f "$proposed_script" ]]; then
+                  echo "bootstrap gate script is missing or not a regular file" >&2
+                  return 1
+                fi
+                staged="$temp_dir/go_version_gate.py"
+                if ! cp -- "$proposed_script" "$staged"; then
+                  echo "cannot copy bootstrap gate script" >&2
+                  return 1
+                fi
+                if ! chmod 600 "$staged"; then
+                  return 1
+                fi
+                if [[ ! -s "$staged" ]]; then
+                  echo "bootstrap gate script is empty" >&2
+                  return 1
+                fi
+                if ! python3 -I -B -c 'import sys; compile(open(sys.argv[1], "r", encoding="utf-8").read(), sys.argv[1], "exec")' "$staged"; then
+                  echo "bootstrap gate script is malformed" >&2
+                  return 1
+                fi
+                echo "BOOTSTRAP EXCEPTION: executing proposed gate script for $repository PR #$pr_number at approved bootstrap base $base_sha" >&2
+                TRUSTED_GATE_SCRIPT="$staged"
+                TRUSTED_GATE_BOOTSTRAP="true"
+                return 0
+              fi
+              echo "trusted base gate script is missing: $base_sha:$script_rel" >&2
+              return 1
+            fi
+            if [[ "$tree_entry" == *$'\n'* || "$tree_entry" != *$'\t'* ]]; then
+              echo "malformed trusted gate script tree entry" >&2
+              return 1
+            fi
+            metadata="${tree_entry%%$'\t'*}"
+            tree_path="${tree_entry#*$'\t'}"
+            if [[ "$tree_path" != "$script_rel" ]]; then
+              echo "unexpected trusted gate script tree path: $tree_path" >&2
+              return 1
+            fi
+            if ! read -r mode type object_sha <<< "$metadata"; then
+              echo "malformed trusted gate script tree metadata" >&2
+              return 1
+            fi
+            if [[ "$mode" != "100644" || "$type" != "blob" || ! "$object_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "trusted gate script must be a regular 100644 blob" >&2
+              return 1
+            fi
+            if ! blob_sha="$(git -C "$workspace" rev-parse --verify "${base_sha}:${script_rel}")"; then
+              echo "cannot resolve trusted gate script blob" >&2
+              return 1
+            fi
+            if [[ "$blob_sha" != "$object_sha" ]]; then
+              echo "trusted gate script tree metadata mismatch" >&2
+              return 1
+            fi
+            trusted_path="$temp_dir/go_version_gate.py"
+            if ! git -C "$workspace" cat-file blob "$blob_sha" > "$trusted_path"; then
+              echo "cannot extract trusted gate script" >&2
+              return 1
+            fi
+            if ! chmod 600 "$trusted_path"; then
+              return 1
+            fi
+            if [[ ! -s "$trusted_path" ]]; then
+              echo "trusted gate script is empty" >&2
+              return 1
+            fi
+            if ! extracted_sha="$(git -C "$workspace" hash-object "$trusted_path")"; then
+              echo "cannot hash trusted gate script" >&2
+              return 1
+            fi
+            if [[ "$extracted_sha" != "$blob_sha" ]]; then
+              echo "trusted gate script integrity mismatch" >&2
+              return 1
+            fi
+            if ! python3 -I -B -c 'import sys; compile(open(sys.argv[1], "r", encoding="utf-8").read(), sys.argv[1], "exec")' "$trusted_path"; then
+              echo "trusted gate script is malformed" >&2
+              return 1
+            fi
+            TRUSTED_GATE_SCRIPT="$trusted_path"
+            return 0
+          }
+          # END TRUSTED_GATE_HELPER
+          trap cleanup_trusted_gate EXIT
+          prepare_trusted_gate_script \
+            "$EVENT_NAME" "$REPOSITORY" "$PR_NUMBER" \
+            "$BASE_SHA" "$PR_HEAD_SHA" "$MERGE_SHA" "$PWD"
+          policy_output="$TRUSTED_GATE_TEMP/policy-output.txt"
+          : > "$policy_output"
+          chmod 600 "$policy_output"
+          python3 -I -B "$TRUSTED_GATE_SCRIPT" evaluate \
             --repo-root . \
             --event-name "$EVENT_NAME" \
             --base-sha "$BASE_SHA" \
             --pr-head-sha "$PR_HEAD_SHA" \
             --merge-sha "$MERGE_SHA" \
-            --github-output "$GITHUB_OUTPUT"
+            --github-output "$policy_output"
+          # BEGIN POLICY_OUTPUT_VALIDATION_HELPER
+          policy_output_value() {
+            local file="$1" key="$2" line
+            while IFS= read -r line; do
+              if [[ "${line%%=*}" == "$key" ]]; then
+                printf '%s\n' "${line#*=}"
+                return 0
+              fi
+            done < "$file"
+            return 1
+          }
+          validate_policy_output_file() {
+            local file="$1" line key required
+            local -A seen=()
+            if [[ ! -s "$file" ]]; then
+              echo "Go policy gate produced no outputs" >&2
+              return 1
+            fi
+            while IFS= read -r line; do
+              if [[ ! "$line" =~ ^[a-z0-9_]+=[A-Za-z0-9_./,-]*$ ]]; then
+                echo "Malformed Go policy output line" >&2
+                return 1
+              fi
+              key="${line%%=*}"
+              case "$key" in
+                base_sha|pr_head_sha|merge_sha|base_go_version|proposed_go_version|effective_go_version|approval_required|approval_reasons|protected_paths_changed) ;;
+                *) echo "Unexpected Go policy output key: $key" >&2; return 1 ;;
+              esac
+              if [[ -n "${seen[$key]:-}" ]]; then
+                echo "Duplicate Go policy output key: $key" >&2
+                return 1
+              fi
+              seen[$key]=1
+            done < "$file"
+            for required in base_sha pr_head_sha merge_sha base_go_version proposed_go_version effective_go_version approval_required approval_reasons protected_paths_changed; do
+              if [[ -z "${seen[$required]:-}" ]]; then
+                echo "Missing Go policy output: $required" >&2
+                return 1
+              fi
+            done
+          }
+          validate_bootstrap_policy_outputs() {
+            local file="$1"
+            local approval_required approval_reasons protected_paths base_sha_out pr_head_sha_out merge_sha_out
+            local base_version_out proposed_version_out effective_version_out previous="" path reason version_out
+            local -a paths reasons
+            approval_required="$(policy_output_value "$file" approval_required)" || return 1
+            approval_reasons="$(policy_output_value "$file" approval_reasons)" || return 1
+            protected_paths="$(policy_output_value "$file" protected_paths_changed)" || return 1
+            base_sha_out="$(policy_output_value "$file" base_sha)" || return 1
+            pr_head_sha_out="$(policy_output_value "$file" pr_head_sha)" || return 1
+            merge_sha_out="$(policy_output_value "$file" merge_sha)" || return 1
+            base_version_out="$(policy_output_value "$file" base_go_version)" || return 1
+            proposed_version_out="$(policy_output_value "$file" proposed_go_version)" || return 1
+            effective_version_out="$(policy_output_value "$file" effective_go_version)" || return 1
+            if [[ "$approval_required" != "true" ]]; then
+              echo "Bootstrap policy output must set approval_required=true" >&2
+              return 1
+            fi
+            if [[ -z "$approval_reasons" || -z "$protected_paths" ]]; then
+              echo "Bootstrap policy output must report approval reasons and protected paths" >&2
+              return 1
+            fi
+            IFS=',' read -r -a reasons <<< "$approval_reasons"
+            previous=""
+            for reason in "${reasons[@]}"; do
+              case "$reason" in
+                protected_paths|version_decrease|version_increase) ;;
+                *) echo "Invalid bootstrap approval reason: $reason" >&2; return 1 ;;
+              esac
+              if [[ -n "$previous" ]] && [[ ! "$previous" < "$reason" ]]; then
+                echo "Bootstrap approval reasons are not canonical" >&2
+                return 1
+              fi
+              previous="$reason"
+            done
+            previous=""
+            IFS=',' read -r -a paths <<< "$protected_paths"
+            for path in "${paths[@]}"; do
+              case "$path" in
+                .github/workflows/ci.yml|.github/workflows/codeql.yml|scripts/go_version_gate.py|scripts/test_go_version_gate.py) ;;
+                *) echo "Invalid bootstrap protected path: $path" >&2; return 1 ;;
+              esac
+              if [[ -n "$previous" ]] && [[ ! "$previous" < "$path" ]]; then
+                echo "Bootstrap protected paths are not canonical" >&2
+                return 1
+              fi
+              previous="$path"
+            done
+            if [[ ",$approval_reasons," != *",protected_paths,"* ]]; then
+              echo "Bootstrap policy output must include protected_paths reason" >&2
+              return 1
+            fi
+            if [[ ",$protected_paths," != *",scripts/go_version_gate.py,"* ]]; then
+              echo "Bootstrap policy output must include scripts/go_version_gate.py" >&2
+              return 1
+            fi
+            if [[ "$base_sha_out" != "$BASE_SHA" || "$pr_head_sha_out" != "$PR_HEAD_SHA" || "$merge_sha_out" != "$MERGE_SHA" ]]; then
+              echo "Bootstrap policy SHAs do not match event context" >&2
+              return 1
+            fi
+            for version_out in "$base_version_out" "$proposed_version_out" "$effective_version_out"; do
+              if [[ ! "$version_out" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+                echo "Bootstrap policy version is not canonical" >&2
+                return 1
+              fi
+            done
+            if [[ "$base_version_out" != "$proposed_version_out" || "$effective_version_out" != "$proposed_version_out" ]]; then
+              echo "Bootstrap policy versions must be consistent" >&2
+              return 1
+            fi
+          }
+          # END POLICY_OUTPUT_VALIDATION_HELPER
+          validate_policy_output_file "$policy_output"
+          if [[ "$TRUSTED_GATE_BOOTSTRAP" == "true" ]]; then
+            validate_bootstrap_policy_outputs "$policy_output"
+            echo "Bootstrap policy outputs validated; environment authorization is mandatory for $REPOSITORY PR #$PR_NUMBER"
+          fi
+          cat "$policy_output" >> "$GITHUB_OUTPUT"
 
   go-policy-approval:
     name: Authorize Go policy change (${{ needs.go-policy.outputs.base_go_version }} -> ${{ needs.go-policy.outputs.proposed_go_version }})
     needs: [go-policy]
-    if: ${{ github.event_name == 'pull_request' && needs.go-policy.outputs.approval_required == 'true' }}
+    if: ${{ github.event_name == 'pull_request' && needs.go-policy.result == 'success' && (needs.go-policy.outputs.approval_required == 'true' || (github.repository == 'loxley/aerolatch' && github.event.pull_request.number == 27 && github.event.pull_request.base.sha == '911f0c727532f1518767dc4ee313cfac5cd0e042')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -89,6 +389,8 @@ jobs:
         id: bind
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           APPROVAL_REQUIRED: ${{ needs.go-policy.outputs.approval_required }}
           POLICY_BASE_SHA: ${{ needs.go-policy.outputs.base_sha }}
           POLICY_PR_HEAD_SHA: ${{ needs.go-policy.outputs.pr_head_sha }}
@@ -102,6 +404,7 @@ jobs:
           CURRENT_RUN_ID: ${{ github.run_id }}
           CURRENT_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
+          # BEGIN APPROVAL_BINDING_STEP
           set -euo pipefail
           export LC_ALL=C
           validate_sha() {
@@ -155,6 +458,17 @@ jobs:
           [[ "$POLICY_PROPOSED_GO_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           validate_reasons "$POLICY_APPROVAL_REASONS"
           validate_paths "$POLICY_PROTECTED_PATHS_CHANGED"
+          if [[ "$EVENT_NAME" == "pull_request" && "$REPOSITORY" == "${GO_POLICY_BOOTSTRAP_REPOSITORY:-}" && "$PR_NUMBER" == "${GO_POLICY_BOOTSTRAP_PR_NUMBER:-}" && "$EVENT_BASE_SHA" == "${GO_POLICY_BOOTSTRAP_BASE_SHA:-}" ]]; then
+            [[ "$APPROVAL_REQUIRED" == "true" ]]
+            case ",$POLICY_APPROVAL_REASONS," in
+              *",protected_paths,"*) ;;
+              *) echo "Bootstrap authorization requires protected_paths reason" >&2; exit 1 ;;
+            esac
+            case ",$POLICY_PROTECTED_PATHS_CHANGED," in
+              *",scripts/go_version_gate.py,"*) ;;
+              *) echo "Bootstrap authorization requires scripts/go_version_gate.py protected path" >&2; exit 1 ;;
+            esac
+          fi
           [[ "$CURRENT_RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$CURRENT_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
           {
@@ -179,6 +493,7 @@ jobs:
             echo "- Run ID / attempt: \`$CURRENT_RUN_ID\` / \`$CURRENT_RUN_ATTEMPT\`"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "Authorized Go policy binding recorded for run $CURRENT_RUN_ID attempt $CURRENT_RUN_ATTEMPT"
+          # END APPROVAL_BINDING_STEP
 
   quality:
     name: Formatting, tests, coverage, and race
@@ -308,15 +623,197 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ needs.go-policy.outputs.effective_go_version }}
       - name: Verify actual minimum Go toolchain
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
           EXPECTED_GO_VERSION: ${{ needs.go-policy.outputs.effective_go_version }}
         run: |
-          python3 scripts/go_version_gate.py verify-actual \
+          set -euo pipefail
+          export LC_ALL=C
+          # BEGIN TRUSTED_GATE_HELPER
+          TRUSTED_GATE_TEMP=""
+          TRUSTED_GATE_SCRIPT=""
+          TRUSTED_GATE_BOOTSTRAP="false"
+          BOOTSTRAP_SCRIPT_PATH="scripts/go_version_gate.py"
+          cleanup_trusted_gate() {
+            if [[ -n "${TRUSTED_GATE_TEMP:-}" && -d "${TRUSTED_GATE_TEMP}" ]]; then
+              rm -rf -- "$TRUSTED_GATE_TEMP"
+            fi
+          }
+          prepare_trusted_gate_script() {
+            local event_name="$1"
+            local repository="$2"
+            local pr_number="$3"
+            local base_sha="$4"
+            local pr_head_sha="$5"
+            local merge_sha="$6"
+            local workspace="$7"
+            local script_rel="$BOOTSTRAP_SCRIPT_PATH"
+            local actual_head="" temp_dir="" tree_entry="" metadata="" tree_path=""
+            local mode="" type="" object_sha="" blob_sha="" extracted_sha=""
+            local proposed_script="" staged="" trusted_path="" candidate=""
+            TRUSTED_GATE_TEMP=""
+            TRUSTED_GATE_SCRIPT=""
+            TRUSTED_GATE_BOOTSTRAP="false"
+            # Keep this event allowlist in sync with ALLOWED_EVENTS in
+            # scripts/go_version_gate.py and the workflow triggers above.
+            case "$event_name" in
+              pull_request) ;;
+              push|schedule|workflow_dispatch|workflow_call) ;;
+              *)
+                echo "unsupported event name: $event_name" >&2
+                return 1
+                ;;
+            esac
+            if [[ ! "$merge_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "tested merge SHA is invalid" >&2
+              return 1
+            fi
+            if ! actual_head="$(git -C "$workspace" rev-parse --verify HEAD)"; then
+              echo "cannot resolve checked-out HEAD" >&2
+              return 1
+            fi
+            if [[ "$actual_head" != "$merge_sha" ]]; then
+              echo "checked-out HEAD $actual_head does not equal tested merge SHA $merge_sha" >&2
+              return 1
+            fi
+            if ! temp_dir="$(mktemp -d "${RUNNER_TEMP:?}/go-policy-gate.XXXXXX")"; then
+              echo "cannot create temporary directory" >&2
+              return 1
+            fi
+            if ! chmod 700 "$temp_dir"; then
+              rm -rf -- "$temp_dir"
+              return 1
+            fi
+            TRUSTED_GATE_TEMP="$temp_dir"
+            if [[ "$event_name" != "pull_request" ]]; then
+              candidate="$workspace/$script_rel"
+              if [[ -L "$candidate" || ! -f "$candidate" ]]; then
+                echo "gate script is missing or not a regular file: $candidate" >&2
+                return 1
+              fi
+              TRUSTED_GATE_SCRIPT="$candidate"
+              return 0
+            fi
+            if [[ ! "$base_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "trusted base SHA is invalid" >&2
+              return 1
+            fi
+            if [[ ! "$pr_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "PR head SHA is invalid" >&2
+              return 1
+            fi
+            if ! git -C "$workspace" cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+              echo "trusted base commit is unavailable: $base_sha" >&2
+              return 1
+            fi
+            if ! tree_entry="$(git -C "$workspace" ls-tree "$base_sha" -- "$script_rel")"; then
+              echo "failed to inspect trusted base gate script tree entry" >&2
+              return 1
+            fi
+            if [[ -z "$tree_entry" ]]; then
+              if [[ "$repository" == "${GO_POLICY_BOOTSTRAP_REPOSITORY:-}" && "$event_name" == "pull_request" && "$pr_number" == "${GO_POLICY_BOOTSTRAP_PR_NUMBER:-}" && "$base_sha" == "${GO_POLICY_BOOTSTRAP_BASE_SHA:-}" ]]; then
+                proposed_script="$workspace/$script_rel"
+                if [[ -L "$proposed_script" || ! -f "$proposed_script" ]]; then
+                  echo "bootstrap gate script is missing or not a regular file" >&2
+                  return 1
+                fi
+                staged="$temp_dir/go_version_gate.py"
+                if ! cp -- "$proposed_script" "$staged"; then
+                  echo "cannot copy bootstrap gate script" >&2
+                  return 1
+                fi
+                if ! chmod 600 "$staged"; then
+                  return 1
+                fi
+                if [[ ! -s "$staged" ]]; then
+                  echo "bootstrap gate script is empty" >&2
+                  return 1
+                fi
+                if ! python3 -I -B -c 'import sys; compile(open(sys.argv[1], "r", encoding="utf-8").read(), sys.argv[1], "exec")' "$staged"; then
+                  echo "bootstrap gate script is malformed" >&2
+                  return 1
+                fi
+                echo "BOOTSTRAP EXCEPTION: executing proposed gate script for $repository PR #$pr_number at approved bootstrap base $base_sha" >&2
+                TRUSTED_GATE_SCRIPT="$staged"
+                TRUSTED_GATE_BOOTSTRAP="true"
+                return 0
+              fi
+              echo "trusted base gate script is missing: $base_sha:$script_rel" >&2
+              return 1
+            fi
+            if [[ "$tree_entry" == *$'\n'* || "$tree_entry" != *$'\t'* ]]; then
+              echo "malformed trusted gate script tree entry" >&2
+              return 1
+            fi
+            metadata="${tree_entry%%$'\t'*}"
+            tree_path="${tree_entry#*$'\t'}"
+            if [[ "$tree_path" != "$script_rel" ]]; then
+              echo "unexpected trusted gate script tree path: $tree_path" >&2
+              return 1
+            fi
+            if ! read -r mode type object_sha <<< "$metadata"; then
+              echo "malformed trusted gate script tree metadata" >&2
+              return 1
+            fi
+            if [[ "$mode" != "100644" || "$type" != "blob" || ! "$object_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "trusted gate script must be a regular 100644 blob" >&2
+              return 1
+            fi
+            if ! blob_sha="$(git -C "$workspace" rev-parse --verify "${base_sha}:${script_rel}")"; then
+              echo "cannot resolve trusted gate script blob" >&2
+              return 1
+            fi
+            if [[ "$blob_sha" != "$object_sha" ]]; then
+              echo "trusted gate script tree metadata mismatch" >&2
+              return 1
+            fi
+            trusted_path="$temp_dir/go_version_gate.py"
+            if ! git -C "$workspace" cat-file blob "$blob_sha" > "$trusted_path"; then
+              echo "cannot extract trusted gate script" >&2
+              return 1
+            fi
+            if ! chmod 600 "$trusted_path"; then
+              return 1
+            fi
+            if [[ ! -s "$trusted_path" ]]; then
+              echo "trusted gate script is empty" >&2
+              return 1
+            fi
+            if ! extracted_sha="$(git -C "$workspace" hash-object "$trusted_path")"; then
+              echo "cannot hash trusted gate script" >&2
+              return 1
+            fi
+            if [[ "$extracted_sha" != "$blob_sha" ]]; then
+              echo "trusted gate script integrity mismatch" >&2
+              return 1
+            fi
+            if ! python3 -I -B -c 'import sys; compile(open(sys.argv[1], "r", encoding="utf-8").read(), sys.argv[1], "exec")' "$trusted_path"; then
+              echo "trusted gate script is malformed" >&2
+              return 1
+            fi
+            TRUSTED_GATE_SCRIPT="$trusted_path"
+            return 0
+          }
+          # END TRUSTED_GATE_HELPER
+          trap cleanup_trusted_gate EXIT
+          prepare_trusted_gate_script \
+            "$EVENT_NAME" "$REPOSITORY" "$PR_NUMBER" \
+            "$BASE_SHA" "$PR_HEAD_SHA" "$MERGE_SHA" "$PWD"
+          if [[ "$TRUSTED_GATE_BOOTSTRAP" == "true" ]]; then
+            echo "Bootstrap exception active for minimum-version toolchain verification"
+          fi
+          python3 -I -B "$TRUSTED_GATE_SCRIPT" verify-actual \
             --expected-version "$EXPECTED_GO_VERSION"
       - name: Test
         run: go test -count=1 -timeout=5m ./...
@@ -423,6 +920,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Require every check to pass
         env:
@@ -434,6 +932,8 @@ jobs:
           POLICY: ${{ needs.go-policy.result }}
           APPROVAL: ${{ needs.go-policy-approval.result }}
           EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           CURRENT_MERGE_SHA: ${{ github.sha }}
           EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EVENT_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -457,7 +957,182 @@ jobs:
           APPROVAL_RUN_ID: ${{ needs.go-policy-approval.outputs.run_id }}
           APPROVAL_RUN_ATTEMPT: ${{ needs.go-policy-approval.outputs.run_attempt }}
         run: |
-          python3 scripts/go_version_gate.py aggregate \
+          set -euo pipefail
+          export LC_ALL=C
+          # BEGIN TRUSTED_GATE_HELPER
+          TRUSTED_GATE_TEMP=""
+          TRUSTED_GATE_SCRIPT=""
+          TRUSTED_GATE_BOOTSTRAP="false"
+          BOOTSTRAP_SCRIPT_PATH="scripts/go_version_gate.py"
+          cleanup_trusted_gate() {
+            if [[ -n "${TRUSTED_GATE_TEMP:-}" && -d "${TRUSTED_GATE_TEMP}" ]]; then
+              rm -rf -- "$TRUSTED_GATE_TEMP"
+            fi
+          }
+          prepare_trusted_gate_script() {
+            local event_name="$1"
+            local repository="$2"
+            local pr_number="$3"
+            local base_sha="$4"
+            local pr_head_sha="$5"
+            local merge_sha="$6"
+            local workspace="$7"
+            local script_rel="$BOOTSTRAP_SCRIPT_PATH"
+            local actual_head="" temp_dir="" tree_entry="" metadata="" tree_path=""
+            local mode="" type="" object_sha="" blob_sha="" extracted_sha=""
+            local proposed_script="" staged="" trusted_path="" candidate=""
+            TRUSTED_GATE_TEMP=""
+            TRUSTED_GATE_SCRIPT=""
+            TRUSTED_GATE_BOOTSTRAP="false"
+            # Keep this event allowlist in sync with ALLOWED_EVENTS in
+            # scripts/go_version_gate.py and the workflow triggers above.
+            case "$event_name" in
+              pull_request) ;;
+              push|schedule|workflow_dispatch|workflow_call) ;;
+              *)
+                echo "unsupported event name: $event_name" >&2
+                return 1
+                ;;
+            esac
+            if [[ ! "$merge_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "tested merge SHA is invalid" >&2
+              return 1
+            fi
+            if ! actual_head="$(git -C "$workspace" rev-parse --verify HEAD)"; then
+              echo "cannot resolve checked-out HEAD" >&2
+              return 1
+            fi
+            if [[ "$actual_head" != "$merge_sha" ]]; then
+              echo "checked-out HEAD $actual_head does not equal tested merge SHA $merge_sha" >&2
+              return 1
+            fi
+            if ! temp_dir="$(mktemp -d "${RUNNER_TEMP:?}/go-policy-gate.XXXXXX")"; then
+              echo "cannot create temporary directory" >&2
+              return 1
+            fi
+            if ! chmod 700 "$temp_dir"; then
+              rm -rf -- "$temp_dir"
+              return 1
+            fi
+            TRUSTED_GATE_TEMP="$temp_dir"
+            if [[ "$event_name" != "pull_request" ]]; then
+              candidate="$workspace/$script_rel"
+              if [[ -L "$candidate" || ! -f "$candidate" ]]; then
+                echo "gate script is missing or not a regular file: $candidate" >&2
+                return 1
+              fi
+              TRUSTED_GATE_SCRIPT="$candidate"
+              return 0
+            fi
+            if [[ ! "$base_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "trusted base SHA is invalid" >&2
+              return 1
+            fi
+            if [[ ! "$pr_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "PR head SHA is invalid" >&2
+              return 1
+            fi
+            if ! git -C "$workspace" cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+              echo "trusted base commit is unavailable: $base_sha" >&2
+              return 1
+            fi
+            if ! tree_entry="$(git -C "$workspace" ls-tree "$base_sha" -- "$script_rel")"; then
+              echo "failed to inspect trusted base gate script tree entry" >&2
+              return 1
+            fi
+            if [[ -z "$tree_entry" ]]; then
+              if [[ "$repository" == "${GO_POLICY_BOOTSTRAP_REPOSITORY:-}" && "$event_name" == "pull_request" && "$pr_number" == "${GO_POLICY_BOOTSTRAP_PR_NUMBER:-}" && "$base_sha" == "${GO_POLICY_BOOTSTRAP_BASE_SHA:-}" ]]; then
+                proposed_script="$workspace/$script_rel"
+                if [[ -L "$proposed_script" || ! -f "$proposed_script" ]]; then
+                  echo "bootstrap gate script is missing or not a regular file" >&2
+                  return 1
+                fi
+                staged="$temp_dir/go_version_gate.py"
+                if ! cp -- "$proposed_script" "$staged"; then
+                  echo "cannot copy bootstrap gate script" >&2
+                  return 1
+                fi
+                if ! chmod 600 "$staged"; then
+                  return 1
+                fi
+                if [[ ! -s "$staged" ]]; then
+                  echo "bootstrap gate script is empty" >&2
+                  return 1
+                fi
+                if ! python3 -I -B -c 'import sys; compile(open(sys.argv[1], "r", encoding="utf-8").read(), sys.argv[1], "exec")' "$staged"; then
+                  echo "bootstrap gate script is malformed" >&2
+                  return 1
+                fi
+                echo "BOOTSTRAP EXCEPTION: executing proposed gate script for $repository PR #$pr_number at approved bootstrap base $base_sha" >&2
+                TRUSTED_GATE_SCRIPT="$staged"
+                TRUSTED_GATE_BOOTSTRAP="true"
+                return 0
+              fi
+              echo "trusted base gate script is missing: $base_sha:$script_rel" >&2
+              return 1
+            fi
+            if [[ "$tree_entry" == *$'\n'* || "$tree_entry" != *$'\t'* ]]; then
+              echo "malformed trusted gate script tree entry" >&2
+              return 1
+            fi
+            metadata="${tree_entry%%$'\t'*}"
+            tree_path="${tree_entry#*$'\t'}"
+            if [[ "$tree_path" != "$script_rel" ]]; then
+              echo "unexpected trusted gate script tree path: $tree_path" >&2
+              return 1
+            fi
+            if ! read -r mode type object_sha <<< "$metadata"; then
+              echo "malformed trusted gate script tree metadata" >&2
+              return 1
+            fi
+            if [[ "$mode" != "100644" || "$type" != "blob" || ! "$object_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "trusted gate script must be a regular 100644 blob" >&2
+              return 1
+            fi
+            if ! blob_sha="$(git -C "$workspace" rev-parse --verify "${base_sha}:${script_rel}")"; then
+              echo "cannot resolve trusted gate script blob" >&2
+              return 1
+            fi
+            if [[ "$blob_sha" != "$object_sha" ]]; then
+              echo "trusted gate script tree metadata mismatch" >&2
+              return 1
+            fi
+            trusted_path="$temp_dir/go_version_gate.py"
+            if ! git -C "$workspace" cat-file blob "$blob_sha" > "$trusted_path"; then
+              echo "cannot extract trusted gate script" >&2
+              return 1
+            fi
+            if ! chmod 600 "$trusted_path"; then
+              return 1
+            fi
+            if [[ ! -s "$trusted_path" ]]; then
+              echo "trusted gate script is empty" >&2
+              return 1
+            fi
+            if ! extracted_sha="$(git -C "$workspace" hash-object "$trusted_path")"; then
+              echo "cannot hash trusted gate script" >&2
+              return 1
+            fi
+            if [[ "$extracted_sha" != "$blob_sha" ]]; then
+              echo "trusted gate script integrity mismatch" >&2
+              return 1
+            fi
+            if ! python3 -I -B -c 'import sys; compile(open(sys.argv[1], "r", encoding="utf-8").read(), sys.argv[1], "exec")' "$trusted_path"; then
+              echo "trusted gate script is malformed" >&2
+              return 1
+            fi
+            TRUSTED_GATE_SCRIPT="$trusted_path"
+            return 0
+          }
+          # END TRUSTED_GATE_HELPER
+          trap cleanup_trusted_gate EXIT
+          prepare_trusted_gate_script \
+            "$EVENT_NAME" "$REPOSITORY" "$PR_NUMBER" \
+            "$EVENT_BASE_SHA" "$EVENT_PR_HEAD_SHA" "$CURRENT_MERGE_SHA" "$PWD"
+          if [[ "$TRUSTED_GATE_BOOTSTRAP" == "true" ]]; then
+            echo "Bootstrap exception active for CI aggregation with mandatory authorization validation"
+          fi
+          python3 -I -B "$TRUSTED_GATE_SCRIPT" aggregate \
             --event-name "$EVENT_NAME" \
             --quality "$QUALITY" \
             --test "$TEST" \
@@ -488,3 +1163,77 @@ jobs:
             --approval-protected-paths-changed "$APPROVAL_PROTECTED_PATHS_CHANGED" \
             --approval-run-id "$APPROVAL_RUN_ID" \
             --approval-run-attempt "$APPROVAL_RUN_ATTEMPT"
+          # BEGIN BOOTSTRAP_AUTH_CHECK
+          assert_bootstrap_authorization() {
+            local version_value previous="" entry
+            local -a reasons paths
+            if [[ "$EVENT_NAME" == "pull_request" && "$REPOSITORY" == "${GO_POLICY_BOOTSTRAP_REPOSITORY:-}" && "$PR_NUMBER" == "${GO_POLICY_BOOTSTRAP_PR_NUMBER:-}" && "$EVENT_BASE_SHA" == "${GO_POLICY_BOOTSTRAP_BASE_SHA:-}" ]]; then
+              if [[ "$QUALITY" != "success" || "$TEST" != "success" || "$VULNERABILITIES" != "success" || "$SNAPSHOT" != "success" || "$POLICY" != "success" || "$MINIMUM" != "success" || "$APPROVAL" != "success" ]]; then
+                echo "Bootstrap authorization requires all required jobs and environment approval to succeed" >&2
+                return 1
+              fi
+              if [[ "$POLICY_APPROVAL_REQUIRED" != "true" ]]; then
+                echo "Bootstrap authorization requires policy approval_required=true" >&2
+                return 1
+              fi
+              if [[ ",$POLICY_APPROVAL_REASONS," != *",protected_paths,"* || -z "$POLICY_PROTECTED_PATHS_CHANGED" ]]; then
+                echo "Bootstrap authorization requires protected_paths reason and protected paths" >&2
+                return 1
+              fi
+              if [[ ",$POLICY_PROTECTED_PATHS_CHANGED," != *",scripts/go_version_gate.py,"* ]]; then
+                echo "Bootstrap authorization requires scripts/go_version_gate.py protected path" >&2
+                return 1
+              fi
+              IFS=',' read -r -a reasons <<< "$POLICY_APPROVAL_REASONS"
+              previous=""
+              for entry in "${reasons[@]}"; do
+                case "$entry" in
+                  protected_paths|version_decrease|version_increase) ;;
+                  *) echo "Bootstrap policy approval reason is invalid: $entry" >&2; return 1 ;;
+                esac
+                if [[ -n "$previous" ]] && [[ ! "$previous" < "$entry" ]]; then
+                  echo "Bootstrap policy approval reasons are not canonical" >&2
+                  return 1
+                fi
+                previous="$entry"
+              done
+              IFS=',' read -r -a paths <<< "$POLICY_PROTECTED_PATHS_CHANGED"
+              previous=""
+              for entry in "${paths[@]}"; do
+                case "$entry" in
+                  .github/workflows/ci.yml|.github/workflows/codeql.yml|scripts/go_version_gate.py|scripts/test_go_version_gate.py) ;;
+                  *) echo "Bootstrap policy protected path is invalid: $entry" >&2; return 1 ;;
+                esac
+                if [[ -n "$previous" ]] && [[ ! "$previous" < "$entry" ]]; then
+                  echo "Bootstrap policy protected paths are not canonical" >&2
+                  return 1
+                fi
+                previous="$entry"
+              done
+              for version_value in "$POLICY_BASE_GO_VERSION" "$POLICY_PROPOSED_GO_VERSION" "$POLICY_EFFECTIVE_GO_VERSION"; do
+                if [[ ! "$version_value" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+                  echo "Bootstrap policy version is not canonical" >&2
+                  return 1
+                fi
+              done
+              if [[ "$POLICY_BASE_GO_VERSION" != "$POLICY_PROPOSED_GO_VERSION" || "$POLICY_EFFECTIVE_GO_VERSION" != "$POLICY_PROPOSED_GO_VERSION" ]]; then
+                echo "Bootstrap policy versions must be consistent" >&2
+                return 1
+              fi
+              if [[ "$POLICY_BASE_SHA" != "$EVENT_BASE_SHA" || "$POLICY_PR_HEAD_SHA" != "$EVENT_PR_HEAD_SHA" || "$POLICY_MERGE_SHA" != "$CURRENT_MERGE_SHA" ]]; then
+                echo "Bootstrap policy SHAs do not match event context" >&2
+                return 1
+              fi
+              if [[ "$APPROVAL_BASE_SHA" != "$POLICY_BASE_SHA" || "$APPROVAL_PR_HEAD_SHA" != "$POLICY_PR_HEAD_SHA" || "$APPROVAL_MERGE_SHA" != "$POLICY_MERGE_SHA" || "$APPROVAL_PROPOSED_GO_VERSION" != "$POLICY_PROPOSED_GO_VERSION" || "$APPROVAL_APPROVAL_REASONS" != "$POLICY_APPROVAL_REASONS" || "$APPROVAL_PROTECTED_PATHS_CHANGED" != "$POLICY_PROTECTED_PATHS_CHANGED" || "$APPROVAL_RUN_ID" != "$CURRENT_RUN_ID" || "$APPROVAL_RUN_ATTEMPT" != "$CURRENT_RUN_ATTEMPT" ]]; then
+                echo "Bootstrap authorization binding does not match policy and current context" >&2
+                return 1
+              fi
+              if [[ ! "$APPROVAL_RUN_ID" =~ ^[0-9]+$ || ! "$APPROVAL_RUN_ATTEMPT" =~ ^[0-9]+$ ]]; then
+                echo "Bootstrap authorization run ID or attempt is malformed" >&2
+                return 1
+              fi
+            fi
+            return 0
+          }
+          # END BOOTSTRAP_AUTH_CHECK
+          assert_bootstrap_authorization

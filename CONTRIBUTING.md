@@ -198,10 +198,18 @@ or unreviewed confidential material into prompts or commits.
 - Dependency changes must preserve the approved minimum supported Go version in
   `go.mod` and must not add a `toolchain` directive unless an explicit maintainer
   decision authorizes changing that policy. The Go-version policy gate requires
-  an exact stable full patch version and unconditionally rejects every
-  `toolchain` directive. Routine Go dependency updates that preserve the
-  approved minimum and do not modify protected enforcement paths do not require
-  environment authorization.
+  an exact canonical stable full patch version, unconditionally rejects every
+  `toolchain` directive, and on pull requests evaluates policy with the trusted
+  base implementation of `scripts/go_version_gate.py` after checking regular
+  blob mode, Git blob integrity and syntax in an isolated temporary directory.
+  The PR-checkout gate script is not executed except for the exact one-time
+  QA-GO-01C PR #27 bootstrap, which is proposed-implementation testing only and
+  still requires mandatory environment authorization and independent
+  authorization-binding validation; there is no permanent or general
+  proposed-script fallback, and missing, invalid or inaccessible trusted script
+  data fails closed outside that exception. Routine Go dependency updates that
+  preserve the approved minimum and do not modify protected enforcement paths do
+  not require environment authorization.
 - Any intentional Go minimum-version change, whether an increase or decrease,
   requires explicit maintainer authorization through the
   `go-policy-change` environment and documented security-support and
@@ -211,10 +219,14 @@ or unreviewed confidential material into prompts or commits.
   environment authorization; this intentionally includes Dependabot GitHub
   Actions updates that modify those workflows. Maintainers must verify the
   environment configuration manually before approving or merging; environment
-  approval alone does not prove the proposed version is secure or supported, and
-  environment drift is not automatically fail-closed. See
-  [release and toolchain policy](docs/releases.md) and
-  [quality gates](docs/quality.md).
+  approval alone does not prove the proposed version is secure or supported,
+  environment drift is not automatically fail-closed, and single-maintainer
+  self-approval is not independent dual control. The supported CI event
+  allowlist (`pull_request`, `push`, `schedule`, `workflow_dispatch`,
+  `workflow_call`) and its Python/shell implementations must stay synchronized.
+  See the authoritative
+  [release and toolchain policy](docs/releases.md#go-version-policy-enforcement)
+  and [quality gates](docs/quality.md).
 - Dependency changes should be validated with a supported, patched Go toolchain.
   Do not disable Dependabot or unpin GitHub Actions; keep Actions SHA-pinned
   according to the existing supply-chain policy.

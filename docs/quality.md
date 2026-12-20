@@ -135,103 +135,76 @@ missing files fail the gate safely.
 
 ## Go version policy and authorization
 
-The trusted target branch's `go.mod` is the authoritative Go minimum-version
-policy; there is no separate policy JSON file. On pull requests, `go-policy`
-extracts `go.mod` from the exact trusted base commit
-(`github.event.pull_request.base.sha`), verifies checked-out `HEAD` equals the
-tested merge SHA (`github.sha`), and records the PR head SHA separately
-(`github.event.pull_request.head.sha`). Missing, malformed or inaccessible base
-data fails closed and never falls back to the proposed file.
+The authoritative detailed policy, trusted extraction and integrity behavior,
+one-time bootstrap exception, event allowlist, manual authorization procedure,
+CLI/output compatibility rules and limitations are in
+[CI and releases](releases.md#go-version-policy-enforcement). In summary:
 
-The gate parses with `go mod edit -json` under an explicitly controlled local,
-offline environment (`GOTOOLCHAIN=local`, `GOWORK=off`, `GOPROXY=off`,
-`GOENV=off`, neutralized `GOFLAGS`) and verifies the input file is unchanged.
-The module declaration must be valid and there must be exactly one canonical
-stable full patch `go X.Y.Z` directive. Missing, duplicate, language-only,
-prerelease, malformed and noncanonical versions are rejected, as is every
-`toolchain` directive including `toolchain default`. Versions are compared as
-integer tuples, not lexicographically. Valid comments, whitespace, CRLF and
-supported `go.mod` syntax are handled by Go's parser. No application code is
-executed during policy parsing.
+- On pull requests, `go-policy` reads the trusted target branch's `go.mod` from
+  the exact base SHA (`github.event.pull_request.base.sha`), verifies
+  checked-out `HEAD` equals the tested merge SHA (`github.sha`), strictly parses
+  both files with a local offline Go parser environment, rejects malformed
+  versions and every `toolchain` directive, and detects version differences and
+  protected enforcement-path changes. Missing, malformed or inaccessible
+  trusted base data fails closed.
+- For pull request enforcement, `go-policy`, `test-minimum` and `passed` extract
+  `scripts/go_version_gate.py` from the exact trusted base commit after
+  checking its regular `100644` blob mode, Git blob hash and syntax, then run it
+  with `python3 -I -B` from a unique permissions-restricted `$RUNNER_TEMP`
+  directory that is cleaned up on exit. The trusted base implementation is
+  authoritative for policy evaluation, protected-path detection, actual
+  toolchain verification, CI aggregation and binding validation; the workspace
+  script is never overwritten.
+- The only exception is the exact one-time QA-GO-01C bootstrap for PR #27,
+  documented in `releases.md`: the trusted base genuinely lacks the gate script,
+  the proposed script is staged only in the isolated temporary directory for
+  proposed-implementation testing, and the workflow independently requires
+  `approval_required=true`, consistent protected-path outputs, mandatory
+  `go-policy-change` environment authorization and matching successful
+  authorization binding in `CI passed`. There is no permanent or general
+  proposed-script fallback, and outside that exception missing, invalid or
+  inaccessible trusted script data fails closed.
+- A shared explicit event validation helper allows only `pull_request`, `push`,
+  `schedule`, `workflow_dispatch` and `workflow_call`, rejecting empty, unknown
+  events and `pull_request_target`. The shell extraction allowlist and workflow
+  triggers must stay synchronized with the Python allowlist and reviewed
+  together. Non-PR events validate the current commit's `go.mod` and select its
+  exact minimum without environment approval.
+- Any version change or change to a protected enforcement path
+  (`.github/workflows/ci.yml`, `.github/workflows/codeql.yml`,
+  `scripts/go_version_gate.py`, `scripts/test_go_version_gate.py`) requires
+  explicit maintainer environment authorization through `go-policy-change`.
+  `go-policy-approval` runs with `deployment: false`, `permissions: {}`, no
+  checkout, no Go, no dependencies, no secrets and no network/API calls, and
+  binds the base/head/merge SHAs, proposed version, approval reasons, protected
+  paths, run ID and run attempt. Maintainers must verify the environment
+  configuration manually: drift is not automatically fail-closed, and
+  single-maintainer self-approval is not independent dual control. New PR
+  commits require fresh evaluation and authorization; do not assume reruns
+  request fresh human approval or use partial reruns to recover a binding
+  mismatch.
+- `test-minimum` installs the exact validated minimum version and asserts
+  `GOTOOLCHAIN=local` and actual `GOVERSION` equality using the trusted base
+  gate implementation before tests and CLI build smoke checks. `CI passed`
+  preserves its required-check name and fails closed on missing/malformed
+  outputs, unexpected skips, failed/cancelled jobs, unexpected approval states
+  and binding mismatches.
+- The gate script's CLI commands, flags, output keys, allowlists and binding
+  fields are CI interfaces; future changes must preserve them or update every
+  workflow consumer, test and document together (see `releases.md`).
+- PR-controlled workflow logic is not independently trusted or tamper-proof;
+  maintainer review and explicit merge authorization remain required.
+  Historical release eligibility and release workflow protection (including
+  `.github/workflows/release.yml`) remain QA-GO-01E work; QA-GO-01C does not
+  modify `release.yml` or add it to protected paths.
 
-Any version difference (increase or decrease) requires explicit environment
-authorization. Adding, modifying, deleting or renaming any protected enforcement
-path also requires authorization; both source and destination paths are checked
-for renames:
+Run the policy gate unit tests locally (offline fixtures using the local Go
+parser and isolated shell fixtures for extraction/bootstrap validation; no
+repository settings or network required):
 
-- `.github/workflows/ci.yml`
-- `.github/workflows/codeql.yml`
-- `scripts/go_version_gate.py`
-- `scripts/test_go_version_gate.py`
-
-Routine Go dependency updates preserving the approved minimum and protected
-paths do not require environment approval. Dependabot GitHub Actions updates
-that modify protected workflows intentionally require it. CODEOWNERS remains
-advisory review routing and is not mandatory approval enforcement.
-
-`go-policy-approval` runs only when a PR requires authorization. It references
-the manually configured `go-policy-change` environment with
-`deployment: false` and `permissions: {}`, performs no checkout, installs no Go
-toolchain or dependencies, accesses no secrets, makes no network/API calls,
-executes no application code and creates no deployment or release. Its minimal
-runner-shell step validates and binds the trusted base SHA, PR head SHA, tested
-merge SHA, proposed Go version, approval reasons, protected paths, run ID and
-run attempt for `CI passed`.
-
-The `test-minimum` job installs the exact validated effective minimum version
-and asserts `GOTOOLCHAIN=local` and actual `GOVERSION` equality before running
-the preserved minimum-version tests and CLI build smoke check. Stable Linux,
-macOS and Windows test jobs continue using the latest stable Go. The `CI passed`
-aggregate requires `go-policy-approval` to be exactly `skipped` when
-`approval_required` is exactly `false`, and exactly `success` with matching
-binding fields when exactly `true`. It rejects unexpected skips, malformed or
-missing outputs, unexpected approval execution, mismatches, failed jobs and
-cancelled jobs.
-
-Non-PR events (`push` to `main`, scheduled, manual dispatch and reusable
-`workflow_call`) strictly validate the current commit's `go.mod` and test its
-exact minimum without environment approval. This is not independent
-authorization of historical release commits against current `main`; historical
-release eligibility remains QA-GO-01E work.
-
-### Manual environment operating procedure
-
-Maintainers configure and verify the `go-policy-change` environment manually:
-required reviewer `loxley`, self-review disabled, administrator bypass disabled,
-no custom protection rules, no wait timer, no deployment branch restrictions and
-no secrets or variables. Single-maintainer self-approval is explicit
-single-person approval, not independent dual control.
-
-1. Verify the environment exists with the approved reviewer and protection
-   configuration before approving or merging.
-2. Review the exact PR diff, proposed Go version, protected paths, security
-   support/compatibility justification, and exact workflow run.
-3. Approve only the intended authorization job for that run.
-4. Verify all required checks and authorization evidence before merge.
-5. If environment protection has drifted, do not approve or merge.
-6. Restore environment configuration manually and require a fresh workflow run
-   and explicit maintainer approval.
-
-New PR commits require new policy evaluation and authorization when applicable.
-Superseded PR runs are cancelled by existing concurrency. Do not assume GitHub
-requests fresh human approval on every rerun; matching run-attempt values alone
-do not prove fresh human approval, partial reruns must not be used to recover an
-authorization binding mismatch, and until rerun behavior is verified use a fresh
-workflow run and explicit maintainer approval for policy-changing PRs.
-
-Environment drift is not automatically fail-closed. A missing environment can be
-auto-created by GitHub without protection rules. The current read-only workflow
-token lacks the documented REST permission to verify environment protection or
-approval history, and anonymous public API access is not used as a
-security-critical runtime mechanism. Manual verification is required. The
-initial bootstrap implementation PR changes protected enforcement paths and
-therefore requires explicit maintainer approval through the environment before
-merge via normal protected checks, without bypassing rulesets.
-
-PR-controlled workflow and script logic is not independently trusted or
-tamper-proof; maintainer review of workflow changes and explicit merge
-authorization remain required. Environment approval alone does not prove the
-proposed Go version is secure or supported.
+```sh
+python3 -m unittest -v scripts/test_go_version_gate.py
+```
 
 ## Static analysis and security
 
@@ -296,20 +269,23 @@ visible in the Security tab.
 ## Local validation
 
 Local validation should use a supported, patched Go toolchain at or above the
-minimum declared in the target branch's `go.mod` (currently Go 1.26.12). The
-`go-policy` job enforces that trusted target-branch minimum, rejects missing or
-malformed policy data and toolchain directives, and requires explicit environment
-authorization for version changes or protected enforcement-path changes. The
-`test-minimum` job installs the validated exact minimum and asserts
-`GOTOOLCHAIN=local` and actual `GOVERSION` before tests. The existing
-`govulncheck` step runs source-mode analysis with the stable Linux toolchain;
-permanent cross-platform source scans and release-binary vulnerability gates
-are not currently configured. Historical release eligibility limitations remain
-separate QA-GO-01E work. See [docs/releases.md](releases.md) for the toolchain
-and authorization policy.
+minimum declared in the target branch's `go.mod` (currently Go 1.26.12). CI
+enforces that trusted target-branch minimum with the trusted base gate
+implementation, rejects missing or malformed policy data and toolchain
+directives, and requires explicit environment authorization for version changes
+or protected enforcement-path changes (except the exact narrow bootstrap
+exception documented in [docs/releases.md](releases.md)). The `test-minimum` job
+installs the validated exact minimum and asserts `GOTOOLCHAIN=local` and actual
+`GOVERSION` before tests. The existing `govulncheck` step runs source-mode
+analysis with the stable Linux toolchain; permanent cross-platform source scans
+and release-binary vulnerability gates are not currently configured. Historical
+release eligibility limitations and release workflow protection remain separate
+QA-GO-01E work. See [docs/releases.md](releases.md#go-version-policy-enforcement)
+for the authoritative toolchain, authorization and limitation policy.
 
 Run the policy gate unit tests locally (offline fixtures using the local Go
-parser; no repository settings or network required):
+parser and isolated shell fixtures for trusted extraction/bootstrap behavior; no
+repository settings or network required):
 
 ```sh
 python3 -m unittest -v scripts/test_go_version_gate.py
