@@ -11,17 +11,23 @@
 - `.github/workflows/release.yml`: legacy tag-triggered release workflow. It
   validates a pushed version tag, runs the full CI workflow against that exact
   tagged commit, then publishes using GoReleaser. It remains active and
-  unmodified in QA-GO-01E.3B; validation-only changes do not retire it or add a
-  new publication capability.
-- `.github/workflows/release-publish.yml`: manual validation-only workflow
-  (`workflow_dispatch` with required `version`) implementing preflight,
-  build-once GoReleaser packaging without publication, archive/executable
-  validation and six-target `govulncheck v1.11.0` binary-mode validation. It has
-  read-only permissions, no environment or publication path, and does not
-  create tags or releases.
+  unmodified; the activation-disabled scaffold does not retire it or add an
+  active publication capability.
+- `.github/workflows/release-publish.yml`: manual `workflow_dispatch` workflow
+  with required `version` implementing read-only preflight, build-once
+  GoReleaser packaging without publication, validation of exact archives and
+  binaries with six-target `govulncheck v1.11.0`, retained preflight/validation
+  evidence and summaries, read-only canonical binding preparation, plus a
+  dormant `publish` job whose approved `github.event_name == 'release'`
+  condition is mutually exclusive with the exact `workflow_dispatch`-only
+  trigger set; it is the only job allowed `contents: write` and directly
+  references `environment: release-publish` (`deployment: false`). Publication
+  activation is independently disabled by committed Python guards and no
+  tags/releases are created in this stage.
 - `scripts/release_security.py` and `scripts/test_release_security.py`: release
-  validation/evidence helper and its deterministic regression tests; protected
-  by the nine-path Go policy.
+  validation/evidence, binding, environment-guard and dormant publication
+  helper/state-machine implementation with deterministic regression tests;
+  protected by the nine-path Go policy.
 - `.goreleaser.yaml`: builds and archives Linux, macOS, and Windows binaries for
   amd64 and arm64, with CGO disabled, SHA-256 checksums, and commit-based notes.
   The mandatory security job validates this target matrix and build settings and
@@ -33,9 +39,12 @@
   new-package rules, security tools, and local validation commands.
 
 Tests use fixtures and mocked transports. No flight-provider secrets are needed.
-Only the publishing job has `contents: write`; it uses the built-in
-`GITHUB_TOKEN`, so no personal access token is required. Checkout credentials are
-not persisted. Actions are pinned to commit SHAs.
+The active legacy publishing job uses `contents: write` with the built-in
+`GITHUB_TOKEN`, so no personal access token is required. The dormant
+`release-publish` `publish` job is the only other job allowed to declare
+`contents: write`; its mutually exclusive trigger/condition and committed guards
+prevent execution. Checkout credentials are not persisted. Actions are pinned
+to commit SHAs.
 
 The Go compiler for release binaries and stable CI jobs follows the latest
 patched stable Go release, currently Go 1.27.5. The minimum supported version is
@@ -147,12 +156,12 @@ minimum policy; there is no separate policy JSON file.
   on `main`, which recognizes only the original four paths; the expanded
   workflow allowlists remain compatible with valid outputs from that original
   policy. The expanded nine-path policy became authoritative after that pull
-  request merged. QA-GO-01E.3B now implements the validation-only
-  `release-publish.yml` workflow and release security scripts/tests; it does
-  not implement publication, retire the legacy workflow, configure tag
-  rulesets or a protected release environment, or resolve historical release
-  eligibility. Publication is not yet protected by the release binary
-  validation gate.
+  request merged. QA-GO-01E.3B/3C implement the validation workflow and
+  activation-disabled publication scaffold in `release-publish.yml` and release
+  security scripts/tests; publication remains disabled, the legacy workflow is
+  not retired, and tag rulesets, protected release environment configuration and
+  historical release eligibility remain separate future work. Publication is
+  not yet active or protected by an activated gate.
 - `go-policy-approval` runs only for pull requests requiring authorization and
   references the `go-policy-change`
   environment with `deployment: false`, `permissions: {}`, no checkout, no Go
@@ -250,14 +259,29 @@ unresolved and is retained for later QA-GO-01E work. The legacy tag-triggered
 `release.yml` workflow remains active; tag rulesets, protected release
 environment design, legacy workflow retirement and publication integration are
 still separate blockers. Protected-path authorization covers the release
-workflow and release configuration surfaces, while QA-GO-01E.3B adds only a
-manual validation-only workflow and does not enforce historical-tag eligibility
-or remediate existing published artifacts (including `v0.6.0` binaries).
+workflow and release configuration surfaces, while QA-GO-01E.3B adds only an
+activation-disabled publication scaffold and does not enforce historical-tag
+eligibility or remediate existing published artifacts (including `v0.6.0` binaries).
 
-## Release binary security validation (validation-only)
+## Release validation and activation-disabled publication scaffold
 
-QA-GO-01E.3B adds a manual, validation-only workflow that builds the six
-release targets once and validates the exact binaries without publishing:
+QA-GO-01E.3B added the manual validation workflow; QA-GO-01E.3C implements the
+reviewed five-job scaffold (`preflight`, `build`, `validate`, `prepare`,
+`publish`) with publication activation disabled. The first four executable jobs
+are read-only. The dormant `publish` job alone may declare `contents: write`,
+directly references `environment: release-publish` with `deployment: false`, and
+has the exact condition `if: ${{ github.event_name == 'release' }}`. The
+workflow trigger set is exactly `workflow_dispatch`, which is mutually exclusive
+with the release-event condition, so publication cannot execute under any
+supported dispatch input, ref or runtime value. In addition, independent
+committed guards `PUBLICATION_ACTIVATION_ENABLED = False` and placeholder
+`PUBLICATION_ENVIRONMENT_ID = None` reject publication before constructing a
+mutation-capable API client or making requests. No dispatch input, repository
+variable, secret, environment variable, environment setting, CLI flag or
+runtime parameter can activate publication. Activation requires a committed
+protected workflow change plus the independent Python and environment-identity
+changes in a separate protected PR with fresh `go-policy-change` authorization.
+No publication capability is active.
 
 - **Request gating.** `workflow_dispatch` only, on `refs/heads/main`, exact
   repository/workflow path, current main commit/tree, and `run_attempt=1`.
@@ -315,19 +339,79 @@ release targets once and validates the exact binaries without publishing:
   than 7 days at validation completion. Candidate findings are never described as
   source-call-graph reachable. `govulncheck` JSON has no terminal record, so
   valid-prefix truncation remains a residual documented limitation.
-- **Evidence and retention.** The validation manifest records build/source/run
-  bindings, archive/member/executable hashes, seven prospective asset hashes,
-  scanner metadata and all six target results, completion timestamp and a
-  24-hour maximum future publication evidence age. Raw JSON, stderr, per-target
-  summaries, sanitized `report.md` and manifest are uploaded as
-  `release-validation` on success or failure (`if: always()`, retention 90 days,
-  `if-no-files-found: error`); missing mandatory evidence or upload failure fails
-  validation. Exact main/CI/CodeQL eligibility is rechecked before successful
-  completion. This workflow has no publication job, no environment, no
-  `contents: write`, no activation variable, no tag/release write capability and
-  does not modify the legacy `release.yml` workflow. Publication, tag ruleset,
-  protected environment and historical-release integration remain unresolved
-  future work; existing published `v0.6.0` binaries are not remediated.
+- **Evidence, preflight retention, summaries and freshness.** Preflight uploads
+  exact `release-preflight.json` as a 7-day `release-preflight` artifact. The
+  validation job verifies that exact artifact by ID/digest and includes exact
+  bytes in the 90-day `release-validation` artifact, bound as
+  `preflight_evidence` in the validation manifest; publication rejects older
+  manifests lacking mandatory preflight evidence. The validation manifest
+  records build/source/run bindings, archive/member/executable hashes, seven
+  prospective asset hashes, scanner metadata, all six target results, completion
+  timestamp and 24-hour maximum future publication evidence age. Raw JSON,
+  stderr, per-target summaries, sanitized `report.md`, retained preflight JSON
+  and manifest are uploaded on success/failure (`if: always()`, retention 90
+  days, `if-no-files-found: error`). A bounded sanitized `GITHUB_STEP_SUMMARY`
+  reports overall result, source/artifact identities, manifest hashes, six-target
+  results, database freshness and expiration; untrusted scanner/changelog/remote
+  API text is not rendered unsanitized. Exact main/CI/CodeQL eligibility is
+  rechecked before success.
+- **Read-only prepare binding.** The `prepare` job independently downloads and
+  verifies exact preflight/build/validation artifacts and computes canonical
+  sorted-JSON SHA-256 publication binding. Fields include repository, workflow
+  identity/run/attempt 1, source commit/tree, release tag/version/title/
+  prerelease/latest semantics, production CI/CodeQL IDs, artifact IDs/digests/
+  sizes and manifest hashes, validated release-notes hash, validation
+  completion/expiration, canonical DB identity/timestamp and exact seven asset
+  names/sizes/hashes. It writes the digest to a sanitized maintainer summary and
+  output only; no mutation or environment reference.
+- **Future privileged publication contract (disabled).** If separately
+  activated, `publish` must verify exact environment ID/name, reviewer
+  `loxley`/`837283`, `prevent_self_review=false`, `can_admins_bypass=false`,
+  exactly one required-reviewer rule, exact main-only custom branch policy with
+  no tag/wildcard policy, and exact run approval. Runtime guard uses documented
+  GET environment/branch-policy/approval endpoints (Actions read); actual
+  `GITHUB_TOKEN` runtime access is not yet proven and remains an activation
+  blocker. Missing environments can be auto-created without protections; the
+  guard fails closed before mutation if protection is empty/unprotected or
+  drifted. Environment/approval and mutable eligibility are rechecked after
+  approval, before mutation and immediately before final publication.
+- **Publication state machine and conservative recovery.** After read-only
+  eligibility verification, the exact sequence is: create lightweight tag at
+  exact source SHA; verify tag target; create draft release with validated
+  title/body/prerelease/`make_latest`; verify draft metadata/empty inventory;
+  upload exactly seven validated assets sequentially; verify complete draft
+  inventory (exact names/sizes/`state=uploaded`/non-null matching `sha256:`
+  digests); final rechecks; final PATCH publish; verify published state, tag,
+  assets and latest semantics. Stable uses `make_latest=true`; prerelease uses
+  `make_latest=false` and must not move latest. Upload destinations must be
+  exact trusted `https://uploads.github.com/repos/loxley/aerolatch/releases/{id}/assets`;
+  unexpected hosts/schemes/userinfo/paths/queries/fragments and redirects fail
+  closed without credential/byte disclosure. No rebuild, rescan, regeneration,
+  execution, overwrite, force-update, DELETE, blind retry or automatic
+  destructive recovery is allowed. Ambiguous tag/draft/asset mutations perform
+  bounded read-only reconciliation, record observed remote state and stop
+  without adopting matching objects or continuing. Ambiguous final PATCH accepts
+  reconciled success only when exact published metadata/tag/assets/latest state
+  is verified; otherwise reports observed state. States distinguish failure
+  before remote publication, partial remote state, unknown outcome,
+  published-but-verification-failed and published-and-verified; later
+  verification failure never claims a release was unpublished. All cleanup,
+  recovery mutations and subsequent publication attempts require separate
+  explicit authorization.
+- **Activation blockers and remaining platform assumptions.** Do not create the
+  `release-publish` environment or configure tag rulesets until separately
+  authorized. Legacy `release.yml` remains active; historical eligibility and
+  publication integration remain unresolved; existing `v0.6.0` artifacts are not
+  remediated. Remaining disposable-repository prerequisites (E.4/E.5) include
+  proving `GITHUB_TOKEN` `actions: read` environment/approval GET behavior and
+  missing-environment auto-create ordering; determining whether Integration
+  actor `15368` is a supported tag-ruleset bypass actor and its repository-wide
+  workflow scope; separate tag creation/immutability rulesets; direct tag ref
+  versus release-API implicit tag behavior; draft tag timing; `GITHUB_TOKEN`
+  push-trigger suppression of legacy workflow; fresh-upload asset digest
+  reliability/502 starter behavior; immutable releases; `deployment:false` plus
+  branch policy enforcement; and concurrent latest-release semantics. No E.4/E.5
+  remote tests were performed.
 
 Local release security regression tests are offline and deterministic:
 
@@ -369,10 +453,12 @@ push restriction.
 ## Create a release
 
 > **Legacy path status:** this section documents the still-active legacy
-> tag-triggered `.github/workflows/release.yml` workflow. QA-GO-01E.3B adds only
-> a manual validation-only workflow and does not add publication capability,
-> tag rulesets, a protected release environment, or historical-tag eligibility
-> enforcement. Do not treat validation-only evidence as publication approval.
+> tag-triggered `.github/workflows/release.yml` workflow. QA-GO-01E.3C adds only
+> an activation-disabled exploration scaffold: the dispatch-only trigger and
+> release-event publish condition are mutually exclusive, committed
+> activation/environment identity guards fail closed, and no environment, tag
+> rulesets or publication capability is active. Do not treat validation/binding
+> evidence as publication approval.
 
 Merge the release changes into `main` and wait for **CI passed**. From a clean
 working tree, select the desired version and push its annotated tag:

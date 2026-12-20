@@ -226,12 +226,16 @@ or unreviewed confidential material into prompts or commits.
   protected policy surface remain subject to normal CI, CodeQL, review, and
   repository protections. Environment authorization is not merge or release
   authorization; separate maintainer review and explicit merge/release
-  authorization remain required. The QA-GO-01E.3B validation-only release binary
-  workflow and security scripts are implemented under this policy, but they add
-  no publication capability and do not retire the legacy release workflow or
-  resolve historical release eligibility. Maintainers must verify the
-  environment configuration manually before approving or merging; environment
-  approval alone does not prove the proposed
+  authorization remain required. The QA-GO-01E.3B validation workflow and
+  QA-GO-01E.3C activation-disabled publication scaffold/security scripts are
+  implemented under this policy, but publication remains disabled by the
+  mutually exclusive `workflow_dispatch`-only trigger and exact
+  `github.event_name == 'release'` publish condition, independently reinforced
+  by committed activation/environment-identity guards; they do not retire the
+  legacy release workflow or resolve historical release eligibility. Future
+  activation requires a separate protected PR and fresh authorization.
+  Maintainers must verify the environment configuration manually before
+  approving or merging; environment approval alone does not prove the proposed
   version is secure or supported, environment drift is not automatically
   fail-closed, and single-maintainer self-approval is not independent dual
   control. The supported CI event allowlist (`pull_request`, `push`, `schedule`,

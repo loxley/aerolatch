@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Build-once release binary security validation (validation-only).
+"""Build-once release binary security validation and dormant publication support.
 
-This script is intentionally stdlib-only. It implements the deterministic
-preflight, build-manifest, archive/executable validation, binary-mode
-govulncheck protocol validation, and validation evidence generation used by the
-manual validation-only release workflow. It does not publish releases or create
-tags.
+This script is intentionally stdlib-only. It implements deterministic preflight,
+build-manifest, archive/executable validation, binary-mode govulncheck protocol
+validation, retained evidence and sanitized summaries, canonical publication
+binding preparation, and a guarded publication state machine used by the manual
+release workflow. Publication remains disabled by the mutually exclusive
+workflow_dispatch-only trigger and release-event publish-job condition,
+independently reinforced by Python activation and environment-identity guards.
+Activation requires a separate protected change that updates the workflow
+trigger/condition, Python activation guard and committed environment identity.
 """
 
 from __future__ import annotations
@@ -57,6 +61,22 @@ CANONICAL_DATABASE = "https://vuln.go.dev"
 DEFAULT_VALIDATION_OUTPUT_DIR_NAME = "release-validation"
 BUILD_ARTIFACT_NAME = "release-build"
 VALIDATION_ARTIFACT_NAME = "release-validation"
+PREFLIGHT_ARTIFACT_NAME = "release-preflight"
+PREFLIGHT_EVIDENCE_FILENAME = "release-preflight.json"
+PUBLICATION_ENVIRONMENT_NAME = "release-publish"
+# Deliberately unconfigured until a separately authorized activation PR.
+PUBLICATION_ENVIRONMENT_ID: int | None = None
+PUBLICATION_REVIEWER_LOGIN = "loxley"
+PUBLICATION_REVIEWER_ID = 837283
+PUBLICATION_REVIEWER_TYPE = "User"
+PUBLICATION_ACTIVATION_ENABLED = False
+PUBLICATION_BINDING_KIND = "aerolatch-release-publication-binding"
+PUBLICATION_ASSET_COUNT = 7
+PUBLICATION_API_HOST = "api.github.com"
+PUBLICATION_UPLOAD_HOST = "uploads.github.com"
+MAX_PREFLIGHT_ARTIFACT_BYTES = 2 * 1024 * 1024
+MAX_PUBLICATION_API_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_UPLOAD_URL_CHARS = 2048
 MAX_DB_AGE_SECONDS = 7 * 24 * 60 * 60
 MAX_PUBLICATION_EVIDENCE_AGE_SECONDS = 24 * 60 * 60
 MAX_OUTER_ZIP_BYTES = 64 * 1024 * 1024
@@ -71,6 +91,7 @@ MAX_TOTAL_EXTRACTED_RELEASE_BYTES = 256 * 1024 * 1024
 MAX_EXPANSION_RATIO = 20
 MAX_CHECKSUMS_BYTES = 4 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
+MAX_PUBLICATION_BINDING_BYTES = MAX_MANIFEST_BYTES
 MAX_SCANNER_STDOUT_BYTES = 16 * 1024 * 1024
 MAX_SCANNER_STDERR_BYTES = 256 * 1024
 SCANNER_TIMEOUT_SECONDS = 60.0
@@ -196,6 +217,30 @@ class DatabaseFailure(ReleaseSecurityError):
 
 class ApiError(ReleaseSecurityError):
     failure_code = "FAIL_ELIGIBILITY"
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class AmbiguousMutationError(ApiError):
+    failure_code = "FAIL_AMBIGUOUS_MUTATION"
+
+
+class ActivationError(ReleaseSecurityError):
+    failure_code = "FAIL_ACTIVATION"
+
+
+class EnvironmentGateError(ReleaseSecurityError):
+    failure_code = "FAIL_ENVIRONMENT"
+
+
+class PublicationEligibilityError(ReleaseSecurityError):
+    failure_code = "FAIL_PUBLICATION_ELIGIBILITY"
+
+
+class PublicationStateError(ReleaseSecurityError):
+    failure_code = "FAIL_PUBLICATION"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -489,8 +534,13 @@ class _StripAuthOnCrossHostRedirect(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
+class _RejectRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ApiError(f"redirect rejected for mutation or upload: HTTP {code}", status_code=code)
+
+
 class GitHubClient:
-    """Minimal read-only GitHub REST client with strict response bounds."""
+    """Minimal GitHub REST client with strict response bounds and trusted mutation endpoints."""
 
     def __init__(
         self,
@@ -504,8 +554,9 @@ class GitHubClient:
         self.api_url = api_url.rstrip("/")
         self.timeout = timeout
         self.max_response_bytes = max_response_bytes
-        self._json_opener = urllib.request.build_opener()
+        self._json_opener = urllib.request.build_opener(_StripAuthOnCrossHostRedirect())
         self._download_opener = urllib.request.build_opener(_StripAuthOnCrossHostRedirect())
+        self._mutation_opener = urllib.request.build_opener(_RejectRedirectHandler())
 
     def _headers(self, *, auth: bool = True) -> dict[str, str]:
         headers = {
@@ -595,6 +646,160 @@ class GitHubClient:
                 destination.unlink()
             raise
         return total, digest.hexdigest()
+
+    def _trusted_api_url(self, path: str) -> str:
+        if not path.startswith("/") or path.startswith("//"):
+            raise ApiError("API path must be a single-slash repository path")
+        if any(token in path for token in ("..", "\\", "\x00", "\r", "\n")):
+            raise ApiError("API path contains unsafe characters")
+        if not path.startswith(f"/repos/{EXPECTED_REPOSITORY}/"):
+            raise ApiError("API path is outside the explicitly trusted repository")
+        parsed = urllib.parse.urlparse(self.api_url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != PUBLICATION_API_HOST
+            or parsed.port is not None
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ApiError("untrusted GitHub API base URL for publication mutation")
+        return f"https://{PUBLICATION_API_HOST}{path}"
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        payload: Mapping[str, Any] | None = None,
+        *,
+        expected_status: tuple[int, ...] = (200,),
+        allow_not_found: bool = False,
+        max_bytes: int = MAX_PUBLICATION_API_RESPONSE_BYTES,
+    ) -> Any:
+        url = self._trusted_api_url(path)
+        data: bytes | None = None
+        headers = self._headers()
+        if payload is not None:
+            data = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        opener = self._json_opener if method == "GET" else self._mutation_opener
+        try:
+            with opener.open(request, timeout=self.timeout) as response:
+                status = getattr(response, "status", 200)
+                if status not in expected_status:
+                    raise ApiError(f"unexpected GitHub API status {status} for {safe_text(path)}", status_code=status)
+                raw = response.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise ApiError(f"GitHub API response exceeded limit: {safe_text(path)}")
+        except ApiError:
+            raise
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404 and allow_not_found:
+                with contextlib.suppress(Exception):
+                    exc.read(1024)
+                return None
+            detail = ""
+            with contextlib.suppress(Exception):
+                detail = safe_text(exc.read(1024).decode("utf-8", errors="replace"), MAX_DIAGNOSTIC_CHARS)
+            raise ApiError(
+                f"GitHub API {exc.code} for {safe_text(path)}: {detail}", status_code=exc.code
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if method == "GET":
+                raise ApiError(f"GitHub API request failed for {safe_text(path)}: {safe_text(exc)}") from exc
+            raise AmbiguousMutationError(
+                f"GitHub API mutation outcome ambiguous for {safe_text(path)}: {safe_text(exc)}"
+            ) from exc
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ApiError(f"GitHub API response is not UTF-8 for {safe_text(path)}") from exc
+        return strict_json_loads(text, ApiError)
+
+    def get_environment(self, name: str) -> Any:
+        return self._request_json(
+            "GET", f"/repos/{EXPECTED_REPOSITORY}/environments/{urllib.parse.quote(name, safe='')}"
+        )
+
+    def list_environment_branch_policies(self, name: str) -> Any:
+        return self._request_json(
+            "GET",
+            f"/repos/{EXPECTED_REPOSITORY}/environments/{urllib.parse.quote(name, safe='')}/deployment-branch-policies",
+        )
+
+    def get_run_approvals(self, run_id: int) -> Any:
+        return self._request_json("GET", f"/repos/{EXPECTED_REPOSITORY}/actions/runs/{run_id}/approvals")
+
+    def create_tag_ref(self, tag: str, sha: str) -> Any:
+        result = self._request_json(
+            "POST",
+            f"/repos/{EXPECTED_REPOSITORY}/git/refs",
+            {"ref": f"refs/tags/{tag}", "sha": sha},
+            expected_status=(201,),
+        )
+        return _require_mapping(result, "created tag ref", ApiError)
+
+    def create_release(self, payload: Mapping[str, Any]) -> Any:
+        result = self._request_json(
+            "POST",
+            f"/repos/{EXPECTED_REPOSITORY}/releases",
+            payload,
+            expected_status=(201,),
+        )
+        return _require_mapping(result, "created release", ApiError)
+
+    def update_release(self, release_id: int, payload: Mapping[str, Any]) -> Any:
+        result = self._request_json(
+            "PATCH",
+            f"/repos/{EXPECTED_REPOSITORY}/releases/{release_id}",
+            payload,
+            expected_status=(200,),
+        )
+        return _require_mapping(result, "updated release", ApiError)
+
+    def upload_release_asset(
+        self,
+        upload_url: str,
+        release_id: int,
+        name: str,
+        data: bytes,
+        content_type: str,
+    ) -> Any:
+        safe_url = validate_release_upload_url(upload_url, release_id)
+        safe_url = f"{safe_url}?name={urllib.parse.quote(name, safe='')}"
+        headers = self._headers()
+        headers["Content-Type"] = content_type
+        headers["Content-Length"] = str(len(data))
+        request = urllib.request.Request(safe_url, data=data, headers=headers, method="POST")
+        try:
+            with self._mutation_opener.open(request, timeout=self.timeout) as response:
+                status = getattr(response, "status", 0)
+                if status != 201:
+                    raise ApiError(f"unexpected release asset upload status {status}", status_code=status)
+                raw = response.read(MAX_PUBLICATION_API_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_PUBLICATION_API_RESPONSE_BYTES:
+                    raise ApiError("release asset upload response exceeded limit")
+        except ApiError:
+            raise
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            with contextlib.suppress(Exception):
+                detail = safe_text(exc.read(1024).decode("utf-8", errors="replace"), MAX_DIAGNOSTIC_CHARS)
+            raise ApiError(
+                f"release asset upload HTTP {exc.code}: {detail}", status_code=exc.code
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise AmbiguousMutationError(
+                f"release asset upload outcome ambiguous for {safe_text(name)}: {safe_text(exc)}"
+            ) from exc
+        try:
+            parsed = strict_json_loads(raw.decode("utf-8"), ApiError)
+        except UnicodeDecodeError as exc:
+            raise ApiError("release asset upload response is not UTF-8") from exc
+        return _require_mapping(parsed, "release asset upload response", ApiError)
 
 
 # ---------------------------------------------------------------------------
@@ -2958,6 +3163,7 @@ def _initial_validation_manifest(
         },
         "build_artifact": {},
         "build_manifest": {},
+        "preflight_evidence": None,
         "eligibility": {},
         "archive_validation": [],
         "binary_scan": {},
@@ -3041,11 +3247,17 @@ def validate_release_artifact(
     expected_codeql_analysis_id: int,
     run_id: int,
     run_attempt: int,
+    preflight_artifact_id: int | None = None,
+    preflight_artifact_digest: str | None = None,
+    preflight_manifest_sha256: str | None = None,
     scanner: str = "govulncheck",
     now_fn: Callable[[], dt.datetime] = utcnow,
 ) -> tuple[int, dict[str, Any]]:
     output_dir.mkdir(parents=True, exist_ok=True)
     semver = parse_semver(version)
+    preflight_values = (preflight_artifact_id, preflight_artifact_digest, preflight_manifest_sha256)
+    if any(value is not None for value in preflight_values) and not all(value is not None for value in preflight_values):
+        raise ArtifactError("preflight evidence binding requires artifact ID, digest, and manifest SHA-256 together")
     source_commit = _require_sha(source_commit, "source commit")
     source_tree = _require_sha(source_tree, "source tree")
     if not isinstance(build_artifact_digest, str):
@@ -3192,6 +3404,21 @@ def validate_release_artifact(
                 outer_files=outer_files,
                 expected_run_id=run_id,
             )
+            if preflight_artifact_id is not None:
+                preflight_result = download_and_verify_preflight_artifact(
+                    client,
+                    artifact_id=int(preflight_artifact_id),
+                    artifact_digest=str(preflight_artifact_digest),
+                    manifest_sha256=str(preflight_manifest_sha256),
+                    expected_run_id=run_id,
+                    source_commit=source_commit,
+                    source_tree=source_tree,
+                    semver=semver,
+                    work_dir=tmp_root / "preflight",
+                )
+                preflight_output = output_dir / PREFLIGHT_EVIDENCE_FILENAME
+                preflight_output.write_bytes(preflight_result["bytes"])
+                manifest["preflight_evidence"] = preflight_result["evidence"]
             metadata_data = strict_json_loads(
                 read_bounded_bytes(outer_files / "metadata.json", MAX_MANIFEST_BYTES).decode("utf-8"),
                 ArtifactError,
@@ -3498,6 +3725,7 @@ def validate_release_artifact(
         manifest["validation"]["failure_codes"] = sorted(set(failures))
         manifest["validation"]["status"] = "PASS" if not failures else "FAIL"
     write_validation_evidence(output_dir, manifest)
+    write_validation_step_summary(manifest)
     if manifest["validation"]["status"] != "PASS":
         print(
             f"ERROR [release-security] validation failed: status=FAIL failure_codes={','.join(manifest['validation']['failure_codes'])}"
@@ -3623,6 +3851,977 @@ def _verify_build_manifest(
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Preflight evidence retention, summaries, and publication binding
+# ---------------------------------------------------------------------------
+
+PUBLICATION_STATE_FAILED_BEFORE_REMOTE = "FAILED_BEFORE_REMOTE_PUBLICATION"
+PUBLICATION_STATE_PARTIAL_REMOTE = "PARTIAL_REMOTE_STATE"
+PUBLICATION_STATE_OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN"
+PUBLICATION_STATE_PUBLISHED_VERIFICATION_FAILED = "PUBLISHED_VERIFICATION_FAILED"
+PUBLICATION_STATE_PUBLISHED_VERIFIED = "PUBLISHED_AND_VERIFIED"
+
+
+def _normalize_sha256_digest(
+    value: object,
+    name: str,
+    error_type: type[ReleaseSecurityError] = ArtifactError,
+) -> tuple[str, str]:
+    if not isinstance(value, str):
+        raise error_type(f"{name} must be a SHA-256 digest")
+    match = re.fullmatch(r"(?:sha256:)?([0-9a-f]{64})", value)
+    if not match:
+        raise error_type(f"{name} must be 64 lowercase hex or sha256:<64 hex>")
+    bare = match.group(1)
+    return bare, f"sha256:{bare}"
+
+
+def _get_verified_artifact_metadata(
+    client: Any,
+    *,
+    artifact_id: int,
+    expected_name: str,
+    expected_digest: str,
+    max_size: int,
+    expected_run_id: int,
+    source_commit: str,
+    now_fn: Callable[[], dt.datetime],
+    error_type: type[ReleaseSecurityError] = ArtifactError,
+) -> tuple[dict[str, Any], dt.datetime, str, str]:
+    if type(artifact_id) is not int or artifact_id <= 0:
+        raise error_type(f"{expected_name} artifact ID must be a positive integer")
+    expected_bare, expected_api_digest = _normalize_sha256_digest(
+        expected_digest, f"{expected_name} digest", error_type
+    )
+    meta = _require_mapping(
+        client.get_json(f"/repos/{EXPECTED_REPOSITORY}/actions/artifacts/{artifact_id}"),
+        f"{expected_name} artifact metadata",
+        error_type,
+    )
+    if meta.get("id") != artifact_id:
+        raise error_type(f"{expected_name} artifact metadata id mismatch")
+    if meta.get("name") != expected_name:
+        raise error_type(f"{expected_name} artifact name mismatch")
+    if meta.get("expired") is not False:
+        raise error_type(f"{expected_name} artifact is expired or expiration state is invalid")
+    if meta.get("digest") != expected_api_digest:
+        raise error_type(f"{expected_name} artifact API digest mismatch")
+    size = meta.get("size_in_bytes")
+    if type(size) is not int or size <= 0 or size > max_size:
+        raise error_type(f"{expected_name} artifact API size invalid or exceeds limit")
+    workflow_run = _require_mapping(meta.get("workflow_run"), f"{expected_name} artifact workflow_run", error_type)
+    if workflow_run.get("id") != expected_run_id:
+        raise error_type(f"{expected_name} artifact belongs to a different workflow run")
+    if workflow_run.get("repository_id") != EXPECTED_REPOSITORY_ID:
+        raise error_type(f"{expected_name} artifact repository identity mismatch")
+    if workflow_run.get("head_repository_id") != EXPECTED_REPOSITORY_ID:
+        raise error_type(f"{expected_name} artifact head repository identity mismatch")
+    if workflow_run.get("head_sha") != source_commit:
+        raise error_type(f"{expected_name} artifact belongs to a different source commit")
+    if workflow_run.get("head_branch") != "main":
+        raise error_type(f"{expected_name} artifact belongs to a different branch")
+    expires_at = parse_utc_timestamp(meta.get("expires_at"), f"{expected_name} artifact expires_at", error_type)
+    if expires_at <= now_fn():
+        raise error_type(f"{expected_name} artifact is expired")
+    return meta, expires_at, expected_bare, expected_api_digest
+
+
+def verify_preflight_payload(
+    payload: object,
+    *,
+    semver: SemVer,
+    source_commit: str,
+    source_tree: str,
+    run_id: int,
+    run_attempt: int,
+) -> dict[str, Any]:
+    data = _require_mapping(payload, "preflight evidence", ArtifactError)
+    if data.get("schema_version") != SCHEMA_VERSION or data.get("kind") != "aerolatch-release-preflight":
+        raise ArtifactError("unexpected preflight evidence schema/kind")
+    if data.get("repository") != {
+        "full_name": EXPECTED_REPOSITORY,
+        "id": EXPECTED_REPOSITORY_ID,
+        "default_branch": "main",
+    }:
+        raise ArtifactError("preflight evidence repository identity mismatch")
+    release = _require_mapping(data.get("release"), "preflight release", ArtifactError)
+    if (
+        release.get("tag") != semver.tag
+        or release.get("version") != semver.version
+        or release.get("prerelease") is not semver.is_prerelease
+        or release.get("title") != semver.title
+        or release.get("make_latest") is not semver.make_latest
+    ):
+        raise ArtifactError("preflight evidence release metadata mismatch")
+    release_check = _require_mapping(release.get("release_check"), "preflight release_check", ArtifactError)
+    if type(release_check.get("published_release_count")) is not int or release_check["published_release_count"] < 0:
+        raise ArtifactError("preflight evidence published_release_count invalid")
+    if release_check.get("candidate_has_forward_precedence") is not True:
+        raise ArtifactError("preflight evidence forward precedence not verified")
+    if data.get("source") != {
+        "commit_sha": source_commit,
+        "tree_sha": source_tree,
+        "branch": "main",
+        "ref": "refs/heads/main",
+    }:
+        raise ArtifactError("preflight evidence source identity mismatch")
+    workflow = _require_mapping(data.get("workflow"), "preflight workflow", ArtifactError)
+    if (
+        workflow.get("run_id") != run_id
+        or workflow.get("run_attempt") != run_attempt
+        or workflow.get("workflow_path") != WORKFLOW_PATH
+    ):
+        raise ArtifactError("preflight evidence workflow binding mismatch")
+    eligibility = _require_mapping(data.get("eligibility"), "preflight eligibility", ArtifactError)
+    ci = _require_mapping(eligibility.get("ci"), "preflight CI eligibility", ArtifactError)
+    codeql = _require_mapping(eligibility.get("codeql"), "preflight CodeQL eligibility", ArtifactError)
+    if ci.get("head_sha") != source_commit or ci.get("conclusion") != "success" or ci.get("path") != CI_WORKFLOW_PATH:
+        raise ArtifactError("preflight CI eligibility mismatch")
+    codeql_run = _require_mapping(codeql.get("run"), "preflight CodeQL run", ArtifactError)
+    analysis = _require_mapping(codeql.get("analysis"), "preflight CodeQL analysis", ArtifactError)
+    if codeql_run.get("head_sha") != source_commit or codeql_run.get("conclusion") != "success":
+        raise ArtifactError("preflight CodeQL run mismatch")
+    if (
+        analysis.get("commit_sha") != source_commit
+        or analysis.get("results_count") != 0
+        or analysis.get("error") not in ("", None)
+    ):
+        raise ArtifactError("preflight CodeQL analysis mismatch")
+    parse_utc_timestamp(data.get("checked_at"), "preflight checked_at", ArtifactError)
+    return data
+
+
+def download_and_verify_preflight_artifact(
+    client: Any,
+    *,
+    artifact_id: int,
+    artifact_digest: str,
+    manifest_sha256: str,
+    expected_run_id: int,
+    source_commit: str,
+    source_tree: str,
+    semver: SemVer,
+    work_dir: Path,
+    now_fn: Callable[[], dt.datetime] = utcnow,
+) -> dict[str, Any]:
+    work_dir.mkdir(parents=True, exist_ok=True)
+    if not isinstance(manifest_sha256, str) or not SHA256_RE.fullmatch(manifest_sha256):
+        raise ArtifactError("preflight manifest SHA-256 is invalid")
+    meta, expires_at, bare_digest, api_digest = _get_verified_artifact_metadata(
+        client,
+        artifact_id=artifact_id,
+        expected_name=PREFLIGHT_ARTIFACT_NAME,
+        expected_digest=artifact_digest,
+        max_size=MAX_PREFLIGHT_ARTIFACT_BYTES,
+        expected_run_id=expected_run_id,
+        source_commit=source_commit,
+        now_fn=now_fn,
+    )
+    archive_path = work_dir / "preflight-artifact.zip"
+    downloaded_size, downloaded_sha = client.download_artifact(
+        artifact_id, archive_path, max_bytes=MAX_PREFLIGHT_ARTIFACT_BYTES
+    )
+    if downloaded_size != meta["size_in_bytes"]:
+        raise ArtifactError("downloaded preflight artifact size mismatch")
+    if downloaded_sha != bare_digest:
+        raise ArtifactError("downloaded preflight artifact SHA-256 mismatch")
+    outer_dir = work_dir / "outer"
+    specs = {PREFLIGHT_EVIDENCE_FILENAME: {"mode": 0o644, "max_size": MAX_MANIFEST_BYTES}}
+    validate_and_extract_zip(
+        archive_path,
+        outer_dir,
+        specs,
+        max_compressed_bytes=MAX_PREFLIGHT_ARTIFACT_BYTES,
+        max_extracted_bytes=MAX_MANIFEST_BYTES,
+        max_entries=2,
+        verify_sha256=bare_digest,
+        allow_low_dos_attr=True,
+    )
+    path = outer_dir / "files" / PREFLIGHT_EVIDENCE_FILENAME
+    raw = read_bounded_bytes(path, MAX_MANIFEST_BYTES)
+    actual_sha = sha256_bytes(raw)
+    if actual_sha != manifest_sha256:
+        raise ArtifactError("preflight manifest SHA-256 mismatch")
+    try:
+        payload = strict_json_loads(raw.decode("utf-8"), ArtifactError)
+    except UnicodeDecodeError as exc:
+        raise ArtifactError("preflight manifest is not UTF-8") from exc
+    payload = verify_preflight_payload(
+        payload,
+        semver=semver,
+        source_commit=source_commit,
+        source_tree=source_tree,
+        run_id=expected_run_id,
+        run_attempt=1,
+    )
+    evidence = {
+        "name": PREFLIGHT_EVIDENCE_FILENAME,
+        "artifact_name": PREFLIGHT_ARTIFACT_NAME,
+        "artifact_id": artifact_id,
+        "artifact_digest": api_digest,
+        "artifact_size_in_bytes": meta["size_in_bytes"],
+        "manifest_sha256": manifest_sha256,
+        "manifest_size": len(raw),
+        "expires_at": format_timestamp(expires_at),
+    }
+    return {"bytes": raw, "size": len(raw), "sha256": actual_sha, "payload": payload, "evidence": evidence}
+
+
+def _append_github_summary(markdown: str) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if not summary_path:
+        return
+    data = markdown.encode("utf-8")
+    if len(data) > MAX_MANIFEST_BYTES:
+        markdown = markdown[: max(0, MAX_MANIFEST_BYTES - 32)] + "\n... [summary truncated]\n"
+    try:
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.write(markdown)
+            if not markdown.endswith("\n"):
+                handle.write("\n")
+    except OSError as exc:
+        print(
+            f"WARNING [release-security] unable to write job summary: {safe_text(exc, MAX_DIAGNOSTIC_CHARS)}",
+            file=sys.stderr,
+        )
+
+
+def validation_summary_markdown(manifest: Mapping[str, Any]) -> str:
+    validation = manifest.get("validation", {}) if isinstance(manifest, dict) else {}
+    release = manifest.get("release", {}) if isinstance(manifest, dict) else {}
+    source = manifest.get("source", {}) if isinstance(manifest, dict) else {}
+    build_artifact = manifest.get("build_artifact", {}) if isinstance(manifest, dict) else {}
+    build_manifest = manifest.get("build_manifest", {}) if isinstance(manifest, dict) else {}
+    preflight = manifest.get("preflight_evidence")
+    if not isinstance(preflight, dict):
+        preflight = {}
+    lines = [
+        "## Release validation summary",
+        "",
+        f"- Overall status: **{md_plain(validation.get('status', 'FAIL'))}**",
+        f"- Release: {md_code(release.get('tag', 'unknown'))} (prerelease={md_code(release.get('prerelease'))})",
+        f"- Source commit: {md_code(source.get('commit_sha', 'unknown'))}",
+        f"- Source tree: {md_code(source.get('tree_sha', 'unknown'))}",
+        f"- Workflow run / attempt: {md_code(manifest.get('workflow', {}).get('run_id', 'unknown'))} / {md_code(manifest.get('workflow', {}).get('run_attempt', 'unknown'))}",
+        f"- Build artifact: {md_code(build_artifact.get('id', 'unknown'))}; digest={md_code(build_artifact.get('digest', 'unknown'))}; manifest={md_code(build_manifest.get('sha256', 'unknown'))}",
+        f"- Preflight artifact: {md_code(preflight.get('artifact_id', 'not retained'))}; digest={md_code(preflight.get('artifact_digest', 'unknown'))}; manifest={md_code(preflight.get('manifest_sha256', 'unknown'))}",
+        f"- Validation completion: {md_code(validation.get('completion_timestamp', 'unknown'))}",
+        f"- Evidence expires: {md_code(validation.get('evidence_expires_at', 'unknown'))}",
+    ]
+    failure_codes = validation.get("failure_codes") or []
+    lines.append(
+        f"- Failure codes: {md_code(', '.join(str(code) for code in failure_codes) if failure_codes else 'none')}"
+    )
+    errors = validation.get("errors") or []
+    if errors:
+        lines.append("- Validation errors:")
+        for error in errors[:20]:
+            lines.append(f"  - {md_plain(error)}")
+    lines.extend(["", "### Binary scanner targets", ""])
+    binary_scan = manifest.get("binary_scan") if isinstance(manifest.get("binary_scan"), dict) else {}
+    targets = binary_scan.get("targets") if isinstance(binary_scan.get("targets"), list) else []
+    if targets:
+        lines.extend(
+            [
+                "| Target | Status | Exit | Timeout | Duration ms | Symbol/Package/Module/Total | Unique OSV IDs |",
+                "|---|---|---:|---|---:|---|---|",
+            ]
+        )
+        for target in targets:
+            if not isinstance(target, dict):
+                continue
+            findings = target.get("findings") if isinstance(target.get("findings"), dict) else {}
+            unique_ids = findings.get("unique_osv_ids") if isinstance(findings.get("unique_osv_ids"), list) else []
+            unique_text = ", ".join(str(item) for item in unique_ids[:20]) if unique_ids else "none"
+            lines.append(
+                f"| {md_code(target.get('target', 'unknown'))} | {md_code(target.get('status', 'unknown'))} | "
+                f"{md_code(target.get('exit_code', 'unknown'))} | {md_code(target.get('timed_out', 'unknown'))} | "
+                f"{md_code(target.get('duration_ms', 'unknown'))} | "
+                f"{md_code(findings.get('symbol', 0))}/{md_code(findings.get('package', 0))}/"
+                f"{md_code(findings.get('module', 0))}/{md_code(findings.get('total', 0))} | {md_code(unique_text)} |"
+            )
+    else:
+        lines.append("- Not available due to earlier failure.")
+    db_validation = binary_scan.get("database_validation") if isinstance(binary_scan.get("database_validation"), dict) else {}
+    db_age_text = "unknown"
+    with contextlib.suppress(Exception):
+        completion_dt = parse_utc_timestamp(
+            validation.get("completion_timestamp"), "completion", ReleaseSecurityError
+        )
+        db_dt = parse_utc_timestamp(
+            binary_scan.get("database_last_modified"), "db_modified", ReleaseSecurityError
+        )
+        db_age_seconds = (completion_dt - db_dt).total_seconds()
+        db_age_text = f"{db_age_seconds:.0f} seconds ({db_age_seconds / 86400:.2f} days)"
+    lines.extend(
+        [
+            "",
+            "### Database and freshness",
+            "",
+            f"- Database: {md_code(binary_scan.get('database', 'unknown'))}",
+            f"- Database modified: {md_code(binary_scan.get('database_last_modified', 'unknown'))}",
+            f"- Database age at validation completion: {md_code(db_age_text)}",
+            f"- Database validation: {md_code(db_validation.get('status', 'unknown'))}",
+            f"- Database max age: {md_code(MAX_DB_AGE_SECONDS)} seconds",
+            f"- Validation max age: {md_code(MAX_PUBLICATION_EVIDENCE_AGE_SECONDS)} seconds",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def write_validation_step_summary(manifest: Mapping[str, Any]) -> None:
+    _append_github_summary(validation_summary_markdown(manifest))
+
+
+def write_publication_binding_step_summary(binding: Mapping[str, Any], binding_sha256: str) -> None:
+    release = binding.get("release", {})
+    source = binding.get("source", {})
+    preflight = binding.get("preflight", {})
+    build = binding.get("build", {})
+    validation = binding.get("validation", {})
+    lines = [
+        "## Publication authorization preparation",
+        "",
+        f"- Binding digest (SHA-256): {md_code(binding_sha256)}",
+        f"- Release: {md_code(release.get('tag', 'unknown'))}; prerelease={md_code(release.get('prerelease'))}; make_latest={md_code(release.get('make_latest'))}",
+        f"- Source commit: {md_code(source.get('commit_sha', 'unknown'))}",
+        f"- Source tree: {md_code(source.get('tree_sha', 'unknown'))}",
+        f"- Workflow run / attempt: {md_code(binding.get('workflow', {}).get('run_id', 'unknown'))} / {md_code(binding.get('workflow', {}).get('run_attempt', 'unknown'))}",
+        f"- Preflight artifact: {md_code(preflight.get('artifact_id', 'unknown'))}; digest={md_code(preflight.get('artifact_digest', 'unknown'))}; manifest={md_code(preflight.get('manifest_sha256', 'unknown'))}",
+        f"- Build artifact: {md_code(build.get('artifact_id', 'unknown'))}; digest={md_code(build.get('artifact_digest', 'unknown'))}; manifest={md_code(build.get('manifest_sha256', 'unknown'))}",
+        f"- Validation artifact: {md_code(validation.get('artifact_id', 'unknown'))}; digest={md_code(validation.get('artifact_digest', 'unknown'))}; manifest={md_code(validation.get('manifest_sha256', 'unknown'))}",
+        f"- Validation completion / expiry: {md_code(validation.get('completion_timestamp', 'unknown'))} / {md_code(validation.get('evidence_expires_at', 'unknown'))}",
+        f"- Publication activation: {md_code('disabled in committed source')}",
+        "- Read-only preparation only; this does not authorize publication.",
+    ]
+    _append_github_summary("\n".join(lines) + "\n")
+
+
+def canonical_publication_binding_bytes(binding: Mapping[str, Any]) -> bytes:
+    return json.dumps(binding, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def publication_binding_sha256(binding: Mapping[str, Any]) -> str:
+    return sha256_bytes(canonical_publication_binding_bytes(binding))
+
+
+def validate_release_upload_url(upload_url: object, release_id: int) -> str:
+    if type(release_id) is not int or release_id <= 0:
+        raise PublicationStateError("release ID must be a positive integer")
+    if not isinstance(upload_url, str) or not upload_url or len(upload_url) > MAX_UPLOAD_URL_CHARS:
+        raise PublicationStateError("release upload URL is missing or invalid")
+    base = upload_url
+    for suffix in ("{?name,label}", "{?name}"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    if any(char in base for char in "{}"):
+        raise PublicationStateError("release upload URL contains an unsupported template")
+    parsed = urllib.parse.urlsplit(base)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != PUBLICATION_UPLOAD_HOST
+        or parsed.port not in (None, 443)
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path != f"/repos/{EXPECTED_REPOSITORY}/releases/{release_id}/assets"
+    ):
+        raise PublicationStateError("release upload URL is not an explicitly trusted GitHub upload endpoint")
+    return f"https://{PUBLICATION_UPLOAD_HOST}{parsed.path}"
+
+
+def _validation_artifact_expected_specs() -> dict[str, dict[str, Any]]:
+    specs: dict[str, dict[str, Any]] = {
+        "validation-manifest.json": {"mode": 0o644, "max_size": MAX_MANIFEST_BYTES},
+        "report.md": {"mode": 0o644, "max_size": MAX_MANIFEST_BYTES},
+        PREFLIGHT_EVIDENCE_FILENAME: {"mode": 0o644, "max_size": MAX_MANIFEST_BYTES},
+    }
+    for target in TARGET_OBJECTS:
+        stem = target.stem
+        specs[f"{stem}.json"] = {"mode": 0o644, "max_size": MAX_SCANNER_STDOUT_BYTES}
+        specs[f"{stem}.stderr.log"] = {"mode": 0o644, "max_size": MAX_SCANNER_STDERR_BYTES}
+        specs[f"{stem}.txt"] = {"mode": 0o644, "max_size": MAX_MANIFEST_BYTES}
+    return specs
+
+
+def _verify_validation_manifest_for_publication(
+    manifest: object,
+    *,
+    semver: SemVer,
+    source_commit: str,
+    source_tree: str,
+    run_id: int,
+    run_attempt: int,
+    expected_ci_run_id: int,
+    expected_ci_run_attempt: int,
+    expected_codeql_run_id: int,
+    expected_codeql_analysis_id: int,
+    build_artifact_id: int,
+    build_artifact_digest: str,
+    build_artifact_size: int,
+    build_manifest_sha256: str,
+    build_manifest_size: int,
+    preflight_evidence: Mapping[str, Any],
+    preflight_payload: Mapping[str, Any],
+    source_assets: Sequence[Mapping[str, Any]],
+    build_asset_list: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    data = _require_mapping(manifest, "validation manifest", ArtifactError)
+    if data.get("schema_version") != SCHEMA_VERSION or data.get("kind") != "aerolatch-release-validation-manifest":
+        raise ArtifactError("unexpected validation manifest schema/kind")
+    if data.get("repository") != {"full_name": EXPECTED_REPOSITORY, "id": EXPECTED_REPOSITORY_ID}:
+        raise ArtifactError("validation manifest repository identity mismatch")
+    release = _require_mapping(data.get("release"), "validation release", ArtifactError)
+    if (
+        release.get("tag") != semver.tag
+        or release.get("version") != semver.version
+        or release.get("prerelease") is not semver.is_prerelease
+        or release.get("title") != semver.title
+        or release.get("make_latest") is not semver.make_latest
+    ):
+        raise ArtifactError("validation manifest release metadata mismatch")
+    if data.get("source") != {
+        "commit_sha": source_commit,
+        "tree_sha": source_tree,
+        "branch": "main",
+        "ref": "refs/heads/main",
+    }:
+        raise ArtifactError("validation manifest source identity mismatch")
+    if data.get("workflow") != {"run_id": run_id, "run_attempt": run_attempt, "workflow_path": WORKFLOW_PATH}:
+        raise ArtifactError("validation manifest workflow binding mismatch")
+    if data.get("expected_evidence") != {
+        "ci_run_id": expected_ci_run_id,
+        "ci_run_attempt": expected_ci_run_attempt,
+        "codeql_run_id": expected_codeql_run_id,
+        "codeql_analysis_id": expected_codeql_analysis_id,
+    }:
+        raise ArtifactError("validation manifest expected CI/CodeQL binding mismatch")
+    evidence = data.get("preflight_evidence")
+    if not isinstance(evidence, dict):
+        raise ArtifactError("validation manifest lacks mandatory retained preflight evidence")
+    if evidence != dict(preflight_evidence):
+        raise ArtifactError("validation manifest preflight evidence binding mismatch")
+    build_artifact = _require_mapping(data.get("build_artifact"), "validation build_artifact", ArtifactError)
+    if (
+        build_artifact.get("id") != build_artifact_id
+        or build_artifact.get("name") != BUILD_ARTIFACT_NAME
+        or build_artifact.get("digest") != build_artifact_digest
+        or build_artifact.get("size_in_bytes") != build_artifact_size
+        or build_artifact.get("expired") is not False
+        or build_artifact.get("manifest_sha256") != build_manifest_sha256
+    ):
+        raise ArtifactError("validation manifest build artifact binding mismatch")
+    if data.get("build_manifest") != {
+        "name": "build-manifest.json",
+        "size": build_manifest_size,
+        "sha256": build_manifest_sha256,
+    }:
+        raise ArtifactError("validation manifest build manifest binding mismatch")
+    if data.get("source_assets") != list(source_assets):
+        raise ArtifactError("validation manifest source asset hashes mismatch")
+    validated_assets = data.get("validated_assets")
+    if not isinstance(validated_assets, list) or len(validated_assets) != PUBLICATION_ASSET_COUNT:
+        raise ArtifactError("validation manifest prospective asset inventory mismatch")
+    expected_assets = {str(item["name"]): item for item in build_asset_list}
+    seen_assets: dict[str, dict[str, Any]] = {}
+    for item in validated_assets:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            raise ArtifactError("malformed validation manifest prospective asset")
+        name = item["name"]
+        if name in seen_assets or name not in expected_assets:
+            raise ArtifactError("unexpected or duplicate validation manifest prospective asset")
+        expected = expected_assets[name]
+        expected_kind = "checksum" if name == "checksums.txt" else "archive"
+        if (
+            item.get("size") != expected["size"]
+            or item.get("sha256") != expected["sha256"]
+            or item.get("kind") != expected_kind
+        ):
+            raise ArtifactError("validation manifest prospective asset hash/size/kind mismatch")
+        seen_assets[name] = item
+    if set(seen_assets) != set(expected_assets):
+        raise ArtifactError("validation manifest prospective asset set mismatch")
+    validation = _require_mapping(data.get("validation"), "validation.result", ArtifactError)
+    if (
+        validation.get("status") != "PASS"
+        or validation.get("failure_codes") != []
+        or validation.get("errors") != []
+        or validation.get("validator_schema_version") != SCHEMA_VERSION
+        or validation.get("max_publication_age_seconds") != MAX_PUBLICATION_EVIDENCE_AGE_SECONDS
+    ):
+        raise ArtifactError("validation evidence is not a clean PASS")
+    completion = parse_utc_timestamp(validation.get("completion_timestamp"), "validation completion_timestamp", ArtifactError)
+    expires = parse_utc_timestamp(validation.get("evidence_expires_at"), "validation evidence_expires_at", ArtifactError)
+    if expires != completion + dt.timedelta(seconds=MAX_PUBLICATION_EVIDENCE_AGE_SECONDS):
+        raise ArtifactError("validation evidence expiration binding mismatch")
+    eligibility = _require_mapping(data.get("eligibility"), "validation eligibility", ArtifactError)
+    ci = _require_mapping(eligibility.get("ci"), "validation CI eligibility", ArtifactError)
+    if (
+        ci.get("id") != expected_ci_run_id
+        or ci.get("run_attempt") != expected_ci_run_attempt
+        or ci.get("head_sha") != source_commit
+        or ci.get("head_branch") != "main"
+        or ci.get("event") != "push"
+        or ci.get("path") != CI_WORKFLOW_PATH
+        or ci.get("workflow_id") != CI_WORKFLOW_ID
+        or ci.get("status") != "completed"
+        or ci.get("conclusion") != "success"
+    ):
+        raise ArtifactError("validation CI eligibility binding mismatch")
+    codeql = _require_mapping(eligibility.get("codeql"), "validation CodeQL eligibility", ArtifactError)
+    codeql_run = _require_mapping(codeql.get("run"), "validation CodeQL run", ArtifactError)
+    analysis = _require_mapping(codeql.get("analysis"), "validation CodeQL analysis", ArtifactError)
+    if (
+        codeql_run.get("id") != expected_codeql_run_id
+        or codeql_run.get("head_sha") != source_commit
+        or codeql_run.get("head_branch") != "main"
+        or codeql_run.get("event") != "push"
+        or codeql_run.get("path") != CODEQL_WORKFLOW_PATH
+        or codeql_run.get("workflow_id") != CODEQL_WORKFLOW_ID
+        or codeql_run.get("conclusion") != "success"
+    ):
+        raise ArtifactError("validation CodeQL run binding mismatch")
+    if (
+        analysis.get("id") != expected_codeql_analysis_id
+        or analysis.get("commit_sha") != source_commit
+        or analysis.get("ref") != "refs/heads/main"
+        or analysis.get("analysis_key") != CODEQL_ANALYSIS_KEY
+        or analysis.get("category") != CODEQL_CATEGORY
+        or analysis.get("results_count") != 0
+        or type(analysis.get("rules_count")) is not int
+        or analysis.get("rules_count") <= 0
+        or analysis.get("error") not in ("", None)
+    ):
+        raise ArtifactError("validation CodeQL analysis binding mismatch")
+    preflight_ci = preflight_payload.get("eligibility", {}).get("ci", {})
+    preflight_codeql = preflight_payload.get("eligibility", {}).get("codeql", {})
+    if (
+        preflight_ci.get("id") != expected_ci_run_id
+        or preflight_ci.get("run_attempt") != expected_ci_run_attempt
+        or preflight_codeql.get("run", {}).get("id") != expected_codeql_run_id
+        or preflight_codeql.get("analysis", {}).get("id") != expected_codeql_analysis_id
+    ):
+        raise ArtifactError("retained preflight evidence CI/CodeQL binding mismatch")
+    binary_scan = _require_mapping(data.get("binary_scan"), "validation binary_scan", ArtifactError)
+    if (
+        binary_scan.get("scanner_name") != "govulncheck"
+        or binary_scan.get("scanner_version") != GOVULNCHECK_VERSION
+        or binary_scan.get("protocol_version") != GOVULNCHECK_PROTOCOL_VERSION
+        or binary_scan.get("database") != CANONICAL_DATABASE
+        or binary_scan.get("scan_mode") != "binary"
+        or binary_scan.get("scan_level") != "symbol"
+        or binary_scan.get("overall_status") != "PASS"
+        or binary_scan.get("terminal_marker_available") is not False
+        or binary_scan.get("valid_prefix_truncation_limitation") is not True
+    ):
+        raise ArtifactError("validation binary scan metadata is not clean PASS")
+    db_modified = parse_utc_timestamp(
+        binary_scan.get("database_last_modified"), "validation database_last_modified", ArtifactError
+    )
+    db_validation = _require_mapping(binary_scan.get("database_validation"), "validation database_validation", ArtifactError)
+    if db_validation.get("status") != "PASS" or db_validation.get("errors") != []:
+        raise ArtifactError("validation database validation is not PASS")
+    targets = binary_scan.get("targets")
+    if not isinstance(targets, list) or len(targets) != len(TARGET_OBJECTS):
+        raise ArtifactError("validation binary scan target inventory mismatch")
+    for target_obj, item in zip(TARGET_OBJECTS, targets):
+        target = _require_mapping(item, "validation target result", ArtifactError)
+        if (
+            target.get("target") != target_obj.label
+            or target.get("goos") != target_obj.goos
+            or target.get("goarch") != target_obj.goarch
+            or target.get("status") != "PASS"
+            or target.get("exit_code") != 0
+            or target.get("timed_out") is not False
+            or target.get("output_limit_exceeded") is not False
+            or target.get("validation_errors") != []
+            or target.get("failure_diagnostics") != []
+            or target.get("scanner_stderr_bytes") != 0
+        ):
+            raise ArtifactError(f"validation target result is not clean PASS: {safe_text(target_obj.label)}")
+        findings = _require_mapping(target.get("findings"), "validation target findings", ArtifactError)
+        if (
+            findings.get("total") != 0
+            or findings.get("symbol") != 0
+            or findings.get("package") != 0
+            or findings.get("module") != 0
+            or findings.get("unique_osv_ids") != []
+            or findings.get("unique_osv_ids_truncated") is not False
+        ):
+            raise ArtifactError(f"validation target has findings: {safe_text(target_obj.label)}")
+        config = _require_mapping(target.get("config"), "validation target config", ArtifactError)
+        if (
+            config.get("protocol_version") != GOVULNCHECK_PROTOCOL_VERSION
+            or config.get("scanner_name") != "govulncheck"
+            or config.get("scanner_version") != GOVULNCHECK_VERSION
+            or config.get("db") != CANONICAL_DATABASE
+            or config.get("db_last_modified") != binary_scan.get("database_last_modified")
+            or config.get("scan_level") != "symbol"
+            or config.get("scan_mode") != "binary"
+        ):
+            raise ArtifactError(f"validation target scanner config mismatch: {safe_text(target_obj.label)}")
+        if (
+            type(target.get("scanner_stdout_bytes")) is not int
+            or target["scanner_stdout_bytes"] <= 0
+            or target["scanner_stdout_bytes"] > MAX_SCANNER_STDOUT_BYTES
+            or not isinstance(target.get("scanner_stdout_sha256"), str)
+            or not SHA256_RE.fullmatch(target["scanner_stdout_sha256"])
+            or target.get("scanner_stderr_sha256") != sha256_bytes(b"")
+            or type(target.get("duration_ms")) is not int
+            or target["duration_ms"] < 0
+        ):
+            raise ArtifactError(f"validation target output metadata invalid: {safe_text(target_obj.label)}")
+        if target.get("scan_files") != {
+            "stdout": f"{target_obj.stem}.json",
+            "stderr": f"{target_obj.stem}.stderr.log",
+            "summary": f"{target_obj.stem}.txt",
+        }:
+            raise ArtifactError(f"validation target scan file names invalid: {safe_text(target_obj.label)}")
+    return data
+
+
+def verify_publication_inputs(
+    *,
+    client: Any,
+    source_root: Path,
+    version: str,
+    source_commit: str,
+    source_tree: str,
+    run_id: int,
+    run_attempt: int,
+    preflight_artifact_id: int,
+    preflight_artifact_digest: str,
+    preflight_manifest_sha256: str,
+    build_artifact_id: int,
+    build_artifact_digest: str,
+    build_manifest_sha256: str,
+    validation_artifact_id: int,
+    validation_artifact_digest: str,
+    validation_manifest_sha256: str,
+    expected_ci_run_id: int,
+    expected_ci_run_attempt: int,
+    expected_codeql_run_id: int,
+    expected_codeql_analysis_id: int,
+    now_fn: Callable[[], dt.datetime] = utcnow,
+) -> dict[str, Any]:
+    semver = parse_semver(version)
+    source_commit = _require_sha(source_commit, "source commit")
+    source_tree = _require_sha(source_tree, "source tree")
+    if run_attempt != 1:
+        raise EligibilityError("publication requires workflow run_attempt 1")
+    if type(run_id) is not int or run_id <= 0:
+        raise InputError("publication run_id must be a positive integer")
+    if not isinstance(validation_manifest_sha256, str) or not SHA256_RE.fullmatch(validation_manifest_sha256):
+        raise ArtifactError("validation manifest SHA-256 is invalid")
+    if not isinstance(build_manifest_sha256, str) or not SHA256_RE.fullmatch(build_manifest_sha256):
+        raise ArtifactError("build manifest SHA-256 is invalid")
+    verify_git_checkout(source_root, source_commit, source_tree)
+    source_assets = source_asset_hashes(source_root, source_commit, source_tree)
+    with tempfile.TemporaryDirectory(prefix="publication-verify-") as tmp_text:
+        tmp = Path(tmp_text)
+        preflight_result = download_and_verify_preflight_artifact(
+            client,
+            artifact_id=preflight_artifact_id,
+            artifact_digest=preflight_artifact_digest,
+            manifest_sha256=preflight_manifest_sha256,
+            expected_run_id=run_id,
+            source_commit=source_commit,
+            source_tree=source_tree,
+            semver=semver,
+            work_dir=tmp / "preflight",
+            now_fn=now_fn,
+        )
+        build_meta, build_expires, build_bare, build_api_digest = _get_verified_artifact_metadata(
+            client,
+            artifact_id=build_artifact_id,
+            expected_name=BUILD_ARTIFACT_NAME,
+            expected_digest=build_artifact_digest,
+            max_size=MAX_OUTER_ZIP_BYTES,
+            expected_run_id=run_id,
+            source_commit=source_commit,
+            now_fn=now_fn,
+        )
+        build_zip = tmp / "build-artifact.zip"
+        size, digest = client.download_artifact(build_artifact_id, build_zip, max_bytes=MAX_OUTER_ZIP_BYTES)
+        if size != build_meta["size_in_bytes"] or digest != build_bare:
+            raise ArtifactError("downloaded build artifact identity mismatch")
+        build_outer = tmp / "build-outer"
+        validate_and_extract_zip(
+            build_zip,
+            build_outer,
+            _outer_expected_specs(semver),
+            max_compressed_bytes=MAX_OUTER_ZIP_BYTES,
+            max_extracted_bytes=MAX_OUTER_EXTRACTED_BYTES,
+            max_entries=MAX_OUTER_ENTRIES,
+            verify_sha256=build_bare,
+            allow_low_dos_attr=True,
+        )
+        build_files = build_outer / "files"
+        build_manifest_bytes = read_bounded_bytes(build_files / "build-manifest.json", MAX_MANIFEST_BYTES)
+        build_manifest_size = len(build_manifest_bytes)
+        if sha256_bytes(build_manifest_bytes) != build_manifest_sha256:
+            raise ArtifactError("build manifest SHA-256 mismatch")
+        build_manifest_data = strict_json_loads(build_manifest_bytes.decode("utf-8"), ArtifactError)
+        _verify_build_manifest(
+            build_manifest_data,
+            semver=semver,
+            source_commit=source_commit,
+            source_tree=source_tree,
+            source_assets=source_assets,
+            outer_files=build_files,
+            expected_run_id=run_id,
+        )
+        metadata_data = strict_json_loads(
+            read_bounded_bytes(build_files / "metadata.json", MAX_MANIFEST_BYTES).decode("utf-8"), ArtifactError
+        )
+        _verify_metadata_json(metadata_data, semver, source_commit)
+        archive_metadata = build_manifest_data["archives"]
+        artifacts_data = strict_json_loads(
+            read_bounded_bytes(build_files / "artifacts.json", MAX_MANIFEST_BYTES).decode("utf-8"), ArtifactError
+        )
+        _verify_artifacts_json(artifacts_data, archive_metadata)
+        _read_and_verify_checksums(build_files / "checksums.txt", archive_metadata, semver)
+        release_notes_bytes = read_bounded_bytes(build_files / "CHANGELOG.md", MAX_MANIFEST_BYTES)
+        if sha256_bytes(release_notes_bytes) != build_manifest_data["release_notes"]["sha256"]:
+            raise ArtifactError("CHANGELOG.md does not match build manifest")
+        try:
+            release_notes_text = release_notes_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ArtifactError("CHANGELOG.md is not UTF-8") from exc
+        release_notes = {
+            "name": "CHANGELOG.md",
+            "size": len(release_notes_bytes),
+            "sha256": build_manifest_data["release_notes"]["sha256"],
+        }
+        asset_specs: dict[str, tuple[int, str]] = {
+            str(item["name"]): (int(item["size"]), str(item["sha256"])) for item in archive_metadata
+        }
+        asset_specs["checksums.txt"] = (
+            int(build_manifest_data["checksums_txt"]["size"]),
+            str(build_manifest_data["checksums_txt"]["sha256"]),
+        )
+        expected_asset_names = set(archive_names(semver).values()) | {"checksums.txt"}
+        if set(asset_specs) != expected_asset_names or len(asset_specs) != PUBLICATION_ASSET_COUNT:
+            raise ArtifactError("prospective release asset inventory mismatch")
+        asset_bytes: dict[str, bytes] = {}
+        build_asset_list: list[dict[str, Any]] = []
+        for name in sorted(asset_specs):
+            size, sha = asset_specs[name]
+            bound = MAX_CHECKSUMS_BYTES if name == "checksums.txt" else MAX_ARCHIVE_BYTES
+            raw = read_bounded_bytes(build_files / name, bound)
+            if len(raw) != size or sha256_bytes(raw) != sha:
+                raise ArtifactError(f"prospective release asset hash/size mismatch: {safe_text(name)}")
+            asset_bytes[name] = raw
+            build_asset_list.append({"name": name, "size": size, "sha256": sha})
+        validation_meta, validation_expires, validation_bare, validation_api_digest = _get_verified_artifact_metadata(
+            client,
+            artifact_id=validation_artifact_id,
+            expected_name=VALIDATION_ARTIFACT_NAME,
+            expected_digest=validation_artifact_digest,
+            max_size=MAX_OUTER_ZIP_BYTES,
+            expected_run_id=run_id,
+            source_commit=source_commit,
+            now_fn=now_fn,
+        )
+        validation_zip = tmp / "validation-artifact.zip"
+        size, digest = client.download_artifact(
+            validation_artifact_id, validation_zip, max_bytes=MAX_OUTER_ZIP_BYTES
+        )
+        if size != validation_meta["size_in_bytes"] or digest != validation_bare:
+            raise ArtifactError("downloaded validation artifact identity mismatch")
+        validation_outer = tmp / "validation-outer"
+        validate_and_extract_zip(
+            validation_zip,
+            validation_outer,
+            _validation_artifact_expected_specs(),
+            max_compressed_bytes=MAX_OUTER_ZIP_BYTES,
+            max_extracted_bytes=MAX_VALIDATION_OUTPUT_BYTES,
+            max_entries=MAX_OUTER_ENTRIES,
+            verify_sha256=validation_bare,
+            allow_low_dos_attr=True,
+        )
+        validation_files = validation_outer / "files"
+        validation_manifest_bytes = read_bounded_bytes(
+            validation_files / "validation-manifest.json", MAX_MANIFEST_BYTES
+        )
+        validation_manifest_size = len(validation_manifest_bytes)
+        if sha256_bytes(validation_manifest_bytes) != validation_manifest_sha256:
+            raise ArtifactError("validation manifest SHA-256 mismatch")
+        validation_manifest_data = strict_json_loads(
+            validation_manifest_bytes.decode("utf-8"), ArtifactError
+        )
+        retained_preflight = read_bounded_bytes(validation_files / PREFLIGHT_EVIDENCE_FILENAME, MAX_MANIFEST_BYTES)
+        if retained_preflight != preflight_result["bytes"]:
+            raise ArtifactError("retained preflight evidence bytes mismatch")
+        validation_manifest_data = _verify_validation_manifest_for_publication(
+            validation_manifest_data,
+            semver=semver,
+            source_commit=source_commit,
+            source_tree=source_tree,
+            run_id=run_id,
+            run_attempt=run_attempt,
+            expected_ci_run_id=expected_ci_run_id,
+            expected_ci_run_attempt=expected_ci_run_attempt,
+            expected_codeql_run_id=expected_codeql_run_id,
+            expected_codeql_analysis_id=expected_codeql_analysis_id,
+            build_artifact_id=build_artifact_id,
+            build_artifact_digest=build_api_digest,
+            build_artifact_size=build_meta["size_in_bytes"],
+            build_manifest_sha256=build_manifest_sha256,
+            build_manifest_size=build_manifest_size,
+            preflight_evidence=preflight_result["evidence"],
+            preflight_payload=preflight_result["payload"],
+            source_assets=source_assets,
+            build_asset_list=build_asset_list,
+        )
+        for target_data in validation_manifest_data["binary_scan"]["targets"]:
+            files = target_data["scan_files"]
+            stdout_raw = read_bounded_bytes(validation_files / files["stdout"], MAX_SCANNER_STDOUT_BYTES)
+            stderr_raw = read_bounded_bytes(validation_files / files["stderr"], MAX_SCANNER_STDERR_BYTES)
+            summary_raw = read_bounded_bytes(validation_files / files["summary"], MAX_MANIFEST_BYTES)
+            if (
+                len(stdout_raw) != target_data["scanner_stdout_bytes"]
+                or sha256_bytes(stdout_raw) != target_data["scanner_stdout_sha256"]
+                or len(stderr_raw) != target_data["scanner_stderr_bytes"]
+                or sha256_bytes(stderr_raw) != target_data["scanner_stderr_sha256"]
+                or not summary_raw
+            ):
+                raise ArtifactError("validation raw scanner evidence hash/size mismatch")
+        # Validate report.md exists and is bounded/UTF-8; content is sanitized artifact evidence.
+        report_raw = read_bounded_bytes(validation_files / "report.md", MAX_MANIFEST_BYTES)
+        try:
+            report_raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ArtifactError("validation report.md is not UTF-8") from exc
+        if not report_raw:
+            raise ArtifactError("validation report.md is empty")
+        binding = {
+            "schema_version": SCHEMA_VERSION,
+            "kind": PUBLICATION_BINDING_KIND,
+            "repository": {"full_name": EXPECTED_REPOSITORY, "id": EXPECTED_REPOSITORY_ID},
+            "workflow": {
+                "workflow_id": 461832799,
+                "workflow_path": WORKFLOW_PATH,
+                "run_id": run_id,
+                "run_attempt": 1,
+                "event": "workflow_dispatch",
+                "head_branch": "main",
+                "ref": "refs/heads/main",
+            },
+            "source": {"commit_sha": source_commit, "tree_sha": source_tree},
+            "release": {
+                "tag": semver.tag,
+                "version": semver.version,
+                "title": semver.title,
+                "prerelease": semver.is_prerelease,
+                "make_latest": semver.make_latest,
+            },
+            "release_notes": release_notes,
+            "preflight": {
+                "artifact_id": preflight_artifact_id,
+                "artifact_digest": preflight_result["evidence"]["artifact_digest"],
+                "artifact_size_in_bytes": preflight_result["evidence"]["artifact_size_in_bytes"],
+                "manifest_sha256": preflight_manifest_sha256,
+                "manifest_size": preflight_result["size"],
+            },
+            "build": {
+                "artifact_id": build_artifact_id,
+                "artifact_digest": build_api_digest,
+                "artifact_size_in_bytes": build_meta["size_in_bytes"],
+                "manifest_sha256": build_manifest_sha256,
+                "manifest_size": build_manifest_size,
+            },
+            "validation": {
+                "artifact_id": validation_artifact_id,
+                "artifact_digest": validation_api_digest,
+                "artifact_size_in_bytes": validation_meta["size_in_bytes"],
+                "manifest_sha256": validation_manifest_sha256,
+                "manifest_size": validation_manifest_size,
+                "status": "PASS",
+                "completion_timestamp": validation_manifest_data["validation"]["completion_timestamp"],
+                "evidence_expires_at": validation_manifest_data["validation"]["evidence_expires_at"],
+                "database": CANONICAL_DATABASE,
+                "database_last_modified": validation_manifest_data["binary_scan"]["database_last_modified"],
+            },
+            "expected_evidence": {
+                "ci_run_id": expected_ci_run_id,
+                "ci_run_attempt": expected_ci_run_attempt,
+                "codeql_run_id": expected_codeql_run_id,
+                "codeql_analysis_id": expected_codeql_analysis_id,
+            },
+            "assets": build_asset_list,
+        }
+        binding_sha = publication_binding_sha256(binding)
+        return {
+            "binding": binding,
+            "binding_sha256": binding_sha,
+            "assets": asset_bytes,
+            "release_notes": release_notes_text,
+            "build_manifest": build_manifest_data,
+            "validation_manifest": validation_manifest_data,
+            "preflight_payload": preflight_result["payload"],
+            "preflight_evidence": preflight_result["evidence"],
+            "artifact_expirations": {
+                "preflight": preflight_result["evidence"]["expires_at"],
+                "build": format_timestamp(build_expires),
+                "validation": format_timestamp(validation_expires),
+            },
+        }
+
+
+def prepare_publication_binding(
+    *,
+    client: Any,
+    source_root: Path,
+    version: str,
+    source_commit: str,
+    source_tree: str,
+    run_id: int,
+    run_attempt: int,
+    preflight_artifact_id: int,
+    preflight_artifact_digest: str,
+    preflight_manifest_sha256: str,
+    build_artifact_id: int,
+    build_artifact_digest: str,
+    build_manifest_sha256: str,
+    validation_artifact_id: int,
+    validation_artifact_digest: str,
+    validation_manifest_sha256: str,
+    expected_ci_run_id: int,
+    expected_ci_run_attempt: int,
+    expected_codeql_run_id: int,
+    expected_codeql_analysis_id: int,
+    now_fn: Callable[[], dt.datetime] = utcnow,
+) -> dict[str, Any]:
+    bundle = verify_publication_inputs(
+        client=client,
+        source_root=source_root,
+        version=version,
+        source_commit=source_commit,
+        source_tree=source_tree,
+        run_id=run_id,
+        run_attempt=run_attempt,
+        preflight_artifact_id=preflight_artifact_id,
+        preflight_artifact_digest=preflight_artifact_digest,
+        preflight_manifest_sha256=preflight_manifest_sha256,
+        build_artifact_id=build_artifact_id,
+        build_artifact_digest=build_artifact_digest,
+        build_manifest_sha256=build_manifest_sha256,
+        validation_artifact_id=validation_artifact_id,
+        validation_artifact_digest=validation_artifact_digest,
+        validation_manifest_sha256=validation_manifest_sha256,
+        expected_ci_run_id=expected_ci_run_id,
+        expected_ci_run_attempt=expected_ci_run_attempt,
+        expected_codeql_run_id=expected_codeql_run_id,
+        expected_codeql_analysis_id=expected_codeql_analysis_id,
+        now_fn=now_fn,
+    )
+    write_publication_binding_step_summary(bundle["binding"], bundle["binding_sha256"])
+    return bundle
+
+
 def run_preflight(
     *,
     client: Any,
@@ -3661,6 +4860,1219 @@ def run_preflight(
     return result
 
 
+# ---------------------------------------------------------------------------
+# Publication activation, environment, eligibility, and state machine
+# ---------------------------------------------------------------------------
+
+
+def require_publication_activation() -> int:
+    if PUBLICATION_ACTIVATION_ENABLED is not True:
+        raise ActivationError("publication activation is disabled in committed source")
+    env_id = PUBLICATION_ENVIRONMENT_ID
+    if type(env_id) is not int or env_id <= 0:
+        raise ActivationError("committed publication environment identity is missing or invalid")
+    return env_id
+
+
+def _require_bool_field(mapping: Mapping[str, Any], key: str, expected: bool, name: str, error_type: type[ReleaseSecurityError]) -> None:
+    value = mapping.get(key)
+    if type(value) is not bool or value is not expected:
+        raise error_type(f"{name}.{key} must be {str(expected).lower()}")
+
+
+def verify_publication_environment(
+    client: Any,
+    *,
+    run_id: int,
+    run_attempt: int = 1,
+    expected_environment_id: int | None = None,
+    now_fn: Callable[[], dt.datetime] = utcnow,
+) -> dict[str, Any]:
+    if run_attempt != 1:
+        raise EnvironmentGateError("publication environment requires workflow run_attempt 1")
+    if expected_environment_id is None:
+        expected_environment_id = require_publication_activation()
+    if type(expected_environment_id) is not int or expected_environment_id <= 0:
+        raise ActivationError("publication environment identity is missing or invalid")
+    path = f"/repos/{EXPECTED_REPOSITORY}/environments/{urllib.parse.quote(PUBLICATION_ENVIRONMENT_NAME, safe='')}"
+    try:
+        environment = client.get_json(path)
+    except Exception as exc:
+        raise EnvironmentGateError(f"cannot verify publication environment: {safe_text(exc, MAX_DIAGNOSTIC_CHARS)}") from exc
+    environment = _require_mapping(environment, "publication environment", EnvironmentGateError)
+    if type(environment.get("id")) is not int or environment.get("id") != expected_environment_id:
+        raise EnvironmentGateError("publication environment ID mismatch or missing")
+    if environment.get("name") != PUBLICATION_ENVIRONMENT_NAME:
+        raise EnvironmentGateError("publication environment name mismatch")
+    _require_bool_field(environment, "can_admins_bypass", False, "publication environment", EnvironmentGateError)
+    if environment.get("deployment_branch_policy") != {"protected_branches": False, "custom_branch_policies": True}:
+        raise EnvironmentGateError("publication environment must use custom main-only deployment branch policy")
+    rules = environment.get("protection_rules")
+    if not isinstance(rules, list) or len(rules) != 1:
+        raise EnvironmentGateError("publication environment must have exactly one protection rule")
+    rule = _require_mapping(rules[0], "publication environment protection rule", EnvironmentGateError)
+    if not set(rule) <= {"id", "node_id", "type", "prevent_self_review", "reviewers"}:
+        raise EnvironmentGateError("publication environment has unexpected protection rule fields")
+    if rule.get("type") != "required_reviewers":
+        raise EnvironmentGateError("publication environment protection rule must be required_reviewers")
+    _require_bool_field(rule, "prevent_self_review", False, "publication environment protection rule", EnvironmentGateError)
+    reviewers = rule.get("reviewers")
+    if not isinstance(reviewers, list) or len(reviewers) != 1:
+        raise EnvironmentGateError("publication environment must have exactly one required reviewer")
+    reviewer_entry = _require_mapping(reviewers[0], "publication environment reviewer entry", EnvironmentGateError)
+    if reviewer_entry.get("type") != PUBLICATION_REVIEWER_TYPE:
+        raise EnvironmentGateError("publication environment reviewer must be User")
+    reviewer = _require_mapping(reviewer_entry.get("reviewer"), "publication environment reviewer", EnvironmentGateError)
+    if (
+        type(reviewer.get("id")) is not int
+        or reviewer.get("id") != PUBLICATION_REVIEWER_ID
+        or reviewer.get("login") != PUBLICATION_REVIEWER_LOGIN
+    ):
+        raise EnvironmentGateError("publication environment reviewer identity mismatch")
+    policies_path = f"{path}/deployment-branch-policies"
+    try:
+        policy_response = client.get_json(policies_path)
+    except Exception as exc:
+        raise EnvironmentGateError(f"cannot verify publication environment branch policies: {safe_text(exc, MAX_DIAGNOSTIC_CHARS)}") from exc
+    policy_response = _require_mapping(policy_response, "publication environment branch policies", EnvironmentGateError)
+    policies = policy_response.get("branch_policies")
+    if type(policy_response.get("total_count")) is not int or policy_response["total_count"] != 1:
+        raise EnvironmentGateError("publication environment must have exactly one deployment branch policy")
+    if not isinstance(policies, list) or len(policies) != 1:
+        raise EnvironmentGateError("publication environment branch policy inventory mismatch")
+    policy = _require_mapping(policies[0], "publication environment branch policy", EnvironmentGateError)
+    if policy.get("type") != "branch" or policy.get("name") != "main":
+        raise EnvironmentGateError("publication environment branch policy must be exact main-only branch")
+    approvals_path = f"/repos/{EXPECTED_REPOSITORY}/actions/runs/{run_id}/approvals"
+    try:
+        approvals = client.get_json(approvals_path)
+    except Exception as exc:
+        raise EnvironmentGateError(f"cannot verify publication run approval: {safe_text(exc, MAX_DIAGNOSTIC_CHARS)}") from exc
+    if not isinstance(approvals, list) or len(approvals) != 1:
+        raise EnvironmentGateError("publication run must have exactly one approval record")
+    approval = _require_mapping(approvals[0], "publication approval", EnvironmentGateError)
+    if approval.get("state") != "approved":
+        raise EnvironmentGateError("publication environment approval is not approved")
+    approval_user = _require_mapping(approval.get("user"), "publication approval user", EnvironmentGateError)
+    if (
+        type(approval_user.get("id")) is not int
+        or approval_user.get("id") != PUBLICATION_REVIEWER_ID
+        or approval_user.get("login") != PUBLICATION_REVIEWER_LOGIN
+    ):
+        raise EnvironmentGateError("publication approval user identity mismatch")
+    approval_envs = approval.get("environments")
+    if not isinstance(approval_envs, list) or len(approval_envs) != 1:
+        raise EnvironmentGateError("publication approval environment inventory mismatch")
+    approval_env = _require_mapping(approval_envs[0], "publication approval environment", EnvironmentGateError)
+    if (
+        type(approval_env.get("id")) is not int
+        or approval_env.get("id") != expected_environment_id
+        or approval_env.get("name") != PUBLICATION_ENVIRONMENT_NAME
+    ):
+        raise EnvironmentGateError("publication approval environment identity mismatch")
+    if approval_env.get("can_admins_bypass") is not False:
+        raise EnvironmentGateError("publication approval environment bypass state mismatch")
+    checked_at = now_fn()
+    return {
+        "environment": {
+            "id": expected_environment_id,
+            "name": PUBLICATION_ENVIRONMENT_NAME,
+            "can_admins_bypass": False,
+            "updated_at": safe_text(environment.get("updated_at", ""), 80),
+            "branch_policy": {"type": "branch", "name": "main"},
+        },
+        "reviewer": {"login": PUBLICATION_REVIEWER_LOGIN, "id": PUBLICATION_REVIEWER_ID, "type": "User"},
+        "approval": {
+            "state": "approved",
+            "user": {"login": PUBLICATION_REVIEWER_LOGIN, "id": PUBLICATION_REVIEWER_ID},
+            "environment_id": expected_environment_id,
+        },
+        "checked_at": format_timestamp(checked_at),
+    }
+
+
+def verify_validation_publication_freshness(binding: Mapping[str, Any], *, now_fn: Callable[[], dt.datetime] = utcnow) -> dict[str, Any]:
+    now = now_fn()
+    validation = _require_mapping(binding.get("validation"), "publication validation binding", PublicationEligibilityError)
+    completion = parse_utc_timestamp(
+        validation.get("completion_timestamp"), "validation completion_timestamp", PublicationEligibilityError
+    )
+    expires = parse_utc_timestamp(
+        validation.get("evidence_expires_at"), "validation evidence_expires_at", PublicationEligibilityError
+    )
+    db_modified = parse_utc_timestamp(
+        validation.get("database_last_modified"), "database_last_modified", PublicationEligibilityError
+    )
+    if completion > now:
+        raise PublicationEligibilityError("validation completion timestamp is future-dated")
+    if expires <= now:
+        raise PublicationEligibilityError("validation evidence has expired")
+    validation_age = (now - completion).total_seconds()
+    if validation_age > MAX_PUBLICATION_EVIDENCE_AGE_SECONDS:
+        raise PublicationEligibilityError("validation evidence is older than 24 hours")
+    if db_modified > now:
+        raise PublicationEligibilityError("vulnerability database modification timestamp is future-dated")
+    db_age = (now - db_modified).total_seconds()
+    if db_age > MAX_DB_AGE_SECONDS:
+        raise PublicationEligibilityError("vulnerability database is older than seven days at publication time")
+    return {
+        "checked_at": format_timestamp(now),
+        "validation_age_seconds": validation_age,
+        "evidence_expires_at": format_timestamp(expires),
+        "database_age_seconds": db_age,
+    }
+
+
+def verify_publication_repository_eligibility(
+    client: Any,
+    *,
+    source_commit: str,
+    source_tree: str,
+    expected_ci_run_id: int,
+    expected_ci_run_attempt: int,
+    expected_codeql_run_id: int,
+    expected_codeql_analysis_id: int,
+) -> dict[str, Any]:
+    repo = verify_repository(client)
+    main_ref = _require_mapping(
+        client.get_json(f"/repos/{EXPECTED_REPOSITORY}/git/ref/heads/main"),
+        "publication main ref",
+        PublicationEligibilityError,
+    )
+    if main_ref.get("ref") != "refs/heads/main":
+        raise PublicationEligibilityError("unexpected publication main ref identity")
+    main_object = _require_mapping(main_ref.get("object"), "publication main object", PublicationEligibilityError)
+    if main_object.get("sha") != source_commit:
+        raise PublicationEligibilityError("current main is not the validated source commit")
+    commit = _require_mapping(
+        client.get_json(f"/repos/{EXPECTED_REPOSITORY}/git/commits/{source_commit}"),
+        "publication source commit",
+        PublicationEligibilityError,
+    )
+    if _require_mapping(commit.get("tree"), "publication source tree", PublicationEligibilityError).get("sha") != source_tree:
+        raise PublicationEligibilityError("current main tree is not the validated source tree")
+    eligibility = verify_eligibility(client, source_commit)
+    ci = eligibility["ci"]
+    codeql = eligibility["codeql"]
+    if (
+        ci["id"] != expected_ci_run_id
+        or ci["run_attempt"] != expected_ci_run_attempt
+        or ci["head_sha"] != source_commit
+        or ci["conclusion"] != "success"
+    ):
+        raise PublicationEligibilityError("production CI evidence does not match expected publication binding")
+    if (
+        codeql["run"]["id"] != expected_codeql_run_id
+        or codeql["analysis"]["id"] != expected_codeql_analysis_id
+        or codeql["analysis"]["commit_sha"] != source_commit
+        or codeql["analysis"]["results_count"] != 0
+        or codeql["analysis"]["error"] not in ("", None)
+    ):
+        raise PublicationEligibilityError("production CodeQL evidence does not match expected publication binding")
+    return {"repository": repo, "ci": ci, "codeql": codeql}
+
+
+def _tag_ref_path(tag: str) -> str:
+    return f"/repos/{EXPECTED_REPOSITORY}/git/ref/tags/{urllib.parse.quote(tag, safe='')}"
+
+
+def verify_publication_remote_conflicts(
+    client: Any,
+    semver: SemVer,
+    source_commit: str,
+    *,
+    expected_tag_present: bool,
+    own_release_id: int | None = None,
+) -> dict[str, Any]:
+    ref = client.get_json(_tag_ref_path(semver.tag), allow_not_found=True)
+    if expected_tag_present:
+        if not isinstance(ref, dict):
+            raise PublicationEligibilityError("expected release tag ref is missing")
+        if ref.get("ref") != f"refs/tags/{semver.tag}":
+            raise PublicationEligibilityError("release tag ref identity mismatch")
+        ref_object = _require_mapping(ref.get("object"), "release tag object", PublicationEligibilityError)
+        if ref_object.get("sha") != source_commit:
+            raise PublicationEligibilityError("release tag target does not equal exact source commit")
+        if "type" in ref_object and ref_object.get("type") != "commit":
+            raise PublicationEligibilityError("release tag must be a lightweight commit ref")
+    elif ref is not None:
+        raise PublicationEligibilityError("conflicting remote release tag already exists")
+    published: list[SemVer] = []
+    own_draft: dict[str, Any] | None = None
+    for release in fetch_all_releases(client):
+        if not isinstance(release, dict):
+            raise PublicationEligibilityError("malformed remote release record")
+        tag_name = release.get("tag_name")
+        if not isinstance(tag_name, str) or not tag_name:
+            raise PublicationEligibilityError("remote release has invalid tag_name")
+        draft = release.get("draft")
+        if type(draft) is not bool:
+            raise PublicationEligibilityError("remote release draft state is invalid")
+        if tag_name == semver.tag:
+            if own_release_id is not None and type(release.get("id")) is int and release.get("id") == own_release_id and draft is True:
+                if own_draft is not None:
+                    raise PublicationEligibilityError("duplicate own draft release records")
+                own_draft = release
+                continue
+            raise PublicationEligibilityError(f"conflicting release exists for requested tag: {safe_text(tag_name)}")
+        if draft is False:
+            try:
+                published_version = parse_semver(tag_name)
+            except InputError as exc:
+                raise PublicationEligibilityError(f"published release has invalid SemVer tag: {safe_text(tag_name)}") from exc
+            published.append(published_version)
+            if not semver > published_version:
+                raise PublicationEligibilityError(
+                    f"release version {semver.tag} does not have forward SemVer precedence over published {published_version.tag}"
+                )
+    if own_release_id is not None and own_draft is None:
+        raise PublicationEligibilityError("expected own draft release is missing")
+    return {
+        "published_release_count": len(published),
+        "max_published_release": max(published).tag if published else None,
+        "tag_present": expected_tag_present,
+        "own_draft_release_id": own_release_id,
+    }
+
+
+def _observe_tag_state(client: Any, tag: str, source_commit: str) -> dict[str, Any]:
+    try:
+        ref = client.get_json(_tag_ref_path(tag), allow_not_found=True)
+    except Exception as exc:
+        return {"known": False, "error": safe_text(exc, MAX_DIAGNOSTIC_CHARS)}
+    if ref is None:
+        return {"known": True, "present": False}
+    if not isinstance(ref, dict):
+        return {"known": False, "error": "malformed tag ref response"}
+    obj = ref.get("object") if isinstance(ref.get("object"), dict) else {}
+    return {
+        "known": True,
+        "present": True,
+        "ref": safe_text(ref.get("ref", ""), 120),
+        "object_sha": safe_text(obj.get("sha", ""), 80),
+        "object_type": safe_text(obj.get("type", ""), 40),
+        "exact_source_target": obj.get("sha") == source_commit,
+    }
+
+
+def _fetch_all_release_assets(client: Any, release_id: int) -> list[dict[str, Any]]:
+    assets: list[dict[str, Any]] = []
+    for page in range(1, 21):
+        data = client.get_json(
+            f"/repos/{EXPECTED_REPOSITORY}/releases/{release_id}/assets",
+            {"per_page": 100, "page": page},
+        )
+        if not isinstance(data, list):
+            raise PublicationStateError("release asset list response must be a list")
+        for item in data:
+            assets.append(_require_mapping(item, "release asset", PublicationStateError))
+        if len(data) < 100:
+            break
+    else:
+        raise PublicationStateError("too many release asset pages")
+    return assets
+
+
+def _asset_observation(asset: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": asset.get("id") if type(asset.get("id")) is int else None,
+        "name": safe_text(asset.get("name", ""), 120),
+        "state": safe_text(asset.get("state", ""), 40),
+        "size": asset.get("size") if type(asset.get("size")) is int else None,
+        "digest": safe_text(asset.get("digest"), 80) if isinstance(asset.get("digest"), str) else None,
+    }
+
+
+def _validate_asset_matches(
+    asset: Mapping[str, Any],
+    *,
+    expected_name: str,
+    expected_size: int,
+    expected_sha: str,
+    error_type: type[ReleaseSecurityError] = PublicationStateError,
+) -> None:
+    if asset.get("name") != expected_name:
+        raise error_type("release asset name mismatch")
+    if asset.get("state") != "uploaded":
+        raise error_type(f"release asset state is not uploaded: {safe_text(expected_name)}")
+    if type(asset.get("size")) is not int or asset.get("size") != expected_size:
+        raise error_type(f"release asset size mismatch: {safe_text(expected_name)}")
+    if asset.get("digest") != f"sha256:{expected_sha}":
+        raise error_type(f"release asset digest mismatch or unavailable: {safe_text(expected_name)}")
+
+
+def _verify_asset_inventory(
+    assets: Sequence[Mapping[str, Any]],
+    expected_assets: Sequence[Mapping[str, Any]],
+    *,
+    allow_partial: bool = False,
+) -> dict[str, Any]:
+    expected = {str(item["name"]): item for item in expected_assets}
+    seen: dict[str, Mapping[str, Any]] = {}
+    for asset in assets:
+        if not isinstance(asset, Mapping):
+            raise PublicationStateError("malformed release asset observation")
+        name = asset.get("name")
+        if not isinstance(name, str) or not name:
+            raise PublicationStateError("release asset missing name")
+        if name in seen:
+            raise PublicationStateError(f"duplicate release asset: {safe_text(name)}")
+        if name not in expected:
+            raise PublicationStateError(f"unexpected release asset: {safe_text(name)}")
+        item = expected[name]
+        _validate_asset_matches(
+            asset,
+            expected_name=name,
+            expected_size=int(item["size"]),
+            expected_sha=str(item["sha256"]),
+        )
+        seen[name] = asset
+    if not allow_partial and set(seen) != set(expected):
+        raise PublicationStateError("release asset inventory is incomplete")
+    if allow_partial and not set(seen) <= set(expected):
+        raise PublicationStateError("release asset inventory contains unexpected assets")
+    return {
+        "complete": set(seen) == set(expected),
+        "assets": [_asset_observation(seen[name]) for name in sorted(seen)],
+    }
+
+
+def _observe_assets_readonly(client: Any, release_id: int) -> dict[str, Any]:
+    try:
+        assets = _fetch_all_release_assets(client, release_id)
+    except Exception as exc:
+        return {"known": False, "error": safe_text(exc, MAX_DIAGNOSTIC_CHARS)}
+    return {"known": True, "assets": [_asset_observation(asset) for asset in sorted(assets, key=lambda a: str(a.get("name", "")))]}
+
+
+def _observe_releases_for_tag(client: Any, tag: str) -> dict[str, Any]:
+    try:
+        releases = fetch_all_releases(client)
+    except Exception as exc:
+        return {"known": False, "error": safe_text(exc, MAX_DIAGNOSTIC_CHARS)}
+    matching = []
+    for release in releases:
+        if isinstance(release, dict) and release.get("tag_name") == tag:
+            matching.append(
+                {
+                    "id": release.get("id") if type(release.get("id")) is int else None,
+                    "tag_name": safe_text(release.get("tag_name", ""), 120),
+                    "draft": release.get("draft") if type(release.get("draft")) is bool else None,
+                    "prerelease": release.get("prerelease") if type(release.get("prerelease")) is bool else None,
+                    "target_commitish": safe_text(release.get("target_commitish", ""), 80),
+                }
+            )
+    return {"known": True, "matching_count": len(matching), "matching": matching}
+
+
+def _observe_release_readonly(client: Any, release_id: int) -> dict[str, Any]:
+    try:
+        release = client.get_json(f"/repos/{EXPECTED_REPOSITORY}/releases/{release_id}")
+    except Exception as exc:
+        return {"known": False, "error": safe_text(exc, MAX_DIAGNOSTIC_CHARS)}
+    if not isinstance(release, dict):
+        return {"known": False, "error": "malformed release response"}
+    return {
+        "known": True,
+        "release": release,
+        "summary": {
+            "id": release.get("id") if type(release.get("id")) is int else None,
+            "tag_name": safe_text(release.get("tag_name", ""), 120),
+            "name": safe_text(release.get("name", ""), 120),
+            "draft": release.get("draft") if type(release.get("draft")) is bool else None,
+            "prerelease": release.get("prerelease") if type(release.get("prerelease")) is bool else None,
+            "published_at": safe_text(release.get("published_at", ""), 80) if release.get("published_at") else None,
+        },
+    }
+
+
+def _release_metadata_matches(
+    release: Mapping[str, Any],
+    *,
+    release_id: int | None,
+    semver: SemVer,
+    title: str,
+    body: str,
+    draft: bool,
+) -> None:
+    if release_id is not None and release.get("id") != release_id:
+        raise PublicationStateError("release ID mismatch")
+    if type(release.get("id")) is not int or release.get("id") <= 0:
+        raise PublicationStateError("release ID is invalid")
+    if release.get("tag_name") != semver.tag:
+        raise PublicationStateError("release tag name mismatch")
+    if release.get("name") != title:
+        raise PublicationStateError("release title mismatch against validated metadata")
+    if release.get("body") != body:
+        raise PublicationStateError("release body mismatch against validated release notes")
+    if release.get("draft") is not draft:
+        raise PublicationStateError("release draft state mismatch")
+    if release.get("prerelease") is not semver.is_prerelease:
+        raise PublicationStateError("release prerelease classification mismatch")
+
+
+def _latest_release_id(client: Any) -> int | None:
+    latest = client.get_json(f"/repos/{EXPECTED_REPOSITORY}/releases/latest", allow_not_found=True)
+    if latest is None:
+        return None
+    latest = _require_mapping(latest, "latest release", PublicationEligibilityError)
+    latest_id = latest.get("id")
+    if type(latest_id) is not int or latest_id <= 0:
+        raise PublicationEligibilityError("latest release ID is invalid")
+    return latest_id
+
+
+def _verify_published_release_state(
+    client: Any,
+    *,
+    release_id: int,
+    semver: SemVer,
+    title: str,
+    body: str,
+    expected_assets: Sequence[Mapping[str, Any]],
+    previous_latest_id: int | None,
+    source_commit: str,
+) -> dict[str, Any]:
+    release = _require_mapping(
+        client.get_json(f"/repos/{EXPECTED_REPOSITORY}/releases/{release_id}"),
+        "published release",
+        PublicationStateError,
+    )
+    _release_metadata_matches(release, release_id=release_id, semver=semver, title=title, body=body, draft=False)
+    published_at = release.get("published_at")
+    if not isinstance(published_at, str) or not published_at:
+        raise PublicationStateError("published release lacks published_at timestamp")
+    parse_utc_timestamp(published_at, "published_at", PublicationStateError)
+    ref = client.get_json(_tag_ref_path(semver.tag), allow_not_found=True)
+    if not isinstance(ref, dict) or ref.get("ref") != f"refs/tags/{semver.tag}":
+        raise PublicationStateError("published release tag ref is missing or mismatched")
+    ref_object = _require_mapping(ref.get("object"), "published release tag object", PublicationStateError)
+    if ref_object.get("sha") != source_commit:
+        raise PublicationStateError("published release tag target changed from exact source commit")
+    assets = _fetch_all_release_assets(client, release_id)
+    inventory = _verify_asset_inventory(assets, expected_assets)
+    latest_id = _latest_release_id(client)
+    if semver.is_prerelease:
+        if latest_id == release_id:
+            raise PublicationStateError("prerelease was incorrectly marked as latest release")
+        if latest_id != previous_latest_id:
+            raise PublicationStateError("latest release changed unexpectedly for prerelease publication")
+    else:
+        if latest_id != release_id:
+            raise PublicationStateError("stable release was not marked as latest release")
+    return {
+        "release_id": release_id,
+        "tag": semver.tag,
+        "prerelease": semver.is_prerelease,
+        "make_latest": semver.make_latest,
+        "published_at": published_at,
+        "latest_release_id": latest_id,
+        "tag_target": ref_object.get("sha"),
+        "assets": inventory["assets"],
+        "tag_present": True,
+    }
+
+
+def publication_result_summary_markdown(result: Mapping[str, Any]) -> str:
+    lines = [
+        "## Release publication result",
+        "",
+        f"- State: **{md_plain(result.get('state', 'UNKNOWN'))}**",
+        f"- Published: {md_code(result.get('published'))}",
+        f"- Reconciled: {md_code(result.get('reconciled'))}",
+        f"- Failure code: {md_code(result.get('failure_code') or 'none')}",
+        f"- Release: {md_code(result.get('release', {}).get('tag', 'unknown'))}",
+        f"- Source commit: {md_code(result.get('source', {}).get('commit_sha', 'unknown'))}",
+        f"- Release ID: {md_code(result.get('release_id', 'unknown'))}",
+        f"- Mutations attempted: {md_code(', '.join(result.get('mutations_attempted', [])) or 'none')}",
+    ]
+    if result.get("error"):
+        lines.append(f"- Error: {md_plain(result['error'])}")
+    if result.get("observed_remote_state"):
+        lines.append("- Observed remote state (sanitized):")
+        lines.append(f"  - {md_code(json.dumps(result['observed_remote_state'], sort_keys=True, separators=(',', ':')))}")
+    lines.append("- No automatic retry, overwrite, tag force-update, deletion, or destructive recovery was performed.")
+    return "\n".join(lines) + "\n"
+
+
+def write_publication_result_step_summary(result: Mapping[str, Any]) -> None:
+    _append_github_summary(publication_result_summary_markdown(result))
+
+
+def _publication_result_base(*, semver: SemVer, source_commit: str, source_tree: str, run_id: int) -> dict[str, Any]:
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "kind": "aerolatch-release-publication-result",
+        "repository": {"full_name": EXPECTED_REPOSITORY, "id": EXPECTED_REPOSITORY_ID},
+        "release": {
+            "tag": semver.tag,
+            "version": semver.version,
+            "title": semver.title,
+            "prerelease": semver.is_prerelease,
+            "make_latest": semver.make_latest,
+        },
+        "source": {"commit_sha": source_commit, "tree_sha": source_tree},
+        "workflow": {"run_id": run_id, "run_attempt": 1, "workflow_path": WORKFLOW_PATH},
+        "state": PUBLICATION_STATE_FAILED_BEFORE_REMOTE,
+        "published": False,
+        "reconciled": False,
+        "failure_code": None,
+        "error": None,
+        "mutations_attempted": [],
+        "observed_remote_state": {},
+        "release_id": None,
+        "checked_at": None,
+    }
+
+
+def publish_release_artifact(
+    *,
+    client: Any,
+    source_root: Path,
+    version: str,
+    source_commit: str,
+    source_tree: str,
+    run_id: int,
+    run_attempt: int,
+    preflight_artifact_id: int,
+    preflight_artifact_digest: str,
+    preflight_manifest_sha256: str,
+    build_artifact_id: int,
+    build_artifact_digest: str,
+    build_manifest_sha256: str,
+    validation_artifact_id: int,
+    validation_artifact_digest: str,
+    validation_manifest_sha256: str,
+    authorization_binding_sha256: str,
+    expected_ci_run_id: int,
+    expected_ci_run_attempt: int,
+    expected_codeql_run_id: int,
+    expected_codeql_analysis_id: int,
+    now_fn: Callable[[], dt.datetime] = utcnow,
+) -> tuple[int, dict[str, Any]]:
+    env_id = require_publication_activation()
+    semver = parse_semver(version)
+    source_commit = _require_sha(source_commit, "source commit")
+    source_tree = _require_sha(source_tree, "source tree")
+    if not isinstance(authorization_binding_sha256, str) or not SHA256_RE.fullmatch(authorization_binding_sha256):
+        raise PublicationEligibilityError("publication authorization binding SHA-256 is invalid")
+    result = _publication_result_base(
+        semver=semver, source_commit=source_commit, source_tree=source_tree, run_id=run_id
+    )
+
+    def finish(code: int) -> tuple[int, dict[str, Any]]:
+        result["checked_at"] = format_timestamp(now_fn())
+        write_publication_result_step_summary(result)
+        return code, result
+
+    def fail_before_remote(exc: ReleaseSecurityError) -> tuple[int, dict[str, Any]]:
+        result["state"] = PUBLICATION_STATE_FAILED_BEFORE_REMOTE
+        result["published"] = False
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        return finish(1)
+
+    def assert_no_unexpected_assets(client_obj: Any, release_id: int) -> None:
+        assets = _fetch_all_release_assets(client_obj, release_id)
+        _verify_asset_inventory(assets, bundle["binding"]["assets"])
+
+    try:
+        environment = verify_publication_environment(
+            client, run_id=run_id, run_attempt=run_attempt, expected_environment_id=env_id, now_fn=now_fn
+        )
+        bundle = verify_publication_inputs(
+            client=client,
+            source_root=source_root,
+            version=version,
+            source_commit=source_commit,
+            source_tree=source_tree,
+            run_id=run_id,
+            run_attempt=run_attempt,
+            preflight_artifact_id=preflight_artifact_id,
+            preflight_artifact_digest=preflight_artifact_digest,
+            preflight_manifest_sha256=preflight_manifest_sha256,
+            build_artifact_id=build_artifact_id,
+            build_artifact_digest=build_artifact_digest,
+            build_manifest_sha256=build_manifest_sha256,
+            validation_artifact_id=validation_artifact_id,
+            validation_artifact_digest=validation_artifact_digest,
+            validation_manifest_sha256=validation_manifest_sha256,
+            expected_ci_run_id=expected_ci_run_id,
+            expected_ci_run_attempt=expected_ci_run_attempt,
+            expected_codeql_run_id=expected_codeql_run_id,
+            expected_codeql_analysis_id=expected_codeql_analysis_id,
+            now_fn=now_fn,
+        )
+        if bundle["binding_sha256"] != authorization_binding_sha256:
+            raise PublicationEligibilityError("recomputed publication authorization binding digest mismatch")
+        binding = bundle["binding"]
+        assets = bundle["binding"]["assets"]
+        release_notes_text = bundle["release_notes"]
+        title = semver.title
+        verify_validation_publication_freshness(binding, now_fn=now_fn)
+        verify_publication_repository_eligibility(
+            client,
+            source_commit=source_commit,
+            source_tree=source_tree,
+            expected_ci_run_id=expected_ci_run_id,
+            expected_ci_run_attempt=expected_ci_run_attempt,
+            expected_codeql_run_id=expected_codeql_run_id,
+            expected_codeql_analysis_id=expected_codeql_analysis_id,
+        )
+        verify_publication_remote_conflicts(
+            client, semver, source_commit, expected_tag_present=False, own_release_id=None
+        )
+        previous_latest_id = _latest_release_id(client)
+        result["environment"] = environment
+        result["binding_sha256"] = bundle["binding_sha256"]
+    except ReleaseSecurityError as exc:
+        return fail_before_remote(exc)
+
+    def recheck_artifacts_unexpired() -> None:
+        _get_verified_artifact_metadata(
+            client,
+            artifact_id=preflight_artifact_id,
+            expected_name=PREFLIGHT_ARTIFACT_NAME,
+            expected_digest=preflight_artifact_digest,
+            max_size=MAX_PREFLIGHT_ARTIFACT_BYTES,
+            expected_run_id=run_id,
+            source_commit=source_commit,
+            now_fn=now_fn,
+        )
+        _get_verified_artifact_metadata(
+            client,
+            artifact_id=build_artifact_id,
+            expected_name=BUILD_ARTIFACT_NAME,
+            expected_digest=build_artifact_digest,
+            max_size=MAX_OUTER_ZIP_BYTES,
+            expected_run_id=run_id,
+            source_commit=source_commit,
+            now_fn=now_fn,
+        )
+        _get_verified_artifact_metadata(
+            client,
+            artifact_id=validation_artifact_id,
+            expected_name=VALIDATION_ARTIFACT_NAME,
+            expected_digest=validation_artifact_digest,
+            max_size=MAX_OUTER_ZIP_BYTES,
+            expected_run_id=run_id,
+            source_commit=source_commit,
+            now_fn=now_fn,
+        )
+
+    def recheck_full(*, expected_tag_present: bool, own_release_id: int | None, include_environment: bool = True) -> None:
+        if include_environment:
+            verify_publication_environment(
+                client, run_id=run_id, run_attempt=run_attempt, expected_environment_id=env_id, now_fn=now_fn
+            )
+        verify_validation_publication_freshness(binding, now_fn=now_fn)
+        verify_publication_repository_eligibility(
+            client,
+            source_commit=source_commit,
+            source_tree=source_tree,
+            expected_ci_run_id=expected_ci_run_id,
+            expected_ci_run_attempt=expected_ci_run_attempt,
+            expected_codeql_run_id=expected_codeql_run_id,
+            expected_codeql_analysis_id=expected_codeql_analysis_id,
+        )
+        verify_publication_remote_conflicts(
+            client,
+            semver,
+            source_commit,
+            expected_tag_present=expected_tag_present,
+            own_release_id=own_release_id,
+        )
+        recheck_artifacts_unexpired()
+
+    # Stage 2: create lightweight tag at exact source commit.
+    try:
+        recheck_full(expected_tag_present=False, own_release_id=None)
+    except ReleaseSecurityError as exc:
+        return fail_before_remote(exc)
+    result["mutations_attempted"].append("create_tag")
+    try:
+        created_ref = client.create_tag_ref(semver.tag, source_commit)
+    except AmbiguousMutationError as exc:
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        observed = _observe_tag_state(client, semver.tag, source_commit)
+        result["observed_remote_state"] = {"tag": observed}
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE if observed.get("present") else PUBLICATION_STATE_OUTCOME_UNKNOWN
+        result["published"] = False
+        return finish(1)
+    except ReleaseSecurityError as exc:
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        observed = _observe_tag_state(client, semver.tag, source_commit)
+        result["observed_remote_state"] = {"tag": observed}
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE if observed.get("present") else PUBLICATION_STATE_FAILED_BEFORE_REMOTE
+        result["published"] = False
+        return finish(1)
+    except Exception as exc:
+        result["failure_code"] = "FAIL_PUBLICATION"
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        observed = _observe_tag_state(client, semver.tag, source_commit)
+        result["observed_remote_state"] = {"tag": observed}
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE if observed.get("present") else PUBLICATION_STATE_OUTCOME_UNKNOWN
+        result["published"] = False
+        return finish(1)
+    # Verify exact tag after create; create response plus read-only ref check.
+    try:
+        if not isinstance(created_ref, dict) or created_ref.get("ref") != f"refs/tags/{semver.tag}":
+            raise PublicationStateError("created tag response ref mismatch")
+        created_obj = _require_mapping(created_ref.get("object"), "created tag object", PublicationStateError)
+        if created_obj.get("sha") != source_commit:
+            raise PublicationStateError("created tag response target mismatch")
+        verify_publication_remote_conflicts(
+            client, semver, source_commit, expected_tag_present=True, own_release_id=None
+        )
+    except ReleaseSecurityError as exc:
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        result["observed_remote_state"] = {"tag": _observe_tag_state(client, semver.tag, source_commit)}
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+        result["published"] = False
+        return finish(1)
+
+    # Stage 3/4: create draft release.
+    draft_payload = {
+        "tag_name": semver.tag,
+        "target_commitish": source_commit,
+        "name": title,
+        "body": release_notes_text,
+        "draft": True,
+        "prerelease": semver.is_prerelease,
+        "make_latest": "true" if semver.make_latest else "false",
+    }
+    try:
+        recheck_full(expected_tag_present=True, own_release_id=None)
+    except ReleaseSecurityError as exc:
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        result["observed_remote_state"] = {
+            "tag": _observe_tag_state(client, semver.tag, source_commit),
+            "release": _observe_releases_for_tag(client, semver.tag),
+        }
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+        result["published"] = False
+        return finish(1)
+    result["mutations_attempted"].append("create_draft_release")
+    try:
+        draft_release = client.create_release(draft_payload)
+    except AmbiguousMutationError as exc:
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        observed_release = _observe_releases_for_tag(client, semver.tag)
+        result["observed_remote_state"] = {
+            "tag": _observe_tag_state(client, semver.tag, source_commit),
+            "release": observed_release,
+        }
+        result["state"] = (
+            PUBLICATION_STATE_PARTIAL_REMOTE
+            if observed_release.get("matching_count", 0) > 0
+            else PUBLICATION_STATE_OUTCOME_UNKNOWN
+        )
+        result["published"] = False
+        return finish(1)
+    except ReleaseSecurityError as exc:
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        result["observed_remote_state"] = {
+            "tag": _observe_tag_state(client, semver.tag, source_commit),
+            "release": _observe_releases_for_tag(client, semver.tag),
+        }
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+        result["published"] = False
+        return finish(1)
+    except Exception as exc:
+        result["failure_code"] = "FAIL_PUBLICATION"
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        observed_release = _observe_releases_for_tag(client, semver.tag)
+        result["observed_remote_state"] = {
+            "tag": _observe_tag_state(client, semver.tag, source_commit),
+            "release": observed_release,
+        }
+        result["state"] = (
+            PUBLICATION_STATE_PARTIAL_REMOTE
+            if observed_release.get("matching_count", 0) > 0
+            else PUBLICATION_STATE_OUTCOME_UNKNOWN
+        )
+        result["published"] = False
+        return finish(1)
+    try:
+        draft_release = _require_mapping(draft_release, "created draft release", PublicationStateError)
+        _release_metadata_matches(
+            draft_release,
+            release_id=None,
+            semver=semver,
+            title=title,
+            body=release_notes_text,
+            draft=True,
+        )
+        release_id = draft_release.get("id")
+        result["release_id"] = release_id
+        upload_url = draft_release.get("upload_url")
+        safe_upload_base = validate_release_upload_url(upload_url, release_id)
+        assets_now = _fetch_all_release_assets(client, release_id)
+        _verify_asset_inventory(assets_now, [])
+    except ReleaseSecurityError as exc:
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        result["observed_remote_state"] = {
+            "tag": _observe_tag_state(client, semver.tag, source_commit),
+            "release": _observe_releases_for_tag(client, semver.tag),
+            **({"assets": _observe_assets_readonly(client, result["release_id"])} if type(result.get("release_id")) is int else {}),
+        }
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+        result["published"] = False
+        return finish(1)
+    except Exception as exc:
+        result["failure_code"] = "FAIL_PUBLICATION"
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        result["observed_remote_state"] = {
+            "tag": _observe_tag_state(client, semver.tag, source_commit),
+            "release": _observe_releases_for_tag(client, semver.tag),
+        }
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+        result["published"] = False
+        return finish(1)
+
+    # Stage 5/6: upload exactly seven validated assets in sorted order.
+    ordered_assets = list(assets)
+    uploaded_names: list[str] = []
+    for asset_index, asset_entry in enumerate(ordered_assets):
+        name = str(asset_entry["name"])
+        expected_size = int(asset_entry["size"])
+        expected_sha = str(asset_entry["sha256"])
+        raw = bundle["assets"][name]
+        if len(raw) != expected_size or sha256_bytes(raw) != expected_sha:
+            result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+            result["failure_code"] = "FAIL_PUBLICATION_ELIGIBILITY"
+            result["error"] = "validated asset bytes changed before upload"
+            result["observed_remote_state"] = {
+                "assets": _observe_assets_readonly(client, release_id),
+            }
+            return finish(1)
+        try:
+            verify_publication_environment(
+                client, run_id=run_id, run_attempt=run_attempt, expected_environment_id=env_id, now_fn=now_fn
+            )
+            if asset_index == 0:
+                recheck_full(expected_tag_present=True, own_release_id=release_id, include_environment=False)
+            else:
+                verify_validation_publication_freshness(binding, now_fn=now_fn)
+                verify_publication_repository_eligibility(
+                    client,
+                    source_commit=source_commit,
+                    source_tree=source_tree,
+                    expected_ci_run_id=expected_ci_run_id,
+                    expected_ci_run_attempt=expected_ci_run_attempt,
+                    expected_codeql_run_id=expected_codeql_run_id,
+                    expected_codeql_analysis_id=expected_codeql_analysis_id,
+                )
+                verify_publication_remote_conflicts(
+                    client, semver, source_commit, expected_tag_present=True, own_release_id=release_id
+                )
+                recheck_artifacts_unexpired()
+            current_release = _require_mapping(
+                client.get_json(f"/repos/{EXPECTED_REPOSITORY}/releases/{release_id}"),
+                "draft release recheck",
+                PublicationStateError,
+            )
+            _release_metadata_matches(
+                current_release,
+                release_id=release_id,
+                semver=semver,
+                title=title,
+                body=release_notes_text,
+                draft=True,
+            )
+            current_assets = _fetch_all_release_assets(client, release_id)
+            inventory = _verify_asset_inventory(current_assets, assets, allow_partial=True)
+            if set(item["name"] for item in current_assets) != set(uploaded_names):
+                raise PublicationStateError("unexpected remote asset inventory before upload")
+        except ReleaseSecurityError as exc:
+            result["failure_code"] = exc.failure_code
+            result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+            result["observed_remote_state"] = {
+                "tag": _observe_tag_state(client, semver.tag, source_commit),
+                "release": _observe_release_readonly(client, release_id).get("summary"),
+                "assets": _observe_assets_readonly(client, release_id),
+            }
+            result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+            result["published"] = False
+            return finish(1)
+        content_type = (
+            "application/zip"
+            if name.endswith(".zip")
+            else "application/gzip"
+            if name.endswith(".tar.gz")
+            else "text/plain; charset=utf-8"
+        )
+        result["mutations_attempted"].append(f"upload_asset:{name}")
+        try:
+            uploaded_asset = client.upload_release_asset(
+                safe_upload_base, release_id, name, raw, content_type
+            )
+        except AmbiguousMutationError as exc:
+            result["failure_code"] = exc.failure_code
+            result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+            observed_assets = _observe_assets_readonly(client, release_id)
+            result["observed_remote_state"] = {
+                "tag": _observe_tag_state(client, semver.tag, source_commit),
+                "release": _observe_release_readonly(client, release_id).get("summary"),
+                "assets": observed_assets,
+            }
+            result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE if observed_assets.get("known") else PUBLICATION_STATE_OUTCOME_UNKNOWN
+            result["published"] = False
+            return finish(1)
+        except ReleaseSecurityError as exc:
+            result["failure_code"] = exc.failure_code
+            result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+            result["observed_remote_state"] = {
+                "tag": _observe_tag_state(client, semver.tag, source_commit),
+                "release": _observe_release_readonly(client, release_id).get("summary"),
+                "assets": _observe_assets_readonly(client, release_id),
+            }
+            result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+            result["published"] = False
+            return finish(1)
+        except Exception as exc:
+            result["failure_code"] = "FAIL_PUBLICATION"
+            result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+            observed_assets = _observe_assets_readonly(client, release_id)
+            result["observed_remote_state"] = {
+                "tag": _observe_tag_state(client, semver.tag, source_commit),
+                "release": _observe_release_readonly(client, release_id).get("summary"),
+                "assets": observed_assets,
+            }
+            result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE if observed_assets.get("known") else PUBLICATION_STATE_OUTCOME_UNKNOWN
+            result["published"] = False
+            return finish(1)
+        try:
+            uploaded_asset = _require_mapping(uploaded_asset, "uploaded release asset", PublicationStateError)
+            _validate_asset_matches(
+                uploaded_asset,
+                expected_name=name,
+                expected_size=expected_size,
+                expected_sha=expected_sha,
+            )
+            if type(uploaded_asset.get("id")) is not int or uploaded_asset.get("id") <= 0:
+                raise PublicationStateError("uploaded release asset ID is invalid")
+            uploaded_names.append(name)
+            after_assets = _fetch_all_release_assets(client, release_id)
+            _verify_asset_inventory(after_assets, assets, allow_partial=True)
+            observed_names = {str(item["name"]) for item in after_assets}
+            if observed_names != set(uploaded_names):
+                raise PublicationStateError("release asset inventory after upload does not match expected prefix")
+        except ReleaseSecurityError as exc:
+            result["failure_code"] = exc.failure_code
+            result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+            result["observed_remote_state"] = {
+                "tag": _observe_tag_state(client, semver.tag, source_commit),
+                "release": _observe_release_readonly(client, release_id).get("summary"),
+                "assets": _observe_assets_readonly(client, release_id),
+            }
+            result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+            result["published"] = False
+            return finish(1)
+
+    # Stage 7: complete draft inventory and metadata verification.
+    try:
+        assert_no_unexpected_assets(client, release_id)
+        draft_now = _require_mapping(
+            client.get_json(f"/repos/{EXPECTED_REPOSITORY}/releases/{release_id}"),
+            "draft release inventory verification",
+            PublicationStateError,
+        )
+        _release_metadata_matches(
+            draft_now,
+            release_id=release_id,
+            semver=semver,
+            title=title,
+            body=release_notes_text,
+            draft=True,
+        )
+    except ReleaseSecurityError as exc:
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        result["observed_remote_state"] = {
+            "tag": _observe_tag_state(client, semver.tag, source_commit),
+            "release": _observe_release_readonly(client, release_id).get("summary"),
+            "assets": _observe_assets_readonly(client, release_id),
+        }
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+        result["published"] = False
+        return finish(1)
+
+    # Stage 8: final eligibility, environment, tag, and asset rechecks immediately before publication.
+    try:
+        recheck_full(expected_tag_present=True, own_release_id=release_id, include_environment=True)
+        assert_no_unexpected_assets(client, release_id)
+        final_draft = _require_mapping(
+            client.get_json(f"/repos/{EXPECTED_REPOSITORY}/releases/{release_id}"),
+            "final pre-publication draft release",
+            PublicationStateError,
+        )
+        _release_metadata_matches(
+            final_draft,
+            release_id=release_id,
+            semver=semver,
+            title=title,
+            body=release_notes_text,
+            draft=True,
+        )
+    except ReleaseSecurityError as exc:
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        result["observed_remote_state"] = {
+            "tag": _observe_tag_state(client, semver.tag, source_commit),
+            "release": _observe_release_readonly(client, release_id).get("summary"),
+            "assets": _observe_assets_readonly(client, release_id),
+        }
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+        result["published"] = False
+        return finish(1)
+
+    # Stage 9: final publication PATCH.
+    publish_payload = {
+        "draft": False,
+        "prerelease": semver.is_prerelease,
+        "make_latest": "true" if semver.make_latest else "false",
+    }
+    result["mutations_attempted"].append("publish_release")
+    patch_error: ReleaseSecurityError | None = None
+    try:
+        published_response = client.update_release(release_id, publish_payload)
+    except AmbiguousMutationError as exc:
+        patch_error = exc
+        published_response = None
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+    except ReleaseSecurityError as exc:
+        patch_error = exc
+        published_response = None
+        result["failure_code"] = exc.failure_code
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+    except Exception as exc:
+        patch_error = PublicationStateError(str(exc))
+        published_response = None
+        result["failure_code"] = "FAIL_PUBLICATION"
+        result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+
+    def reconcile_final_publication() -> tuple[int, dict[str, Any]]:
+        observed_release = _observe_release_readonly(client, release_id)
+        observed_assets = _observe_assets_readonly(client, release_id)
+        observed_tag = _observe_tag_state(client, semver.tag, source_commit)
+        result["observed_remote_state"] = {
+            "tag": observed_tag,
+            "release": observed_release.get("summary") if observed_release.get("known") else observed_release,
+            "assets": observed_assets,
+        }
+        if not observed_release.get("known"):
+            result["state"] = PUBLICATION_STATE_OUTCOME_UNKNOWN
+            result["published"] = None
+            return finish(1)
+        raw_release = observed_release.get("release", {})
+        draft_state = raw_release.get("draft") if isinstance(raw_release, dict) else None
+        if draft_state is True:
+            result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+            result["published"] = False
+            return finish(1)
+        if draft_state is not False:
+            result["state"] = PUBLICATION_STATE_OUTCOME_UNKNOWN
+            result["published"] = None
+            return finish(1)
+        # Remote reports published. Verify exact state; failures are post-publication verification failures.
+        result["published"] = True
+        try:
+            verified = _verify_published_release_state(
+                client,
+                release_id=release_id,
+                semver=semver,
+                title=title,
+                body=release_notes_text,
+                expected_assets=assets,
+                previous_latest_id=previous_latest_id,
+                source_commit=source_commit,
+            )
+        except ReleaseSecurityError as exc:
+            result["state"] = PUBLICATION_STATE_PUBLISHED_VERIFICATION_FAILED
+            result["failure_code"] = exc.failure_code
+            result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+            return finish(1)
+        result["state"] = PUBLICATION_STATE_PUBLISHED_VERIFIED
+        result["reconciled"] = True
+        result["published_state"] = verified
+        result["failure_code"] = None
+        result["error"] = None
+        return finish(0)
+
+    if patch_error is not None:
+        if isinstance(patch_error, AmbiguousMutationError):
+            return reconcile_final_publication()
+        # Known PATCH failure: reconcile read-only, but never claim unpublished if observed published.
+        try:
+            observed_release = _observe_release_readonly(client, release_id)
+            result["observed_remote_state"] = {
+                "tag": _observe_tag_state(client, semver.tag, source_commit),
+                "release": observed_release.get("summary") if observed_release.get("known") else observed_release,
+                "assets": _observe_assets_readonly(client, release_id),
+            }
+            raw_release = observed_release.get("release", {}) if observed_release.get("known") else {}
+            draft_state = raw_release.get("draft") if isinstance(raw_release, dict) else None
+            if draft_state is False:
+                return reconcile_final_publication()
+        except Exception:
+            pass
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+        result["published"] = False
+        return finish(1)
+
+    # PATCH returned a response; verify full published state.
+    if not isinstance(published_response, dict):
+        return reconcile_final_publication()
+    publish_response_draft = published_response.get("draft")
+    if publish_response_draft is False:
+        result["published"] = True
+        try:
+            _release_metadata_matches(
+                published_response,
+                release_id=release_id,
+                semver=semver,
+                title=title,
+                body=release_notes_text,
+                draft=False,
+            )
+            verified = _verify_published_release_state(
+                client,
+                release_id=release_id,
+                semver=semver,
+                title=title,
+                body=release_notes_text,
+                expected_assets=assets,
+                previous_latest_id=previous_latest_id,
+                source_commit=source_commit,
+            )
+        except ReleaseSecurityError as exc:
+            result["state"] = PUBLICATION_STATE_PUBLISHED_VERIFICATION_FAILED
+            result["failure_code"] = exc.failure_code
+            result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+            return finish(1)
+        result["state"] = PUBLICATION_STATE_PUBLISHED_VERIFIED
+        result["published_state"] = verified
+        result["failure_code"] = None
+        result["error"] = None
+        return finish(0)
+    if publish_response_draft is True:
+        result["published"] = False
+        result["failure_code"] = "FAIL_PUBLICATION"
+        result["error"] = "final publication response still reports draft state"
+        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+        return finish(1)
+    return reconcile_final_publication()
+
+
 def _build_client_from_env() -> GitHubClient:
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
     return GitHubClient(token=token)
@@ -3682,6 +6094,45 @@ def _parse_bool_text(value: str, name: str) -> bool:
     if value == "false":
         return False
     raise InputError(f"{name} must be true or false")
+
+
+def _emit_validation_manifest_github_output(output_dir: Path | None, github_output: str | None = None) -> None:
+    if output_dir is None:
+        return
+    manifest_path = output_dir / "validation-manifest.json"
+    if not manifest_path.is_file():
+        return
+    raw = read_bounded_bytes(manifest_path, MAX_MANIFEST_BYTES)
+    append_github_output(
+        {
+            "validation_manifest_sha256": sha256_bytes(raw),
+            "validation_manifest_size": len(raw),
+        },
+        github_output,
+    )
+
+
+def _add_publication_common_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--source-tree", required=True)
+    parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID"))
+    parser.add_argument("--run-attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT"))
+    parser.add_argument("--preflight-artifact-id", required=True)
+    parser.add_argument("--preflight-artifact-digest", required=True)
+    parser.add_argument("--preflight-manifest-sha256", required=True)
+    parser.add_argument("--build-artifact-id", required=True)
+    parser.add_argument("--build-artifact-digest", required=True)
+    parser.add_argument("--build-manifest-sha256", required=True)
+    parser.add_argument("--validation-artifact-id", required=True)
+    parser.add_argument("--validation-artifact-digest", required=True)
+    parser.add_argument("--validation-manifest-sha256", required=True)
+    parser.add_argument("--expected-ci-run-id", required=True)
+    parser.add_argument("--expected-ci-run-attempt", required=True)
+    parser.add_argument("--expected-codeql-run-id", required=True)
+    parser.add_argument("--expected-codeql-analysis-id", required=True)
+    parser.add_argument("--source-root", required=True)
+    parser.add_argument("--github-output", default=None)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -3714,6 +6165,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     validate.add_argument("--build-artifact-id", required=True)
     validate.add_argument("--build-artifact-digest", required=True)
     validate.add_argument("--build-manifest-sha256", required=True)
+    validate.add_argument("--preflight-artifact-id", default=None)
+    validate.add_argument("--preflight-artifact-digest", default=None)
+    validate.add_argument("--preflight-manifest-sha256", default=None)
     validate.add_argument("--expected-ci-run-id", required=True)
     validate.add_argument("--expected-ci-run-attempt", required=True)
     validate.add_argument("--expected-codeql-run-id", required=True)
@@ -3723,6 +6177,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     validate.add_argument("--source-root", required=True)
     validate.add_argument("--output-dir", required=True)
     validate.add_argument("--scanner", default="govulncheck")
+    validate.add_argument("--github-output", default=None)
+
+    prepare = subparsers.add_parser(
+        "prepare-publication", help="verify exact validation evidence and compute publication binding digest"
+    )
+    _add_publication_common_args(prepare)
+    prepare.add_argument("--output", default=None)
+
+    publish = subparsers.add_parser(
+        "publish", help="publish a previously validated release (disabled in committed source)"
+    )
+    _add_publication_common_args(publish)
+    publish.add_argument("--authorization-binding-sha256", required=True)
+    publish.add_argument("--output", default=None)
 
     args = parser.parse_args(argv)
     try:
@@ -3736,6 +6204,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             output_path = Path(args.output).resolve()
             write_json(output_path, result)
+            preflight_raw = read_bounded_bytes(output_path, MAX_MANIFEST_BYTES)
             append_github_output(
                 {
                     "release_tag": result["release"]["tag"],
@@ -3748,6 +6217,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "codeql_run_id": result["eligibility"]["codeql"]["run"]["id"],
                     "codeql_run_attempt": result["eligibility"]["codeql"]["run"]["run_attempt"],
                     "codeql_analysis_id": result["eligibility"]["codeql"]["analysis"]["id"],
+                    "preflight_manifest_sha256": sha256_bytes(preflight_raw),
+                    "preflight_manifest_size": len(preflight_raw),
                 },
                 args.github_output,
             )
@@ -3783,11 +6254,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             expected_ci_run_attempt = None
             expected_codeql_run_id = None
             expected_codeql_analysis_id = None
+            preflight_artifact_id = None
+            preflight_artifact_digest = None
+            preflight_manifest_sha256 = None
             try:
                 output_dir = Path(args.output_dir).resolve()
                 run_id = _parse_int(args.run_id, "run-id")
                 run_attempt = _parse_int(args.run_attempt, "run-attempt")
                 build_artifact_id = _parse_int(args.build_artifact_id, "build-artifact-id")
+                preflight_args = (
+                    args.preflight_artifact_id,
+                    args.preflight_artifact_digest,
+                    args.preflight_manifest_sha256,
+                )
+                if any(value is not None for value in preflight_args):
+                    if not all(value is not None and value != "" for value in preflight_args):
+                        raise InputError("preflight artifact ID, digest, and manifest SHA-256 must be supplied together")
+                    preflight_artifact_id = _parse_int(args.preflight_artifact_id, "preflight-artifact-id")
+                    preflight_artifact_digest = args.preflight_artifact_digest
+                    preflight_manifest_sha256 = args.preflight_manifest_sha256
                 expected_ci_run_id = _parse_int(args.expected_ci_run_id, "expected-ci-run-id")
                 expected_ci_run_attempt = _parse_int(args.expected_ci_run_attempt, "expected-ci-run-attempt")
                 expected_codeql_run_id = _parse_int(args.expected_codeql_run_id, "expected-codeql-run-id")
@@ -3811,6 +6296,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     expected_codeql_analysis_id=int(expected_codeql_analysis_id),
                     run_id=int(run_id),
                     run_attempt=int(run_attempt),
+                    preflight_artifact_id=int(preflight_artifact_id) if preflight_artifact_id is not None else None,
+                    preflight_artifact_digest=preflight_artifact_digest,
+                    preflight_manifest_sha256=preflight_manifest_sha256,
                     scanner=args.scanner,
                 )
             except Exception as exc:
@@ -3843,11 +6331,97 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if output_dir is not None:
                     with contextlib.suppress(Exception):
                         write_validation_evidence(output_dir, fallback)
+                with contextlib.suppress(Exception):
+                    write_validation_step_summary(fallback)
+                with contextlib.suppress(Exception):
+                    _emit_validation_manifest_github_output(output_dir, args.github_output)
                 print(
                     f"ERROR [release-security] validation failed: status=FAIL failure_codes={code_name}: "
                     f"{safe_text(exc, MAX_DIAGNOSTIC_CHARS)}"
                 )
                 return 1
+            _emit_validation_manifest_github_output(output_dir, args.github_output)
+            return int(code)
+        if args.command in ("prepare-publication", "publish"):
+            if args.command == "publish":
+                require_publication_activation()
+            run_id = _parse_int(args.run_id, "run-id")
+            run_attempt = _parse_int(args.run_attempt, "run-attempt")
+            preflight_artifact_id = _parse_int(args.preflight_artifact_id, "preflight-artifact-id")
+            build_artifact_id = _parse_int(args.build_artifact_id, "build-artifact-id")
+            validation_artifact_id = _parse_int(args.validation_artifact_id, "validation-artifact-id")
+            expected_ci_run_id = _parse_int(args.expected_ci_run_id, "expected-ci-run-id")
+            expected_ci_run_attempt = _parse_int(args.expected_ci_run_attempt, "expected-ci-run-attempt")
+            expected_codeql_run_id = _parse_int(args.expected_codeql_run_id, "expected-codeql-run-id")
+            expected_codeql_analysis_id = _parse_int(
+                args.expected_codeql_analysis_id, "expected-codeql-analysis-id"
+            )
+            client = _build_client_from_env()
+            common = dict(
+                client=client,
+                source_root=Path(args.source_root).resolve(),
+                version=args.version,
+                source_commit=args.source_commit,
+                source_tree=args.source_tree,
+                run_id=int(run_id),
+                run_attempt=int(run_attempt),
+                preflight_artifact_id=int(preflight_artifact_id),
+                preflight_artifact_digest=args.preflight_artifact_digest,
+                preflight_manifest_sha256=args.preflight_manifest_sha256,
+                build_artifact_id=int(build_artifact_id),
+                build_artifact_digest=args.build_artifact_digest,
+                build_manifest_sha256=args.build_manifest_sha256,
+                validation_artifact_id=int(validation_artifact_id),
+                validation_artifact_digest=args.validation_artifact_digest,
+                validation_manifest_sha256=args.validation_manifest_sha256,
+                expected_ci_run_id=int(expected_ci_run_id),
+                expected_ci_run_attempt=int(expected_ci_run_attempt),
+                expected_codeql_run_id=int(expected_codeql_run_id),
+                expected_codeql_analysis_id=int(expected_codeql_analysis_id),
+            )
+            if args.command == "prepare-publication":
+                bundle = prepare_publication_binding(**common)
+                binding = bundle["binding"]
+                output_path = None
+                if getattr(args, "output", None):
+                    output_path = Path(args.output).resolve()
+                    write_json(output_path, binding)
+                append_github_output(
+                    {
+                        "binding_sha256": bundle["binding_sha256"],
+                        "source_commit": binding["source"]["commit_sha"],
+                        "source_tree": binding["source"]["tree_sha"],
+                        "release_tag": binding["release"]["tag"],
+                        "release_version": binding["release"]["version"],
+                        "prerelease": binding["release"]["prerelease"],
+                        "preflight_manifest_sha256": binding["preflight"]["manifest_sha256"],
+                        "build_manifest_sha256": binding["build"]["manifest_sha256"],
+                        "validation_manifest_sha256": binding["validation"]["manifest_sha256"],
+                        "validation_completion_timestamp": binding["validation"]["completion_timestamp"],
+                        "validation_evidence_expires_at": binding["validation"]["evidence_expires_at"],
+                    },
+                    args.github_output,
+                )
+                print(f"Publication binding prepared: sha256={bundle['binding_sha256']}")
+                return 0
+            code, result = publish_release_artifact(
+                **common,
+                authorization_binding_sha256=args.authorization_binding_sha256,
+            )
+            if getattr(args, "output", None):
+                with contextlib.suppress(Exception):
+                    write_json(Path(args.output).resolve(), result)
+            if code == 0:
+                print(
+                    f"Release publication verified: state={result['state']} release_id={result.get('release_id')} "
+                    f"tag={result['release']['tag']}"
+                )
+            else:
+                print(
+                    f"ERROR [release-security] publication failed: state={result['state']} "
+                    f"published={result.get('published')} failure_code={result.get('failure_code')} "
+                    f"error={safe_text(result.get('error'), MAX_DIAGNOSTIC_CHARS)}"
+                )
             return int(code)
     except ReleaseSecurityError as exc:
         print(f"ERROR [release-security] {exc.failure_code}: {safe_text(exc, MAX_DIAGNOSTIC_CHARS)}", file=sys.stderr)
