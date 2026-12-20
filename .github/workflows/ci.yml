@@ -681,20 +681,23 @@ jobs:
           go-version: stable
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-      - name: Check reachable vulnerabilities
-        run: govulncheck ./...
       - name: Install staticcheck
+        if: ${{ !cancelled() }}
         run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
       - name: Staticcheck
+        if: ${{ !cancelled() }}
         run: staticcheck ./...
       - name: Install zizmor
+        if: ${{ !cancelled() }}
         run: |
           python3 -m venv "$RUNNER_TEMP/zizmor-venv"
           "$RUNNER_TEMP/zizmor-venv/bin/pip" install --disable-pip-version-check --quiet zizmor==1.33.1
       - name: Audit GitHub Actions workflows
+        if: ${{ !cancelled() }}
         run: |
           "$RUNNER_TEMP/zizmor-venv/bin/zizmor" .github/workflows
       - name: Install Gitleaks
+        if: ${{ !cancelled() }}
         run: |
           curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
             https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
@@ -703,9 +706,1257 @@ jobs:
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks" gitleaks
           echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
       - name: Gitleaks secret scan
+        if: ${{ !cancelled() }}
         run: |
           gitleaks dir --no-banner --redact .
           gitleaks git --no-banner --redact .
+      - name: Check vulnerabilities across release targets
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          # BEGIN VULNERABILITY_SCAN
+          python3 -I -B - <<'PY'
+          # BEGIN VULNERABILITY_SCAN_CODE
+          from __future__ import annotations
+
+          import html
+          import json
+          import os
+          import re
+          import shutil
+          import signal
+          import subprocess
+          import sys
+          import time
+          from dataclasses import dataclass, field
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from typing import Any
+
+          TARGETS: tuple[tuple[str, str], ...] = (
+              ("linux", "amd64"),
+              ("linux", "arm64"),
+              ("darwin", "amd64"),
+              ("darwin", "arm64"),
+              ("windows", "amd64"),
+              ("windows", "arm64"),
+          )
+          SCANNER_ARGS: tuple[str, ...] = (
+              "-mode=source",
+              "-scan=symbol",
+              "-format=json",
+              "./...",
+          )
+          SCANNER_NAME = "govulncheck"
+          SCANNER_VERSION = "v1.11.0"
+          PROTOCOL_VERSION = "v1.0.0"
+          CANONICAL_DB = "https://vuln.go.dev"
+          TARGET_TIMEOUT_SECONDS = 60.0
+          MAX_STDOUT_BYTES = 4 * 1024 * 1024
+          MAX_STDERR_BYTES = 256 * 1024
+          POLL_INTERVAL_SECONDS = 0.02
+          MAX_FIELD_CHARS = 240
+          MAX_DIAGNOSTIC_CHARS = 600
+          MAX_TRACE_FRAMES = 8
+
+          ALLOWED_MESSAGE_KEYS = frozenset({"config", "progress", "SBOM", "osv", "finding"})
+          ALLOWED_CONFIG_KEYS = frozenset(
+              {
+                  "protocol_version",
+                  "scanner_name",
+                  "scanner_version",
+                  "db",
+                  "db_last_modified",
+                  "go_version",
+                  "scan_level",
+                  "scan_mode",
+              }
+          )
+          ALLOWED_SBOM_KEYS = frozenset({"go_version", "modules", "roots"})
+          ALLOWED_MODULE_KEYS = frozenset({"path", "version"})
+          ALLOWED_FINDING_KEYS = frozenset({"osv", "fixed_version", "trace"})
+          ALLOWED_FRAME_KEYS = frozenset(
+              {"module", "version", "package", "function", "receiver", "position"}
+          )
+          ALLOWED_POSITION_KEYS = frozenset({"filename", "offset", "line", "column"})
+          ALLOWED_PROGRESS_KEYS = frozenset({"time", "message"})
+          OSV_ID_RE = re.compile(r"^GO-[0-9]{4}-[0-9]+$")
+          GO_VERSION_RE = re.compile(r"^go[0-9]+\.[0-9]+(?:\.[0-9]+)?$")
+          RFC3339_UTC_RE = re.compile(
+              r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z$"
+          )
+          GO_ENV_KEYS_TO_CLEAR = (
+              "GOFLAGS",
+              "GOENV",
+              "GOWORK",
+              "GO111MODULE",
+              "GOOS",
+              "GOARCH",
+              "CGO_ENABLED",
+              "GOTOOLCHAIN",
+              "GOAMD64",
+              "GOARM",
+              "GOARM64",
+              "GOMIPS",
+              "GOMIPS64",
+              "GOPPC64",
+              "GORISCV64",
+              "GOWASM",
+              "GOEXPERIMENT",
+              "GOFIPS140",
+          )
+
+
+          class ValidationError(Exception):
+              """A fail-closed validation error."""
+
+
+          @dataclass
+          class TargetResult:
+              target: str
+              goos: str
+              goarch: str
+              stem: str
+              command: list[str]
+              env_config: dict[str, str]
+              exit_code: int | None = None
+              timed_out: bool = False
+              output_exceeded: bool = False
+              duration_ms: int = 0
+              failure_diagnostics: list[str] = field(default_factory=list)
+              validation_errors: list[str] = field(default_factory=list)
+              status: str = "FAIL_EXECUTION"
+              scanner_version: str | None = None
+              protocol_version: str | None = None
+              scanner_go_version: str | None = None
+              sbom_go_version: str | None = None
+              db: str | None = None
+              db_last_modified: str | None = None
+              scan_mode: str | None = None
+              scan_level: str | None = None
+              findings: list[dict[str, Any]] = field(default_factory=list)
+
+
+          @dataclass(frozen=True)
+          class FindingRecord:
+              level: str
+              osv: str
+              summary: str
+              fixed_version: str
+              module: str
+              version: str
+              package: str
+              function: str
+              receiver: str
+              trace: tuple[dict[str, Any], ...]
+
+
+          def _flat(value: object, limit: int = MAX_FIELD_CHARS) -> str:
+              text = str(value)
+              pieces: list[str] = []
+              for char in text:
+                  if char == "\n":
+                      pieces.append("\\n")
+                  elif char == "\r":
+                      pieces.append("\\r")
+                  elif char == "\t":
+                      pieces.append("\\t")
+                  elif ord(char) < 32 or ord(char) == 127:
+                      pieces.append(f"\\x{ord(char):02x}")
+                  else:
+                      pieces.append(char)
+              result = "".join(pieces)
+              if len(result) > limit:
+                  result = result[: max(0, limit - 15)] + "... [truncated]"
+              return result
+
+
+          def _console(value: object, limit: int = MAX_FIELD_CHARS) -> str:
+              # Every untrusted value is printed after a trusted prefix; flattening
+              # removes line breaks that could start a GitHub Actions workflow command.
+              escaped = html.escape(_flat(value, limit), quote=False)
+              return escaped.replace("|", "&#124;")
+
+
+          def _md(value: object, limit: int = MAX_FIELD_CHARS) -> str:
+              escaped = html.escape(_flat(value, limit), quote=True)
+              escaped = escaped.replace("|", "&#124;").replace("`", "&#96;")
+              return f"<code>{escaped}</code>"
+
+
+          def _md_plain(value: object, limit: int = MAX_FIELD_CHARS) -> str:
+              escaped = html.escape(_flat(value, limit), quote=True)
+              escaped = escaped.replace("|", "&#124;").replace("`", "&#96;")
+              return escaped
+
+
+          def validate_release_configuration(config_path: Path) -> None:
+              """Validate the constrained GoReleaser build shape and scan matrix.
+
+              This intentionally recognizes only the current single-build configuration
+              shape. Unknown keys, ambiguous indentation, inline values in block lists,
+              multiple builds, tags, overrides, exclusions, or matrix changes fail closed
+              so the scanner matrix cannot drift silently.
+              """
+              try:
+                  raw = config_path.read_text(encoding="utf-8")
+              except OSError as exc:
+                  raise ValidationError(f"cannot read {config_path}: {exc}") from exc
+              if "\t" in raw:
+                  raise ValidationError("release configuration contains unsupported tabs")
+
+              lines = raw.splitlines()
+              top_indices = [
+                  index
+                  for index, line in enumerate(lines)
+                  if line
+                  and not line[0].isspace()
+                  and not line.lstrip().startswith("#")
+              ]
+              build_headers = [
+                  index for index in top_indices if lines[index].strip() == "builds:"
+              ]
+              if len(build_headers) != 1:
+                  raise ValidationError(
+                      "release configuration must contain exactly one top-level builds: section"
+                  )
+              start = build_headers[0]
+              end = len(lines)
+              for index in top_indices:
+                  if index > start:
+                      end = index
+                      break
+              block = lines[start + 1 : end]
+
+              item_started = False
+              seen: set[str] = set()
+              lists: dict[str, list[str]] = {}
+              scalar: dict[str, str] = {}
+              current_list: str | None = None
+
+              for raw_line in block:
+                  if not raw_line.strip() or raw_line.lstrip().startswith("#"):
+                      continue
+                  indent = len(raw_line) - len(raw_line.lstrip(" "))
+                  content = raw_line[indent:]
+                  if indent not in (2, 4, 6):
+                      raise ValidationError(f"unsupported indentation in builds section: {raw_line!r}")
+                  if indent == 2:
+                      if content != "- id: aerolatch":
+                          raise ValidationError(
+                              "only the single supported '- id: aerolatch' build is allowed"
+                          )
+                      if item_started:
+                          raise ValidationError("multiple release builds are not supported")
+                      item_started = True
+                      current_list = None
+                      continue
+                  if not item_started:
+                      raise ValidationError("build properties appeared before build id")
+                  if indent == 4:
+                      if ":" not in content:
+                          raise ValidationError(f"malformed release build setting: {content!r}")
+                      key, value = content.split(":", 1)
+                      key = key.strip()
+                      value = value.strip()
+                      if not re.fullmatch(r"[a-z][a-z0-9_]*", key):
+                          raise ValidationError(f"unsupported release build setting: {key!r}")
+                      if key in seen:
+                          raise ValidationError(f"duplicate release build setting: {key!r}")
+                      if key in {"main", "binary"}:
+                          expected = "." if key == "main" else "aerolatch"
+                          if value != expected:
+                              raise ValidationError(
+                                  f"unsupported release build setting {key!r}: {value!r}; expected {expected!r}"
+                              )
+                          scalar[key] = value
+                          seen.add(key)
+                          current_list = None
+                      elif key in {"env", "goos", "goarch", "flags", "ldflags"}:
+                          if value != "":
+                              raise ValidationError(
+                                  f"release build setting {key!r} must be a block list; inline/ambiguous value is unsupported"
+                              )
+                          lists[key] = []
+                          seen.add(key)
+                          current_list = key
+                      else:
+                          raise ValidationError(
+                              f"unsupported release build setting: {key!r} (matrix/tag/override changes require explicit policy update)"
+                          )
+                      continue
+                  # indent == 6: list item
+                  if current_list is None or not content.startswith("- "):
+                      raise ValidationError(f"unexpected nested release configuration line: {raw_line!r}")
+                  item = content[2:].strip()
+                  if not item or "#" in item:
+                      raise ValidationError(f"unsupported ambiguous list item: {raw_line!r}")
+                  lists[current_list].append(item)
+
+              required = {"main", "binary", "env", "goos", "goarch", "flags", "ldflags"}
+              if not item_started or seen != required:
+                  raise ValidationError(
+                      f"release configuration build shape changed; required settings are {sorted(required)}, found {sorted(seen)}"
+                  )
+              if scalar.get("main") != "." or scalar.get("binary") != "aerolatch":
+                  raise ValidationError("release build main/binary settings changed")
+              if lists.get("env") != ["CGO_ENABLED=0"]:
+                  raise ValidationError(
+                      f"release build env must be exactly ['CGO_ENABLED=0']; found {lists.get('env')!r}"
+                  )
+              if lists.get("goos") != ["linux", "darwin", "windows"]:
+                  raise ValidationError(
+                      f"release goos changed: {lists.get('goos')!r}; expected ['linux', 'darwin', 'windows']"
+                  )
+              if lists.get("goarch") != ["amd64", "arm64"]:
+                  raise ValidationError(
+                      f"release goarch changed: {lists.get('goarch')!r}; expected ['amd64', 'arm64']"
+                  )
+              if lists.get("flags") != ["-trimpath"]:
+                  raise ValidationError(
+                      f"release build flags changed: {lists.get('flags')!r}; expected ['-trimpath']"
+                  )
+              if not lists.get("ldflags"):
+                  raise ValidationError("release ldflags must contain at least one entry")
+              configured = tuple(
+                  (goos, goarch)
+                  for goos in lists["goos"]
+                  for goarch in lists["goarch"]
+              )
+              if configured != TARGETS:
+                  raise ValidationError(
+                      f"release target matrix {configured!r} does not match scanner matrix {TARGETS!r}"
+                  )
+
+
+          def expected_host_go_version() -> str:
+              env = dict(os.environ)
+              for key in GO_ENV_KEYS_TO_CLEAR:
+                  env.pop(key, None)
+              env["GOTOOLCHAIN"] = "local"
+              env["GOENV"] = "off"
+              env["GOFLAGS"] = ""
+              env["GOWORK"] = "off"
+              try:
+                  completed = subprocess.run(
+                      ["go", "env", "GOVERSION"],
+                      cwd=Path.cwd(),
+                      env=env,
+                      stdin=subprocess.DEVNULL,
+                      capture_output=True,
+                      text=True,
+                      timeout=10,
+                      check=False,
+                  )
+              except (OSError, subprocess.SubprocessError) as exc:
+                  raise ValidationError(f"cannot determine host Go toolchain version: {exc}") from exc
+              if completed.returncode != 0:
+                  raise ValidationError(
+                      f"cannot determine host Go toolchain version: go env exited {completed.returncode}"
+                  )
+              version = completed.stdout.strip()
+              if not GO_VERSION_RE.fullmatch(version):
+                  raise ValidationError(f"invalid host Go toolchain version: {version!r}")
+              return version
+
+
+          def scanner_environment(goos: str, goarch: str) -> dict[str, str]:
+              env = dict(os.environ)
+              for key in GO_ENV_KEYS_TO_CLEAR:
+                  env.pop(key, None)
+              env.update(
+                  {
+                      "GOOS": goos,
+                      "GOARCH": goarch,
+                      "CGO_ENABLED": "0",
+                      "GOTOOLCHAIN": "local",
+                      "GOFLAGS": "",
+                      "GOENV": "off",
+                      "GOWORK": "off",
+                  }
+              )
+              return env
+
+
+          def effective_environment(goos: str, goarch: str) -> dict[str, str]:
+              return {
+                  "GOOS": goos,
+                  "GOARCH": goarch,
+                  "CGO_ENABLED": "0",
+                  "GOTOOLCHAIN": "local",
+                  "GOFLAGS": "",
+                  "GOENV": "off",
+                  "GOWORK": "off",
+              }
+
+
+          def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
+              if os.name == "posix":
+                  try:
+                      os.killpg(process.pid, signal.SIGKILL)
+                  except ProcessLookupError:
+                      return
+                  except OSError:
+                      pass
+              try:
+                  process.kill()
+              except ProcessLookupError:
+                  pass
+
+
+          def _wait_after_kill(process: subprocess.Popen[bytes]) -> None:
+              try:
+                  process.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  _kill_process_group(process)
+                  try:
+                      process.wait(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      pass
+
+
+          def _parse_timestamp(value: object, field_name: str) -> str:
+              if not isinstance(value, str) or not RFC3339_UTC_RE.fullmatch(value):
+                  raise ValidationError(f"{field_name} must be an RFC3339 UTC timestamp ending in Z")
+              try:
+                  parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+              except ValueError as exc:
+                  raise ValidationError(f"invalid {field_name}: {value!r}") from exc
+              if parsed.tzinfo is None:
+                  raise ValidationError(f"invalid {field_name}: {value!r}")
+              return value
+
+
+          def _validate_string_field(mapping: dict[str, Any], key: str, *, required: bool = False) -> str:
+              if key not in mapping:
+                  if required:
+                      raise ValidationError(f"missing required field {key!r}")
+                  return ""
+              value = mapping[key]
+              if not isinstance(value, str):
+                  raise ValidationError(f"field {key!r} must be a string")
+              if required and not value:
+                  raise ValidationError(f"field {key!r} must not be empty")
+              return value
+
+
+          def _validate_config(message: dict[str, Any], expected_go: str) -> dict[str, str]:
+              if set(message) != set(ALLOWED_CONFIG_KEYS):
+                  missing = sorted(ALLOWED_CONFIG_KEYS - set(message))
+                  extra = sorted(set(message) - ALLOWED_CONFIG_KEYS)
+                  raise ValidationError(
+                      f"configuration fields mismatch; missing={missing}, unexpected={extra}"
+                  )
+              config = {
+                  key: _validate_string_field(message, key, required=True)
+                  for key in ALLOWED_CONFIG_KEYS
+              }
+              if config["protocol_version"] != PROTOCOL_VERSION:
+                  raise ValidationError(
+                      f"unsupported protocol_version {config['protocol_version']!r}; expected {PROTOCOL_VERSION!r}"
+                  )
+              if config["scanner_name"] != SCANNER_NAME:
+                  raise ValidationError(
+                      f"unexpected scanner_name {config['scanner_name']!r}; expected {SCANNER_NAME!r}"
+                  )
+              if config["scanner_version"] != SCANNER_VERSION:
+                  raise ValidationError(
+                      f"unexpected scanner_version {config['scanner_version']!r}; expected {SCANNER_VERSION!r}"
+                  )
+              if config["db"] != CANONICAL_DB:
+                  raise ValidationError(
+                      f"unexpected vulnerability database {config['db']!r}; expected {CANONICAL_DB!r}"
+                  )
+              _parse_timestamp(config["db_last_modified"], "db_last_modified")
+              if config["go_version"] != expected_go:
+                  raise ValidationError(
+                      f"scanner Go version {config['go_version']!r} does not match expected host Go version {expected_go!r}"
+                  )
+              if config["scan_mode"] != "source":
+                  raise ValidationError(
+                      f"unexpected scan_mode {config['scan_mode']!r}; expected 'source'"
+                  )
+              if config["scan_level"] != "symbol":
+                  raise ValidationError(
+                      f"unexpected scan_level {config['scan_level']!r}; expected 'symbol'"
+                  )
+              return config
+
+
+          def _validate_sbom(message: dict[str, Any], expected_go: str, config_go: str) -> dict[str, str]:
+              if set(message) != set(ALLOWED_SBOM_KEYS):
+                  missing = sorted(ALLOWED_SBOM_KEYS - set(message))
+                  extra = sorted(set(message) - ALLOWED_SBOM_KEYS)
+                  raise ValidationError(
+                      f"SBOM fields mismatch; missing={missing}, unexpected={extra}"
+                  )
+              sbom_go = _validate_string_field(message, "go_version", required=True)
+              if sbom_go != expected_go or sbom_go != config_go:
+                  raise ValidationError(
+                      f"SBOM go_version {sbom_go!r} does not match expected {expected_go!r}"
+                  )
+              roots = message.get("roots")
+              if not isinstance(roots, list) or not roots or not all(
+                  isinstance(root, str) and root for root in roots
+              ):
+                  raise ValidationError("SBOM roots must be a non-empty list of non-empty strings")
+              modules = message.get("modules")
+              if not isinstance(modules, list) or not modules:
+                  raise ValidationError("SBOM modules must be a non-empty list")
+              for module in modules:
+                  if not isinstance(module, dict) or not set(module) <= ALLOWED_MODULE_KEYS:
+                      raise ValidationError("SBOM module entries must be objects with allowed fields")
+                  _validate_string_field(module, "path", required=True)
+                  _validate_string_field(module, "version", required=False)
+              return {"go_version": sbom_go}
+
+
+          def _validate_position(position: object) -> dict[str, Any]:
+              if not isinstance(position, dict) or set(position) != set(ALLOWED_POSITION_KEYS):
+                  raise ValidationError("finding position must have filename, offset, line and column")
+              if not isinstance(position["filename"], str) or not position["filename"]:
+                  raise ValidationError("finding position filename must be a non-empty string")
+              for key in ("offset", "line", "column"):
+                  value = position[key]
+                  if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                      raise ValidationError(f"finding position {key} must be a non-negative integer")
+              if position["line"] < 1:
+                  raise ValidationError("finding position line must be at least 1")
+              return position
+
+
+          def _validate_frame(frame: object) -> dict[str, Any]:
+              if not isinstance(frame, dict) or not set(frame) <= ALLOWED_FRAME_KEYS:
+                  raise ValidationError("finding trace frame has unsupported fields")
+              _validate_string_field(frame, "module", required=True)
+              for key in ("version", "package", "function", "receiver"):
+                  _validate_string_field(frame, key, required=False)
+              if "position" in frame:
+                  _validate_position(frame["position"])
+              return frame
+
+
+          def _validate_osv(message: dict[str, Any]) -> tuple[str, str]:
+              osv_id = message.get("id")
+              if not isinstance(osv_id, str) or not OSV_ID_RE.fullmatch(osv_id):
+                  raise ValidationError(f"invalid OSV identifier: {osv_id!r}")
+              summary = _validate_string_field(message, "summary", required=False)
+              if "aliases" in message:
+                  aliases = message["aliases"]
+                  if not isinstance(aliases, list) or not all(isinstance(item, str) for item in aliases):
+                      raise ValidationError("OSV aliases must be a list of strings")
+              if "affected" in message and not isinstance(message["affected"], list):
+                  raise ValidationError("OSV affected field must be a list")
+              return osv_id, summary
+
+
+          def _classify_finding(
+              finding: dict[str, Any], osvs: dict[str, dict[str, Any]], osv_summaries: dict[str, str]
+          ) -> FindingRecord:
+              if not isinstance(finding, dict) or not set(finding) <= ALLOWED_FINDING_KEYS:
+                  raise ValidationError("finding has unsupported fields")
+              osv_id = finding.get("osv")
+              if not isinstance(osv_id, str) or not osv_id:
+                  raise ValidationError("finding must reference a non-empty OSV identifier")
+              if osv_id not in osvs:
+                  raise ValidationError(f"finding references OSV {osv_id!r} not emitted earlier")
+              fixed = _validate_string_field(finding, "fixed_version", required=False)
+              if "fixed_version" in finding and not fixed:
+                  raise ValidationError("finding fixed_version must not be empty when present")
+              trace_value = finding.get("trace")
+              if not isinstance(trace_value, list) or not trace_value:
+                  raise ValidationError("finding trace must be a non-empty list")
+              trace = tuple(_validate_frame(frame) for frame in trace_value)
+              first = trace[0]
+              function = first.get("function", "")
+              package = first.get("package", "")
+              if function:
+                  if not package:
+                      raise ValidationError("symbol finding trace must include a package")
+                  level = "symbol"
+              elif package:
+                  if len(trace) != 1 or "position" in first or function:
+                      raise ValidationError("ambiguous package-level finding trace")
+                  level = "package"
+              else:
+                  if len(trace) != 1 or "position" in first or function or package:
+                      raise ValidationError("ambiguous module-level finding trace")
+                  level = "module"
+              return FindingRecord(
+                  level=level,
+                  osv=osv_id,
+                  summary=osv_summaries.get(osv_id, ""),
+                  fixed_version=fixed,
+                  module=str(first.get("module", "")),
+                  version=str(first.get("version", "")),
+                  package=str(package),
+                  function=str(function),
+                  receiver=str(first.get("receiver", "")),
+                  trace=trace,
+              )
+
+
+          def parse_scanner_stream(
+              raw_text: str, expected_go: str
+          ) -> tuple[dict[str, str], list[FindingRecord]]:
+              if not raw_text.strip():
+                  raise ValidationError("scanner produced empty output")
+              decoder = json.JSONDecoder()
+              messages: list[dict[str, Any]] = []
+              index = 0
+              while True:
+                  while index < len(raw_text) and raw_text[index].isspace():
+                      index += 1
+                  if index >= len(raw_text):
+                      break
+                  try:
+                      value, end = decoder.raw_decode(raw_text, index)
+                  except json.JSONDecodeError as exc:
+                      raise ValidationError(f"invalid JSON output: {exc}") from exc
+                  if not isinstance(value, dict):
+                      raise ValidationError("JSON stream message must be an object")
+                  messages.append(value)
+                  index = end
+
+              if not messages:
+                  raise ValidationError("scanner produced no JSON messages")
+              config_count = 0
+              sbom_count = 0
+              config: dict[str, str] | None = None
+              sbom_seen = False
+              osvs: dict[str, dict[str, Any]] = {}
+              osv_summaries: dict[str, str] = {}
+              findings: list[FindingRecord] = []
+
+              for position, message in enumerate(messages):
+                  if len(message) != 1:
+                      raise ValidationError("each JSON message must contain exactly one protocol field")
+                  key, payload = next(iter(message.items()))
+                  if key not in ALLOWED_MESSAGE_KEYS or not isinstance(payload, dict):
+                      raise ValidationError(f"unsupported or malformed JSON message field {key!r}")
+                  if key == "config":
+                      config_count += 1
+                      if position != 0:
+                          raise ValidationError("configuration message must be the first and unique message")
+                      config = _validate_config(payload, expected_go)
+                  elif key == "SBOM":
+                      sbom_count += 1
+                      if config is None:
+                          raise ValidationError("SBOM message appeared before configuration message")
+                      if sbom_count != 1:
+                          raise ValidationError("duplicate SBOM message")
+                      _validate_sbom(payload, expected_go, config["go_version"])
+                      sbom_seen = True
+                  elif key == "progress":
+                      if not set(payload) <= ALLOWED_PROGRESS_KEYS:
+                          raise ValidationError("progress message has unsupported fields")
+                      if "message" in payload:
+                          _validate_string_field(payload, "message", required=False)
+                      if "time" in payload:
+                          _parse_timestamp(payload["time"], "progress time")
+                  elif key == "osv":
+                      osv_id, summary = _validate_osv(payload)
+                      previous = osvs.get(osv_id)
+                      if previous is not None and previous != payload:
+                          raise ValidationError(f"conflicting repeated OSV record {osv_id!r}")
+                      osvs[osv_id] = payload
+                      osv_summaries[osv_id] = summary
+                  elif key == "finding":
+                      if not sbom_seen:
+                          raise ValidationError("finding appeared before required SBOM message")
+                      findings.append(_classify_finding(payload, osvs, osv_summaries))
+
+              if config is None or config_count != 1:
+                  raise ValidationError("missing required unique configuration message")
+              if sbom_count != 1:
+                  raise ValidationError("missing required unique SBOM message")
+              return config, findings
+
+
+          def _read_limited_file(path: Path) -> str:
+              try:
+                  return path.read_text(encoding="utf-8")
+              except UnicodeDecodeError as exc:
+                  raise ValidationError(f"scanner output is not valid UTF-8: {exc}") from exc
+              except OSError as exc:
+                  raise ValidationError(f"cannot read scanner output {path.name}: {exc}") from exc
+
+
+          def _append_stderr_excerpt(stderr_path: Path, result: TargetResult) -> None:
+              try:
+                  raw = stderr_path.read_bytes()[:4096]
+                  text = raw.decode("utf-8", errors="replace")
+              except OSError:
+                  return
+              lines = [line for line in text.splitlines() if line.strip()]
+              if not lines:
+                  return
+              excerpt = " | ".join(lines[:6])
+              result.failure_diagnostics.append(f"stderr excerpt: {excerpt}")
+
+
+          def run_target(goos: str, goarch: str, report_dir: Path, expected_go: str) -> TargetResult:
+              target = f"{goos}/{goarch}"
+              stem = f"{goos}_{goarch}"
+              stdout_path = report_dir / f"{stem}.json"
+              stderr_path = report_dir / f"{stem}.stderr.log"
+              result = TargetResult(
+                  target=target,
+                  goos=goos,
+                  goarch=goarch,
+                  stem=stem,
+                  command=[SCANNER_NAME, *SCANNER_ARGS],
+                  env_config=effective_environment(goos, goarch),
+              )
+              stdout_path.touch()
+              stderr_path.touch()
+              env = scanner_environment(goos, goarch)
+              started = time.monotonic()
+              process: subprocess.Popen[bytes] | None = None
+              try:
+                  with stdout_path.open("wb") as stdout_handle, stderr_path.open("wb") as stderr_handle:
+                      try:
+                          process = subprocess.Popen(
+                              result.command,
+                              cwd=Path.cwd(),
+                              env=env,
+                              stdin=subprocess.DEVNULL,
+                              stdout=stdout_handle,
+                              stderr=stderr_handle,
+                              start_new_session=True,
+                          )
+                      except OSError as exc:
+                          result.failure_diagnostics.append(f"cannot execute scanner: {exc}")
+                      else:
+                          deadline = started + TARGET_TIMEOUT_SECONDS
+                          while True:
+                              return_code = process.poll()
+                              try:
+                                  stdout_size = stdout_path.stat().st_size
+                                  stderr_size = stderr_path.stat().st_size
+                              except OSError as exc:
+                                  result.failure_diagnostics.append(f"cannot inspect scanner output: {exc}")
+                                  _kill_process_group(process)
+                                  _wait_after_kill(process)
+                                  break
+                              if stdout_size > MAX_STDOUT_BYTES or stderr_size > MAX_STDERR_BYTES:
+                                  result.output_exceeded = True
+                                  result.failure_diagnostics.append(
+                                      f"scanner output exceeded limits (stdout={stdout_size} bytes, "
+                                      f"stderr={stderr_size} bytes; limits {MAX_STDOUT_BYTES}/{MAX_STDERR_BYTES})"
+                                  )
+                                  _kill_process_group(process)
+                                  _wait_after_kill(process)
+                                  result.exit_code = process.returncode
+                                  break
+                              if return_code is not None:
+                                  result.exit_code = return_code
+                                  break
+                              if time.monotonic() >= deadline:
+                                  result.timed_out = True
+                                  result.failure_diagnostics.append(
+                                      f"scanner timed out after {TARGET_TIMEOUT_SECONDS:g} seconds"
+                                  )
+                                  _kill_process_group(process)
+                                  _wait_after_kill(process)
+                                  result.exit_code = process.returncode
+                                  break
+                              time.sleep(POLL_INTERVAL_SECONDS)
+                          if process is not None and process.returncode is None:
+                              _wait_after_kill(process)
+              finally:
+                  result.duration_ms = max(0, round((time.monotonic() - started) * 1000))
+
+              try:
+                  stdout_size = stdout_path.stat().st_size
+                  stderr_size = stderr_path.stat().st_size
+                  if stdout_size > MAX_STDOUT_BYTES or stderr_size > MAX_STDERR_BYTES:
+                      result.output_exceeded = True
+                      if not any("output exceeded" in item for item in result.failure_diagnostics):
+                          result.failure_diagnostics.append(
+                              f"scanner output exceeded limits (stdout={stdout_size} bytes, "
+                              f"stderr={stderr_size} bytes; limits {MAX_STDOUT_BYTES}/{MAX_STDERR_BYTES})"
+                          )
+              except OSError as exc:
+                  result.failure_diagnostics.append(f"cannot inspect scanner output: {exc}")
+
+              if result.timed_out or result.output_exceeded:
+                  _append_stderr_excerpt(stderr_path, result)
+                  result.status = "FAIL_EXECUTION"
+                  return result
+              if result.exit_code != 0:
+                  if result.exit_code is not None:
+                      result.failure_diagnostics.append(f"scanner exited with status {result.exit_code}")
+                  else:
+                      result.failure_diagnostics.append("scanner did not report a successful exit status")
+                  _append_stderr_excerpt(stderr_path, result)
+                  result.status = "FAIL_EXECUTION"
+                  return result
+
+              try:
+                  raw_text = _read_limited_file(stdout_path)
+                  config, findings = parse_scanner_stream(raw_text, expected_go)
+              except ValidationError as exc:
+                  result.validation_errors.append(str(exc))
+                  result.status = "FAIL_VALIDATION"
+                  return result
+
+              result.scanner_version = config["scanner_version"]
+              result.protocol_version = config["protocol_version"]
+              result.scanner_go_version = config["go_version"]
+              result.sbom_go_version = config["go_version"]
+              result.db = config["db"]
+              result.db_last_modified = config["db_last_modified"]
+              result.scan_mode = config["scan_mode"]
+              result.scan_level = config["scan_level"]
+              result.findings = [
+                  {
+                      "level": item.level,
+                      "osv": item.osv,
+                      "summary": item.summary,
+                      "fixed_version": item.fixed_version,
+                      "module": item.module,
+                      "version": item.version,
+                      "package": item.package,
+                      "function": item.function,
+                      "receiver": item.receiver,
+                      "trace": list(item.trace),
+                  }
+                  for item in findings
+              ]
+              levels = {item.level for item in findings}
+              if "symbol" in levels:
+                  result.status = "FAIL_REACHABLE"
+              elif levels:
+                  result.status = "PASS_WITH_INFORMATIONAL_FINDINGS"
+              else:
+                  result.status = "PASS"
+              return result
+
+
+          def validate_result_set(target_ids: list[str]) -> None:
+              expected = [f"{goos}/{goarch}" for goos, goarch in TARGETS]
+              duplicates = sorted({target for target in target_ids if target_ids.count(target) > 1})
+              missing = [target for target in expected if target not in target_ids]
+              unexpected = [target for target in target_ids if target not in expected]
+              if duplicates or missing or unexpected or target_ids != expected:
+                  raise ValidationError(
+                      f"target result set invalid: expected={expected!r}, observed={target_ids!r}, "
+                      f"missing={missing!r}, duplicates={duplicates!r}, unexpected={unexpected!r}"
+                  )
+
+
+          def _counts(findings: list[dict[str, Any]]) -> dict[str, Any]:
+              by_level = {"symbol": 0, "package": 0, "module": 0}
+              unique: dict[str, set[str]] = {"symbol": set(), "package": set(), "module": set()}
+              for finding in findings:
+                  level = finding["level"]
+                  by_level[level] += 1
+                  unique[level].add(finding["osv"])
+              return {
+                  "messages": by_level,
+                  "unique": {level: len(ids) for level, ids in unique.items()},
+                  "ids": {level: sorted(ids) for level, ids in unique.items()},
+                  "total_messages": sum(by_level.values()),
+                  "total_unique": len(set().union(*unique.values())),
+              }
+
+
+          def _format_findings_text(result: TargetResult) -> list[str]:
+              counts = _counts(result.findings)
+              lines = [
+                  f"Finding messages: total={counts['total_messages']} "
+                  f"symbol={counts['messages']['symbol']} package={counts['messages']['package']} "
+                  f"module={counts['messages']['module']}",
+                  f"Unique OSV IDs: total={counts['total_unique']} "
+                  f"symbol={counts['unique']['symbol']} package={counts['unique']['package']} "
+                  f"module={counts['unique']['module']}",
+                  "Raw finding messages are preserved; no deduplication is performed in the detailed list below.",
+              ]
+              labels = (
+                  ("symbol", "Reachable symbol findings"),
+                  ("package", "Package-level findings (non-reachable/informational)"),
+                  ("module", "Module-level findings (non-reachable/informational)"),
+              )
+              for level, title in labels:
+                  subset = [item for item in result.findings if item["level"] == level]
+                  if not subset:
+                      lines.append(f"{title}: none")
+                      continue
+                  lines.append(f"{title} ({len(subset)} finding message(s)):")
+                  for index, item in enumerate(subset, 1):
+                      prefix = f"  [{index}] OSV {_console(item['osv'], 80)}"
+                      if item.get("summary"):
+                          prefix += f" summary={_console(item['summary'], MAX_FIELD_CHARS)}"
+                      else:
+                          prefix += " summary=(not provided)"
+                      fixed = item.get("fixed_version")
+                      if fixed:
+                          prefix += f" fixed_version={_console(fixed, 120)}"
+                      else:
+                          prefix += " fixed_version=(not reported)"
+                      lines.append(prefix)
+                      if item.get("module"):
+                          module_line = f"      module={_console(item['module'])}"
+                          if item.get("version"):
+                              module_line += f"@{_console(item['version'])}"
+                          lines.append(module_line)
+                      if item.get("package"):
+                          lines.append(f"      package={_console(item['package'])}")
+                      if item.get("function"):
+                          function_name = item["function"]
+                          if item.get("receiver"):
+                              function_name = f"{item['receiver']}.{function_name}"
+                          lines.append(f"      function={_console(function_name)}")
+                      trace = item.get("trace") or []
+                      for frame_index, frame in enumerate(trace[:MAX_TRACE_FRAMES], 1):
+                          frame_line = f"      trace[{frame_index}]: module={_console(frame.get('module', ''))}"
+                          if frame.get("version"):
+                              frame_line += f"@{_console(frame.get('version', ''))}"
+                          if frame.get("package"):
+                              frame_line += f" package={_console(frame.get('package', ''))}"
+                          if frame.get("function"):
+                              fn = frame.get("function", "")
+                              if frame.get("receiver"):
+                                  fn = f"{frame['receiver']}.{fn}"
+                              frame_line += f" function={_console(fn)}"
+                          position = frame.get("position")
+                          if isinstance(position, dict):
+                              frame_line += (
+                                  f" position={_console(position.get('filename', ''))}:"
+                                  f"{position.get('line', '')}:{position.get('column', '')}"
+                              )
+                          lines.append(frame_line)
+                      if len(trace) > MAX_TRACE_FRAMES:
+                          lines.append(
+                              f"      ({len(trace) - MAX_TRACE_FRAMES} additional trace frames preserved in raw JSON)"
+                          )
+              return lines
+
+
+          def _target_report_text(result: TargetResult) -> str:
+              lines = [
+                  f"Target: {result.target}",
+                  "Effective Go environment:",
+                  "  " + " ".join(f"{key}={value}" for key, value in result.env_config.items()) + " build_tags=(none)",
+                  "Scanner arguments: " + " ".join(result.command),
+                  f"Duration: {result.duration_ms} ms",
+                  f"Exit status: {result.exit_code if result.exit_code is not None else 'not started'}",
+                  f"Timeout: {'yes' if result.timed_out else 'no'}",
+                  f"Output limit exceeded: {'yes' if result.output_exceeded else 'no'}",
+                  f"Validation status: {'valid' if not result.validation_errors else 'invalid'}",
+                  f"Status: {result.status}",
+              ]
+              counts = _counts(result.findings)
+              if result.status in {"FAIL_EXECUTION", "FAIL_VALIDATION"}:
+                  lines.append("Summary: Scan did not produce a validated clean result.")
+              elif counts["messages"]["symbol"]:
+                  lines.append("Summary: Reachable symbol findings detected; scan fails.")
+              elif counts["messages"]["package"] or counts["messages"]["module"]:
+                  lines.append(
+                      "Summary: No reachable symbol findings; informational package/module findings are reported below."
+                  )
+              else:
+                  lines.append("Summary: No findings were reported for the scanned target package graph.")
+              lines.extend([
+                  f"Scanner version: {_console(result.scanner_version or '(not available)', 120)}",
+                  f"Protocol version: {_console(result.protocol_version or '(not available)', 120)}",
+                  f"Scanner-reported Go version: {_console(result.scanner_go_version or '(not available)', 120)}",
+                  f"SBOM Go version: {_console(result.sbom_go_version or '(not available)', 120)}",
+                  f"Database: {_console(result.db or '(not available)', 120)}",
+                  f"Database modified: {_console(result.db_last_modified or '(not available)', 120)}",
+                  f"Scan mode/level: {_console(result.scan_mode or '(not available)', 80)} / {_console(result.scan_level or '(not available)', 80)}",
+                  "Findings:",
+              ])
+              lines.extend(_format_findings_text(result))
+              if result.failure_diagnostics:
+                  lines.append("Execution failures:")
+                  lines.extend(f"  - {_console(item, MAX_DIAGNOSTIC_CHARS)}" for item in result.failure_diagnostics)
+              if result.validation_errors:
+                  lines.append("Validation errors:")
+                  lines.extend(f"  - {_console(item, MAX_DIAGNOSTIC_CHARS)}" for item in result.validation_errors)
+              return "\n".join(lines) + "\n"
+
+
+          def _build_report_md(
+              results: list[TargetResult],
+              *,
+              expected_count: int,
+              completed_count: int,
+              overall_status: str,
+              total_duration_ms: int,
+              release_error: str | None,
+              result_set_errors: list[str],
+              expected_go: str,
+              run_started: str,
+          ) -> str:
+              lines = [
+                  "# Cross-platform Go vulnerability scan",
+                  "",
+                  f"- Run timestamp (UTC): {_md_plain(run_started, 80)}",
+                  f"- Expected targets: {expected_count}",
+                  f"- Completed targets: {completed_count}",
+                  f"- Overall status: **{overall_status}**",
+                  f"- Incomplete scan: {'yes' if completed_count != expected_count or release_error or result_set_errors else 'no'}",
+                  f"- Total scan duration: {total_duration_ms} ms",
+                  f"- Expected host Go toolchain: {_md_plain(expected_go, 80)}",
+                  f"- Scanner: {_md_plain(SCANNER_NAME + ' ' + SCANNER_VERSION, 120)}",
+                  f"- Protocol: {_md_plain(PROTOCOL_VERSION, 80)}",
+                  f"- Canonical database: {_md_plain(CANONICAL_DB, 120)}",
+                  f"- Release configuration validation: {'FAILED' if release_error else 'PASSED'}",
+                  "",
+                  "## Target results",
+                  "",
+                  "| Target | Status | Exit | Timeout | Duration (ms) | Symbol msgs | Package msgs | Module msgs | Unique OSV IDs | Scanner | DB modified | Validation |",
+                  "|---|---|---:|---|---:|---:|---:|---:|---:|---|---|---|",
+              ]
+              for result in results:
+                  counts = _counts(result.findings)
+                  validation = "valid" if not result.validation_errors else "; ".join(result.validation_errors)
+                  lines.append(
+                      "| "
+                      + " | ".join(
+                          [
+                              _md(result.target, 80),
+                              _md(result.status, 80),
+                              _md(result.exit_code if result.exit_code is not None else "not started", 40),
+                              _md("yes" if result.timed_out else "no", 20),
+                              _md(result.duration_ms, 40),
+                              _md(counts["messages"]["symbol"], 40),
+                              _md(counts["messages"]["package"], 40),
+                              _md(counts["messages"]["module"], 40),
+                              _md(counts["total_unique"], 40),
+                              _md(result.scanner_version or "not available", 80),
+                              _md(result.db_last_modified or "not available", 120),
+                              _md(validation, 240),
+                          ]
+                      )
+                      + " |"
+                  )
+              lines.extend(["", "## Scanner and target metadata", ""])
+              for result in results:
+                  lines.append(
+                      f"- {_md(result.target, 80)}: host_expected_go={_md(expected_go, 80)} "
+                      f"scanner_go={_md(result.scanner_go_version or 'not available', 80)} "
+                      f"sbom_go={_md(result.sbom_go_version or 'not available', 80)} "
+                      f"scanner={_md((result.scanner_version or 'not available'), 80)} "
+                      f"protocol={_md(result.protocol_version or 'not available', 80)} "
+                      f"db={_md(result.db or 'not available', 120)} "
+                      f"db_modified={_md(result.db_last_modified or 'not available', 120)} "
+                      f"mode={_md(result.scan_mode or 'not available', 40)}/"
+                      f"level={_md(result.scan_level or 'not available', 40)} "
+                      f"env={_md(' '.join(f'{k}={v}' for k, v in result.env_config.items()), 240)} "
+                      f"args={_md(' '.join(result.command), 240)}"
+                  )
+
+              reachable = [
+                  (result, item)
+                  for result in results
+                  for item in result.findings
+                  if item["level"] == "symbol"
+              ]
+              informational = [
+                  (result, item)
+                  for result in results
+                  for item in result.findings
+                  if item["level"] in {"package", "module"}
+              ]
+              lines.extend(["", "## Reachable symbol findings", ""])
+              if not reachable:
+                  lines.append("None.")
+              else:
+                  for result, item in reachable:
+                      fixed = item.get("fixed_version") or "not reported"
+                      summary = item.get("summary") or "not provided"
+                      lines.append(
+                          f"- {_md(result.target, 80)}: OSV {_md(item['osv'], 80)} "
+                          f"summary={_md(summary)} fixed_version={_md(fixed, 120)} "
+                          f"module={_md(item.get('module', ''), 120)}"
+                          + (f"@{_md(item.get('version', ''), 80)}" if item.get("version") else "")
+                          + (f" package={_md(item.get('package', ''), 160)}" if item.get("package") else "")
+                          + (f" function={_md(item.get('function', ''), 160)}" if item.get("function") else "")
+                      )
+              lines.extend(["", "## Informational non-reachable findings", ""])
+              if not informational:
+                  lines.append("None.")
+              else:
+                  lines.append(
+                      "These package/module findings are reported in full and do not fail CI under the existing reachable-vulnerability policy."
+                  )
+                  for result, item in informational:
+                      fixed = item.get("fixed_version") or "not reported"
+                      summary = item.get("summary") or "not provided"
+                      lines.append(
+                          f"- {_md(result.target, 80)} [{_md(item['level'], 40)}]: OSV {_md(item['osv'], 80)} "
+                          f"summary={_md(summary)} fixed_version={_md(fixed, 120)} "
+                          f"module={_md(item.get('module', ''), 120)}"
+                          + (f"@{_md(item.get('version', ''), 80)}" if item.get("version") else "")
+                          + (f" package={_md(item.get('package', ''), 160)}" if item.get("package") else "")
+                      )
+
+              failures: list[str] = []
+              if release_error:
+                  failures.append(f"release configuration validation failed: {release_error}")
+              failures.extend(result_set_errors)
+              for result in results:
+                  for item in result.failure_diagnostics:
+                      failures.append(f"{result.target}: {item}")
+                  for item in result.validation_errors:
+                      failures.append(f"{result.target}: {item}")
+              lines.extend(["", "## Execution or validation failures", ""])
+              if not failures:
+                  lines.append("None.")
+              else:
+                  lines.extend(f"- {_md(item, MAX_DIAGNOSTIC_CHARS)}" for item in failures)
+              lines.append("")
+              return "\n".join(lines)
+
+
+          def _append_step_summary(report_text: str) -> None:
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+              if not summary_path:
+                  return
+              try:
+                  with open(summary_path, "a", encoding="utf-8") as handle:
+                      handle.write(report_text)
+                      if not report_text.endswith("\n"):
+                          handle.write("\n")
+              except OSError as exc:
+                  print(f"Warning: could not append to GITHUB_STEP_SUMMARY: {_console(exc)}")
+
+
+          def _console_summary(result: TargetResult) -> str:
+              counts = _counts(result.findings)
+              return (
+                  f"[{result.target}] status={result.status} exit={result.exit_code if result.exit_code is not None else 'not-started'} "
+                  f"timeout={'yes' if result.timed_out else 'no'} duration_ms={result.duration_ms} "
+                  f"findings(symbol={counts['messages']['symbol']},package={counts['messages']['package']},"
+                  f"module={counts['messages']['module']},unique_osv={counts['total_unique']})"
+              )
+
+
+          def _emit_findings_console(result: TargetResult) -> None:
+              for item in result.findings:
+                  fixed = item.get("fixed_version") or "not reported"
+                  summary = item.get("summary") or "not provided"
+                  prefix = "REACHABLE" if item["level"] == "symbol" else "INFORMATIONAL"
+                  print(
+                      f"[{result.target}] {prefix} {item['level']} finding: OSV {_console(item['osv'], 80)} "
+                      f"summary={_console(summary)} fixed_version={_console(fixed, 120)} "
+                      f"module={_console(item.get('module', ''), 120)}"
+                      + (f"@{_console(item.get('version', ''), 80)}" if item.get("version") else "")
+                      + (f" package={_console(item.get('package', ''), 160)}" if item.get("package") else "")
+                      + (f" function={_console(item.get('function', ''), 160)}" if item.get("function") else "")
+                  )
+              for message in result.failure_diagnostics:
+                  print(f"[{result.target}] EXECUTION_ERROR {_console(message, MAX_DIAGNOSTIC_CHARS)}")
+              for message in result.validation_errors:
+                  print(f"[{result.target}] VALIDATION_ERROR {_console(message, MAX_DIAGNOSTIC_CHARS)}")
+
+
+          def main() -> int:
+              runner_temp = os.environ.get("RUNNER_TEMP", "")
+              if not runner_temp:
+                  print("ERROR [vulnerability-scan] RUNNER_TEMP is not set", file=sys.stderr)
+                  return 1
+              report_dir = Path(runner_temp) / "vulnerability-scan"
+              try:
+                  if report_dir.exists():
+                      if report_dir.is_dir():
+                          shutil.rmtree(report_dir)
+                      else:
+                          report_dir.unlink()
+                  report_dir.mkdir(parents=True, mode=0o700)
+                  os.chmod(report_dir, 0o700)
+              except OSError as exc:
+                  print(f"ERROR [vulnerability-scan] cannot prepare report directory: {_console(exc)}", file=sys.stderr)
+                  return 1
+
+              run_started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+              expected_go = ""
+              release_error: str | None = None
+              result_set_errors: list[str] = []
+              results: list[TargetResult] = []
+
+              try:
+                  expected_go = expected_host_go_version()
+              except ValidationError as exc:
+                  release_error = f"cannot determine host Go version: {exc}"
+
+              if release_error is None:
+                  try:
+                      validate_release_configuration(Path(".goreleaser.yaml"))
+                  except ValidationError as exc:
+                      release_error = str(exc)
+
+              if release_error is None:
+                  for goos, goarch in TARGETS:
+                      result = run_target(goos, goarch, report_dir, expected_go)
+                      results.append(result)
+                      print(_console_summary(result))
+                      _emit_findings_console(result)
+                      (report_dir / f"{result.stem}.txt").write_text(
+                          _target_report_text(result), encoding="utf-8"
+                      )
+                  try:
+                      validate_result_set([result.target for result in results])
+                  except ValidationError as exc:
+                      result_set_errors.append(str(exc))
+              else:
+                  print(f"ERROR [vulnerability-scan] release configuration validation failed: {_console(release_error, MAX_DIAGNOSTIC_CHARS)}")
+
+              completed_count = len(results)
+              any_failure = (
+                  release_error is not None
+                  or bool(result_set_errors)
+                  or completed_count != len(TARGETS)
+                  or any(result.status not in {"PASS", "PASS_WITH_INFORMATIONAL_FINDINGS"} for result in results)
+              )
+              if any_failure:
+                  overall_status = "FAIL"
+              elif any(result.status == "PASS_WITH_INFORMATIONAL_FINDINGS" for result in results):
+                  overall_status = "PASS_WITH_INFORMATIONAL_FINDINGS"
+              else:
+                  overall_status = "PASS"
+              total_duration_ms = sum(result.duration_ms for result in results)
+              report_text = _build_report_md(
+                  results,
+                  expected_count=len(TARGETS),
+                  completed_count=completed_count,
+                  overall_status=overall_status,
+                  total_duration_ms=total_duration_ms,
+                  release_error=release_error,
+                  result_set_errors=result_set_errors,
+                  expected_go=expected_go or "(unavailable)",
+                  run_started=run_started,
+              )
+              try:
+                  (report_dir / "report.md").write_text(report_text, encoding="utf-8")
+              except OSError as exc:
+                  print(f"ERROR [vulnerability-scan] cannot write report.md: {_console(exc)}", file=sys.stderr)
+                  return 1
+              _append_step_summary(report_text)
+              print(
+                  f"[vulnerability-scan] overall_status={overall_status} targets={completed_count}/{len(TARGETS)} "
+                  f"total_duration_ms={total_duration_ms} report={report_dir / 'report.md'}"
+              )
+              return 1 if any_failure else 0
+
+
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          # END VULNERABILITY_SCAN_CODE
+          PY
+          # END VULNERABILITY_SCAN
+      - name: Upload vulnerability scan reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vulnerability-scan
+          path: ${{ runner.temp }}/vulnerability-scan/
+          if-no-files-found: error
+          retention-days: 7
 
   snapshot:
     name: Release packaging dry run

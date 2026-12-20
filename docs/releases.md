@@ -12,6 +12,8 @@
   CI workflow against that exact tagged commit, then publishes using GoReleaser.
 - `.goreleaser.yaml`: builds and archives Linux, macOS, and Windows binaries for
   amd64 and arm64, with CGO disabled, SHA-256 checksums, and commit-based notes.
+  The mandatory security job validates this target matrix and build settings and
+  runs cross-target source vulnerability scanning for the same six targets.
 - `.github/dependabot.yml`: weekly Actions and Go dependency update PRs.
 - `.github/CODEOWNERS` and `.github/coverage-baseline.json`: ownership and the
   measured coverage baseline for the quality gates.
@@ -310,7 +312,11 @@ python3 scripts/coverage_gate.py \
   --profile coverage.out \
   --baseline .github/coverage-baseline.json
 go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
-go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+  GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 GOTOOLCHAIN=local \
+    govulncheck -mode=source -scan=symbol ./...
+done
 goreleaser check
 goreleaser release --snapshot --clean --skip=publish
 ```
@@ -340,13 +346,24 @@ suite before merging. Repository rules are configured separately from workflow
 files.
 
 Weekly runs also check for newly disclosed reachable vulnerabilities using the
-current Go vulnerability database. The pinned `govulncheck`, `staticcheck`,
-`actionlint`, `zizmor`, `ShellCheck`, `Gitleaks`, GoReleaser, and CodeQL
-versions are recorded in CI and [quality gates](quality.md). Keep these versions
-aligned when updating them; keep the pinned GoReleaser version aligned in both
-workflows and this document, and validate a snapshot after changing it.
-Dependabot updates Action references, not tool version inputs or versions
-embedded in shell commands or checksummed release assets.
+current Go vulnerability database across all six release targets with
+`govulncheck v1.11.0` and release-compatible `CGO_ENABLED=0` source scanning.
+Source scans are Linux-hosted cross-target analysis, not native execution or
+release-binary validation; they preserve non-reachable package/module findings
+in reports/artifacts, fail on reachable symbol findings, use the host Go version
+for standard-library matching, and depend on live network access to the
+canonical database without an independent freshness guarantee. The release
+matrix drift validator compares `.goreleaser.yaml` against the scanner matrix
+and fails closed on matrix/CGO/tag/override/configuration-shape changes; update
+the orchestrator matrix/validator, regression tests, and documentation together
+when intentionally changing release targets or build settings. The pinned
+`govulncheck`, `staticcheck`, `actionlint`, `zizmor`, `ShellCheck`, `Gitleaks`,
+GoReleaser, and CodeQL versions are recorded in CI and
+[quality gates](quality.md). Keep these versions aligned when updating them;
+keep the pinned GoReleaser version aligned in both workflows and this document,
+and validate a snapshot after changing it. Dependabot updates Action references,
+not tool version inputs or versions embedded in shell commands or checksummed
+release assets.
 
 Dependabot security updates are separate from routine scheduled version
 updates and remain subject to required checks and maintainer review. Security
