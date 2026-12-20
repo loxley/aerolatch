@@ -2,6 +2,9 @@
 # the repository maintainer. CODEOWNERS is advisory unless a ruleset enables
 # required code-owner review.
 /.github/workflows/ @loxley
+/.github/workflows/release.yml @loxley
+/.github/workflows/release-publish.yml @loxley
+/.goreleaser.yaml @loxley
 /.github/coverage-baseline.json @loxley
 /.github/zizmor.yml @loxley
 /.github/CODEOWNERS @loxley
@@ -10,3 +13,5 @@
 /scripts/test_coverage_gate.py @loxley
 /scripts/go_version_gate.py @loxley
 /scripts/test_go_version_gate.py @loxley
+/scripts/release_security.py @loxley
+/scripts/test_release_security.py @loxley

@@ -303,7 +303,7 @@ jobs:
             IFS=',' read -r -a paths <<< "$raw"
             for path in "${paths[@]}"; do
               case "$path" in
-                .github/workflows/ci.yml|.github/workflows/codeql.yml|scripts/go_version_gate.py|scripts/test_go_version_gate.py) ;;
+                .github/workflows/ci.yml|.github/workflows/codeql.yml|.github/workflows/release-publish.yml|.github/workflows/release.yml|.goreleaser.yaml|scripts/go_version_gate.py|scripts/release_security.py|scripts/test_go_version_gate.py|scripts/test_release_security.py) ;;
                 *) echo "Invalid protected path: $path" >&2; exit 1 ;;
               esac
               if [[ -n "$previous" ]] && [[ ! "$previous" < "$path" ]]; then

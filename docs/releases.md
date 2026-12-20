@@ -117,15 +117,29 @@ minimum policy; there is no separate policy JSON file.
   authorization. Changes that add, modify, delete or rename any protected
   enforcement path also require authorization:
   `.github/workflows/ci.yml`, `.github/workflows/codeql.yml`,
-  `scripts/go_version_gate.py`, and `scripts/test_go_version_gate.py`. For
-  renames, both source and destination paths are inspected. Routine Go
-  dependency updates that preserve the approved minimum and do not modify
-  protected paths do not require environment authorization. Dependabot GitHub
-  Actions updates that modify protected workflows intentionally require
-  maintainer environment authorization. Release workflow protection (including
-  `.github/workflows/release.yml`) and historical release eligibility remain
-  QA-GO-01E work; QA-GO-01C does not modify `release.yml` or add it to protected
-  paths.
+  `.github/workflows/release.yml`, `.github/workflows/release-publish.yml`,
+  `.goreleaser.yaml`, `scripts/go_version_gate.py`,
+  `scripts/release_security.py`, `scripts/test_go_version_gate.py`, and
+  `scripts/test_release_security.py`. For renames, both source and destination
+  paths are inspected. Routine Go dependency updates that preserve the approved
+  minimum and do not modify protected paths do not require environment
+  authorization. Dependabot GitHub Actions updates that modify protected
+  workflows, including release workflows, intentionally require maintainer
+  environment authorization. Protected release workflow, release configuration,
+  and future release security script/test paths require authorization because
+  they control or will control release building, publication, scanning, and
+  enforcement.
+- The QA-GO-01E.2 expansion adds the release policy surfaces to the original
+  four protected paths, for nine protected paths total. The pull request that
+  implements this expansion is evaluated by the original trusted base policy
+  on `main`, which recognizes only the original four paths; the expanded
+  workflow allowlists remain compatible with valid outputs from that original
+  policy. The expanded nine-path policy becomes authoritative only after that
+  pull request is merged. This expansion does not implement release binary
+  validation: the release security workflow and helper scripts remain future
+  work, and historical release eligibility remains unresolved. Release workflow
+  and `.goreleaser.yaml` changes are protected now, but publication is not yet
+  protected by a release binary validation gate.
 - `go-policy-approval` runs only for pull requests requiring authorization and
   references the `go-policy-change`
   environment with `deployment: false`, `permissions: {}`, no checkout, no Go
@@ -218,10 +232,11 @@ authorization without bypassing branch protection or rulesets.
 Release tag validation permits tags pointing to ancestors of `main`, not only
 the current `main` tip. Historical commits can retain obsolete Go minimums and
 vulnerable dependency versions, and a release from a historical commit may not
-satisfy the current security baseline. This release eligibility and validation
-limitation, together with release workflow protection for
-`.github/workflows/release.yml`, is retained for QA-GO-01E and is not changed by
-the Go policy gate.
+satisfy the current security baseline. Historical release eligibility remains
+unresolved and is retained for later QA-GO-01E work. Protected-path
+authorization now covers the release workflow and release configuration
+surfaces, but it does not by itself enforce historical-tag eligibility or
+implement release binary vulnerability validation.
 
 ## AI review
 

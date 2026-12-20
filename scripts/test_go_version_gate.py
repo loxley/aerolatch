@@ -301,9 +301,21 @@ def write_git_wrapper(tmp: str) -> tuple[Path, dict[str, str]]:
     return wrapper, environment
 
 
-ALL_PROTECTED_PATHS = (
-    ".github/workflows/ci.yml,.github/workflows/codeql.yml,"
-    "scripts/go_version_gate.py,scripts/test_go_version_gate.py"
+ORIGINAL_PROTECTED_PATHS = (
+    ".github/workflows/ci.yml",
+    ".github/workflows/codeql.yml",
+    "scripts/go_version_gate.py",
+    "scripts/test_go_version_gate.py",
+)
+NEW_PROTECTED_PATHS = (
+    ".github/workflows/release-publish.yml",
+    ".github/workflows/release.yml",
+    ".goreleaser.yaml",
+    "scripts/release_security.py",
+    "scripts/test_release_security.py",
+)
+ALL_PROTECTED_PATHS = ",".join(
+    sorted((*ORIGINAL_PROTECTED_PATHS, *NEW_PROTECTED_PATHS))
 )
 
 
@@ -757,6 +769,172 @@ class GoVersionGateTests(unittest.TestCase):
                 (".github/workflows/ci.yml",),
             )
 
+    def test_expanded_protected_path_set_and_release_path_lifecycle(self) -> None:
+        self.assertEqual(
+            gate.PROTECTED_PATHS,
+            frozenset((*ORIGINAL_PROTECTED_PATHS, *NEW_PROTECTED_PATHS)),
+        )
+        self.assertEqual(len(gate.PROTECTED_PATHS), 9)
+        self.assertTrue(
+            frozenset(ORIGINAL_PROTECTED_PATHS).issubset(gate.PROTECTED_PATHS)
+        )
+        self.assertEqual(
+            tuple(sorted(gate.PROTECTED_PATHS - set(ORIGINAL_PROTECTED_PATHS))),
+            tuple(sorted(NEW_PROTECTED_PATHS)),
+        )
+
+        for path in NEW_PROTECTED_PATHS:
+            with self.subTest(operation="create", path=path), tempfile.TemporaryDirectory() as tmp:
+                root, base = make_repo_with_base(tmp)
+                self.assertFalse((root / path).exists())
+                write(root / path, "new protected file\n")
+                head = commit_all(root, "create protected release file")
+                result = gate.evaluate_policy(root, "pull_request", base, head, head)
+                self.assertTrue(result.approval_required)
+                self.assertEqual(result.approval_reasons, ("protected_paths",))
+                self.assertEqual(result.protected_paths_changed, (path,))
+
+        for operation in ("modify", "delete", "rename_from", "rename_to"):
+            for path in NEW_PROTECTED_PATHS:
+                with self.subTest(operation=operation, path=path), tempfile.TemporaryDirectory() as tmp:
+                    root, base = self._protected_repo(tmp)
+                    target = root / path
+                    if operation == "modify":
+                        write(target, "modified protected file\n")
+                    elif operation == "delete":
+                        target.unlink()
+                    elif operation == "rename_from":
+                        destination = root / ("renamed_" + path.replace("/", "_"))
+                        target.rename(destination)
+                    else:
+                        source = root / "scripts/helper.txt"
+                        target.unlink()
+                        source.rename(target)
+                    head = commit_all(root, f"{operation} release policy path")
+                    result = gate.evaluate_policy(root, "pull_request", base, head, head)
+                    self.assertTrue(result.approval_required)
+                    self.assertIn("protected_paths", result.approval_reasons)
+                    self.assertIn(path, result.protected_paths_changed)
+
+    def test_multiple_protected_paths_are_canonical_in_policy_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, base = self._protected_repo(tmp)
+            for path in sorted(gate.PROTECTED_PATHS):
+                write(root / path, "combined protected change\n")
+            head = commit_all(root, "modify all protected paths")
+            result = gate.evaluate_policy(root, "pull_request", base, head, head)
+            self.assertTrue(result.approval_required)
+            self.assertEqual(result.approval_reasons, ("protected_paths",))
+            self.assertEqual(
+                result.protected_paths_changed,
+                tuple(sorted(gate.PROTECTED_PATHS)),
+            )
+            output = Path(tmp) / "github-output.txt"
+            gate.write_github_output(output, result)
+            parsed = dict(
+                line.split("=", 1)
+                for line in output.read_text(encoding="utf-8").splitlines()
+            )
+            self.assertEqual(parsed["approval_reasons"], "protected_paths")
+            self.assertEqual(parsed["protected_paths_changed"], ALL_PROTECTED_PATHS)
+            self.assertEqual(
+                ALL_PROTECTED_PATHS,
+                ",".join(sorted(gate.PROTECTED_PATHS)),
+            )
+
+    def test_protected_path_parser_rejects_malformed_and_unexpected_values(self) -> None:
+        self.assertEqual(
+            gate.parse_protected_paths(ALL_PROTECTED_PATHS),
+            tuple(sorted(gate.PROTECTED_PATHS)),
+        )
+        self.assertEqual(
+            gate.parse_protected_paths(",".join(ORIGINAL_PROTECTED_PATHS)),
+            ORIGINAL_PROTECTED_PATHS,
+        )
+        invalid_values: tuple[object, ...] = (
+            None,
+            123,
+            ["scripts/go_version_gate.py"],
+            "scripts/go_version_gate.py,scripts/go_version_gate.py",
+            "scripts/test_go_version_gate.py,scripts/go_version_gate.py",
+            ".github/workflows/unknown.yml",
+            "scripts/go_version_gate.py,",
+            "scripts/go_version_gate.py\n",
+        )
+        for value in invalid_values:
+            with self.subTest(value=value), self.assertRaises(gate.GateError):
+                gate.parse_protected_paths(value)
+
+        valid_values = aggregate_values(
+            policy_base_go_version="1.26.12",
+            policy_proposed_go_version="1.26.12",
+            policy_effective_go_version="1.26.12",
+            policy_approval_reasons="protected_paths",
+            policy_protected_paths_changed=ALL_PROTECTED_PATHS,
+            approval_proposed_go_version="1.26.12",
+            approval_reasons="protected_paths",
+            approval_protected_paths_changed=ALL_PROTECTED_PATHS,
+        )
+        self.assertEqual(gate.evaluate_aggregate(valid_values), [])
+        for key in (
+            "policy_protected_paths_changed",
+            "approval_protected_paths_changed",
+        ):
+            for value in (
+                "scripts/go_version_gate.py,scripts/go_version_gate.py",
+                "scripts/test_go_version_gate.py,scripts/go_version_gate.py",
+                ".github/workflows/unknown.yml",
+                "scripts/go_version_gate.py,",
+            ):
+                with self.subTest(key=key, value=value):
+                    values = dict(valid_values)
+                    values[key] = value
+                    self.assertTrue(gate.evaluate_aggregate(values))
+
+    def test_unrelated_documentation_changes_do_not_require_authorization(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, base = make_repo_with_base(tmp)
+            write(root / "README.md", "documentation update\n")
+            write(root / "docs/releases.md", "release documentation update\n")
+            head = commit_all(root, "unrelated documentation change")
+            result = gate.evaluate_policy(root, "pull_request", base, head, head)
+            self.assertFalse(result.approval_required)
+            self.assertEqual(result.approval_reasons, ())
+            self.assertEqual(result.protected_paths_changed, ())
+
+    def test_original_trusted_policy_outputs_are_compatible_with_expanded_policy(self) -> None:
+        original_csv = ",".join(ORIGINAL_PROTECTED_PATHS)
+        expanded_csv = ALL_PROTECTED_PATHS
+        for name, paths_csv in (
+            ("original trusted base outputs", original_csv),
+            ("expanded policy outputs", expanded_csv),
+        ):
+            with self.subTest(name=name):
+                values = aggregate_values(
+                    policy_base_go_version="1.26.12",
+                    policy_proposed_go_version="1.26.12",
+                    policy_effective_go_version="1.26.12",
+                    policy_approval_reasons="protected_paths",
+                    policy_protected_paths_changed=paths_csv,
+                    approval_proposed_go_version="1.26.12",
+                    approval_reasons="protected_paths",
+                    approval_protected_paths_changed=paths_csv,
+                )
+                self.assertEqual(gate.evaluate_aggregate(values), [])
+
+        mismatched = aggregate_values(
+            policy_base_go_version="1.26.12",
+            policy_proposed_go_version="1.26.12",
+            policy_effective_go_version="1.26.12",
+            policy_approval_reasons="protected_paths",
+            policy_protected_paths_changed=expanded_csv,
+            approval_proposed_go_version="1.26.12",
+            approval_reasons="protected_paths",
+            approval_protected_paths_changed=original_csv,
+        )
+        violations = gate.evaluate_aggregate(mismatched)
+        self.assertIn("approval protected paths do not match policy paths", violations)
+
     def test_evaluate_policy_fails_closed_for_missing_or_malformed_base_and_head(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root, base = make_repo_with_base(tmp, go_mod("1.27rc1"))
@@ -873,7 +1051,7 @@ class GoVersionGateTests(unittest.TestCase):
             {"policy_approval_reasons": "bogus"},
             {"policy_approval_reasons": "protected_paths,protected_paths"},
             {"policy_approval_reasons": "version_increase,protected_paths"},
-            {"policy_protected_paths_changed": ".github/workflows/release.yml"},
+            {"policy_protected_paths_changed": ".github/workflows/unknown.yml"},
             {
                 "policy_protected_paths_changed": (
                     "scripts/test_go_version_gate.py,scripts/go_version_gate.py"
@@ -881,7 +1059,7 @@ class GoVersionGateTests(unittest.TestCase):
             },
             {"approval_reasons": "bogus"},
             {"approval_reasons": "protected_paths,protected_paths"},
-            {"approval_protected_paths_changed": ".github/workflows/release.yml"},
+            {"approval_protected_paths_changed": ".github/workflows/unknown.yml"},
             {"approval_run_id": "abc"},
             {"approval_run_attempt": "1x"},
             {"current_run_id": "abc"},
@@ -1232,6 +1410,18 @@ class WorkflowTrustedGateTests(unittest.TestCase):
         self.assertIn("name: go-policy-change", approval_job)
         self.assertIn("deployment: false", approval_job)
         self.assertNotIn("actions/checkout", approval_job)
+        approval_block = extract_marked_block(
+            "# BEGIN APPROVAL_BINDING_STEP", "# END APPROVAL_BINDING_STEP"
+        )
+        path_case = re.search(
+            r'case "\$path" in\s*\n\s*([^)\n]+)\) ;;', approval_block
+        )
+        self.assertIsNotNone(path_case)
+        assert path_case is not None
+        self.assertEqual(
+            tuple(path_case.group(1).split("|")),
+            tuple(sorted(gate.PROTECTED_PATHS)),
+        )
     def test_trusted_script_extraction_verifies_blob_permissions_and_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = make_fixture_repo(tmp)
@@ -1913,6 +2103,21 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                 f"protected_paths_changed={ALL_PROTECTED_PATHS}",
                 output.read_text(encoding="utf-8"),
             )
+            legacy_paths = ",".join(ORIGINAL_PROTECTED_PATHS)
+            result = run_binding({"POLICY_PROTECTED_PATHS_CHANGED": legacy_paths})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(
+                f"protected_paths_changed={legacy_paths}",
+                output.read_text(encoding="utf-8"),
+            )
+            for path in NEW_PROTECTED_PATHS:
+                with self.subTest(case=f"binding new protected path {path}"):
+                    result = run_binding({"POLICY_PROTECTED_PATHS_CHANGED": path})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(
+                        f"protected_paths_changed={path}",
+                        output.read_text(encoding="utf-8"),
+                    )
             self.assertIn(
                 "## Go version policy authorization",
                 summary.read_text(encoding="utf-8"),
@@ -1957,7 +2162,7 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                 (
                     "invalid path",
                     {
-                        "POLICY_PROTECTED_PATHS_CHANGED": ".github/workflows/release.yml"
+                        "POLICY_PROTECTED_PATHS_CHANGED": ".github/workflows/unknown.yml"
                     },
                 ),
                 (

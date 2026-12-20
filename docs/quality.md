@@ -170,8 +170,15 @@ CLI/output compatibility rules and limitations are in
   exact minimum without environment approval.
 - Any version change or change to a protected enforcement path
   (`.github/workflows/ci.yml`, `.github/workflows/codeql.yml`,
-  `scripts/go_version_gate.py`, `scripts/test_go_version_gate.py`) requires
-  explicit maintainer environment authorization through `go-policy-change`.
+  `.github/workflows/release.yml`, `.github/workflows/release-publish.yml`,
+  `.goreleaser.yaml`, `scripts/go_version_gate.py`,
+  `scripts/release_security.py`, `scripts/test_go_version_gate.py`, and
+  `scripts/test_release_security.py`) requires explicit maintainer environment
+  authorization through `go-policy-change`. Protected release workflow, release
+  configuration, and future release security script/test paths require
+  authorization because they control or will control release building,
+  publication, scanning, and enforcement; Dependabot updates to protected
+  release workflows may therefore require manual environment authorization.
   `go-policy-approval` runs with `deployment: false`, `permissions: {}`, no
   checkout, no Go, no dependencies, no secrets and no network/API calls, and
   binds the base/head/merge SHAs, proposed version, approval reasons, protected
@@ -192,9 +199,15 @@ CLI/output compatibility rules and limitations are in
   workflow consumer, test and document together (see `releases.md`).
 - PR-controlled workflow logic is not independently trusted or tamper-proof;
   maintainer review and explicit merge authorization remain required.
-  Historical release eligibility and release workflow protection (including
-  `.github/workflows/release.yml`) remain QA-GO-01E work; QA-GO-01C does not
-  modify `release.yml` or add it to protected paths.
+  The QA-GO-01E.2 expansion adds the release policy surfaces to the original four
+  protected paths, for nine protected paths total. The pull request that
+  implements this expansion is evaluated by the original trusted base policy on
+  `main`, which recognizes only the original four paths; expanded workflow
+  allowlists remain compatible with valid outputs from that original policy.
+  The expanded nine-path policy becomes authoritative only after that pull
+  request is merged. Release binary security validation is not yet implemented,
+  and historical release eligibility remains unresolved until later authorized
+  work.
 
 Run the policy gate unit tests locally (offline fixtures using the local Go
 parser and isolated shell fixtures for trusted extraction, no-fallback rejection
@@ -255,10 +268,12 @@ visible in the Security tab.
   error-level code-scanning results (`alerts_threshold: errors`). A green CodeQL
   workflow alone is not treated as proof of zero findings; SARIF results are
   evaluated by the ruleset and remain visible in the Security tab.
-- CODEOWNERS lists the repository maintainer for `.github/workflows`,
+- CODEOWNERS lists the repository maintainer for `.github/workflows`
+  (including protected release workflows), `.goreleaser.yaml`,
   `.github/coverage-baseline.json`, `.github/zizmor.yml`, `.github/CODEOWNERS`,
   `scripts/coverage_gate.py`, `scripts/test_coverage_gate.py`,
-  `scripts/go_version_gate.py`, and `scripts/test_go_version_gate.py`.
+  `scripts/go_version_gate.py`, `scripts/test_go_version_gate.py`,
+  `scripts/release_security.py`, and `scripts/test_release_security.py`.
 - GitHub does not allow an author to approve their own pull request; because
   this repository currently has a single maintainer, required code-owner review
   is intentionally not enabled to avoid blocking legitimate maintainer merges.
@@ -280,8 +295,8 @@ installs the validated exact minimum and asserts `GOTOOLCHAIN=local` and actual
 `CGO_ENABLED=0`, validating structured JSON output and rejecting reachable
 symbol findings while preserving non-reachable package/module findings in
 reports and artifacts. Source scanning is not native execution or
-release-binary vulnerability validation; historical release eligibility
-limitations and release workflow protection remain separate QA-GO-01E work.
+release-binary vulnerability validation; release binary validation and historical
+release eligibility remain separate later QA-GO-01E work.
 See [docs/releases.md](releases.md#go-version-policy-enforcement) for the
 authoritative toolchain, authorization and limitation policy.
 
