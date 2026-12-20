@@ -202,14 +202,14 @@ or unreviewed confidential material into prompts or commits.
   `toolchain` directive, and on pull requests evaluates policy with the trusted
   base implementation of `scripts/go_version_gate.py` after checking regular
   blob mode, Git blob integrity and syntax in an isolated temporary directory.
-  The PR-checkout gate script is not executed except for the exact one-time
-  QA-GO-01C PR #27 bootstrap, which is proposed-implementation testing only and
-  still requires mandatory environment authorization and independent
-  authorization-binding validation; there is no permanent or general
-  proposed-script fallback, and missing, invalid or inaccessible trusted script
-  data fails closed outside that exception. Routine Go dependency updates that
-  preserve the approved minimum and do not modify protected enforcement paths do
-  not require environment authorization.
+  The PR-checkout gate script is not executed for pull requests; there is no
+  bootstrap or proposed-script fallback, and missing, invalid or inaccessible
+  trusted script data fails closed. The initial QA-GO-01C PR #27 temporarily used
+  a narrow one-time bootstrap exception, which has been removed. Any version or
+  protected-path change requires mandatory environment authorization and
+  matching CI authorization-binding validation. Routine Go dependency updates
+  that preserve the approved minimum and do not modify protected enforcement
+  paths do not require environment authorization.
 - Any intentional Go minimum-version change, whether an increase or decrease,
   requires explicit maintainer authorization through the
   `go-policy-change` environment and documented security-support and

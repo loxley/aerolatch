@@ -136,7 +136,7 @@ missing files fail the gate safely.
 ## Go version policy and authorization
 
 The authoritative detailed policy, trusted extraction and integrity behavior,
-one-time bootstrap exception, event allowlist, manual authorization procedure,
+permanent no-fallback behavior, event allowlist, manual authorization procedure,
 CLI/output compatibility rules and limitations are in
 [CI and releases](releases.md#go-version-policy-enforcement). In summary:
 
@@ -154,16 +154,14 @@ CLI/output compatibility rules and limitations are in
   directory that is cleaned up on exit. The trusted base implementation is
   authoritative for policy evaluation, protected-path detection, actual
   toolchain verification, CI aggregation and binding validation; the workspace
-  script is never overwritten.
-- The only exception is the exact one-time QA-GO-01C bootstrap for PR #27,
-  documented in `releases.md`: the trusted base genuinely lacks the gate script,
-  the proposed script is staged only in the isolated temporary directory for
-  proposed-implementation testing, and the workflow independently requires
-  `approval_required=true`, consistent protected-path outputs, mandatory
-  `go-policy-change` environment authorization and matching successful
-  authorization binding in `CI passed`. There is no permanent or general
-  proposed-script fallback, and outside that exception missing, invalid or
-  inaccessible trusted script data fails closed.
+  script is never overwritten. A concise stderr extraction audit line is emitted
+  only after all trusted extraction, mode, integrity and syntax checks succeed,
+  without exposing script contents, secrets or temporary paths.
+- There is no bootstrap or proposed-script fallback. Missing, invalid or
+  inaccessible trusted base script data fails closed on every pull request, and
+  the PR-checkout script is never executed for `pull_request` events. The
+  initial QA-GO-01C PR #27 temporarily used a narrow one-time bootstrap exception,
+  which has been removed.
 - A shared explicit event validation helper allows only `pull_request`, `push`,
   `schedule`, `workflow_dispatch` and `workflow_call`, rejecting empty, unknown
   events and `pull_request_target`. The shell extraction allowlist and workflow
@@ -199,8 +197,8 @@ CLI/output compatibility rules and limitations are in
   modify `release.yml` or add it to protected paths.
 
 Run the policy gate unit tests locally (offline fixtures using the local Go
-parser and isolated shell fixtures for extraction/bootstrap validation; no
-repository settings or network required):
+parser and isolated shell fixtures for trusted extraction, no-fallback rejection
+and audit-log validation; no repository settings or network required):
 
 ```sh
 python3 -m unittest -v scripts/test_go_version_gate.py
@@ -273,8 +271,7 @@ minimum declared in the target branch's `go.mod` (currently Go 1.26.12). CI
 enforces that trusted target-branch minimum with the trusted base gate
 implementation, rejects missing or malformed policy data and toolchain
 directives, and requires explicit environment authorization for version changes
-or protected enforcement-path changes (except the exact narrow bootstrap
-exception documented in [docs/releases.md](releases.md)). The `test-minimum` job
+or protected enforcement-path changes. The `test-minimum` job
 installs the validated exact minimum and asserts `GOTOOLCHAIN=local` and actual
 `GOVERSION` before tests. The existing `govulncheck` step runs source-mode
 analysis with the stable Linux toolchain; permanent cross-platform source scans
@@ -284,8 +281,8 @@ QA-GO-01E work. See [docs/releases.md](releases.md#go-version-policy-enforcement
 for the authoritative toolchain, authorization and limitation policy.
 
 Run the policy gate unit tests locally (offline fixtures using the local Go
-parser and isolated shell fixtures for trusted extraction/bootstrap behavior; no
-repository settings or network required):
+parser and isolated shell fixtures for trusted extraction, no-fallback behavior
+and audit logging; no repository settings or network required):
 
 ```sh
 python3 -m unittest -v scripts/test_go_version_gate.py

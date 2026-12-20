@@ -25,14 +25,15 @@ import go_version_gate as gate  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 GATE_SCRIPT = REPO_ROOT / "scripts" / "go_version_gate.py"
-BOOTSTRAP_REPOSITORY = "loxley/aerolatch"
-BOOTSTRAP_PR_NUMBER = "27"
-BOOTSTRAP_BASE_SHA = "911f0c727532f1518767dc4ee313cfac5cd0e042"
-BOOTSTRAP_ENV_KEYS = (
+LEGACY_BOOTSTRAP_ENV_KEYS = (
     "GO_POLICY_BOOTSTRAP_REPOSITORY",
     "GO_POLICY_BOOTSTRAP_PR_NUMBER",
     "GO_POLICY_BOOTSTRAP_BASE_SHA",
 )
+LEGACY_BOOTSTRAP_ENV = {
+    "GO_POLICY_BOOTSTRAP_REPOSITORY": "loxley/aerolatch",
+    "GO_POLICY_BOOTSTRAP_PR_NUMBER": "27",
+}
 
 
 def write(path: Path, text: str | bytes) -> None:
@@ -172,7 +173,7 @@ def extract_marked_block(begin: str, end: str) -> str:
 
 def base_shell_environment() -> dict[str, str]:
     environment = os.environ.copy()
-    for key in BOOTSTRAP_ENV_KEYS:
+    for key in LEGACY_BOOTSTRAP_ENV_KEYS:
         environment.pop(key, None)
     environment["LC_ALL"] = "C"
     return environment
@@ -208,7 +209,6 @@ def parse_stdout_values(stdout: str) -> dict[str, str]:
 
 
 INSPECT_EXTRACTED_GATE = """
-printf 'bootstrap=%s\\n' "$TRUSTED_GATE_BOOTSTRAP"
 printf 'temp=%s\\n' "$TRUSTED_GATE_TEMP"
 printf 'script=%s\\n' "$TRUSTED_GATE_SCRIPT"
 printf 'temp_mode=%s\\n' "$(stat -c '%a' "$TRUSTED_GATE_TEMP")"
@@ -222,8 +222,6 @@ def run_extraction_helper(
     runner_temp: Path,
     *,
     event_name: str,
-    repository: str,
-    pr_number: str,
     base_sha: str,
     pr_head_sha: str,
     merge_sha: str,
@@ -237,8 +235,6 @@ def run_extraction_helper(
         shlex.quote(value)
         for value in (
             event_name,
-            repository,
-            pr_number,
             base_sha,
             pr_head_sha,
             merge_sha,
@@ -311,56 +307,6 @@ ALL_PROTECTED_PATHS = (
 )
 
 
-def bootstrap_constants_for(base_sha: str) -> dict[str, str]:
-    return {
-        "GO_POLICY_BOOTSTRAP_REPOSITORY": BOOTSTRAP_REPOSITORY,
-        "GO_POLICY_BOOTSTRAP_PR_NUMBER": BOOTSTRAP_PR_NUMBER,
-        "GO_POLICY_BOOTSTRAP_BASE_SHA": base_sha,
-    }
-
-
-def bootstrap_auth_environment(base: str, head: str, merge: str) -> dict[str, str]:
-    environment = base_shell_environment()
-    environment.update(
-        {
-            "EVENT_NAME": "pull_request",
-            "REPOSITORY": BOOTSTRAP_REPOSITORY,
-            "PR_NUMBER": BOOTSTRAP_PR_NUMBER,
-            **bootstrap_constants_for(base),
-            "EVENT_BASE_SHA": base,
-            "EVENT_PR_HEAD_SHA": head,
-            "CURRENT_MERGE_SHA": merge,
-            "CURRENT_RUN_ID": "12345",
-            "CURRENT_RUN_ATTEMPT": "1",
-            "QUALITY": "success",
-            "TEST": "success",
-            "VULNERABILITIES": "success",
-            "SNAPSHOT": "success",
-            "POLICY": "success",
-            "MINIMUM": "success",
-            "APPROVAL": "success",
-            "POLICY_APPROVAL_REQUIRED": "true",
-            "POLICY_BASE_SHA": base,
-            "POLICY_PR_HEAD_SHA": head,
-            "POLICY_MERGE_SHA": merge,
-            "POLICY_BASE_GO_VERSION": "1.26.12",
-            "POLICY_PROPOSED_GO_VERSION": "1.26.12",
-            "POLICY_EFFECTIVE_GO_VERSION": "1.26.12",
-            "POLICY_APPROVAL_REASONS": "protected_paths",
-            "POLICY_PROTECTED_PATHS_CHANGED": ALL_PROTECTED_PATHS,
-            "APPROVAL_BASE_SHA": base,
-            "APPROVAL_PR_HEAD_SHA": head,
-            "APPROVAL_MERGE_SHA": merge,
-            "APPROVAL_PROPOSED_GO_VERSION": "1.26.12",
-            "APPROVAL_APPROVAL_REASONS": "protected_paths",
-            "APPROVAL_PROTECTED_PATHS_CHANGED": ALL_PROTECTED_PATHS,
-            "APPROVAL_RUN_ID": "12345",
-            "APPROVAL_RUN_ATTEMPT": "1",
-        }
-    )
-    return environment
-
-
 def approval_binding_environment(
     base: str, head: str, merge: str, output: Path, summary: Path
 ) -> dict[str, str]:
@@ -368,9 +314,6 @@ def approval_binding_environment(
     environment.update(
         {
             "EVENT_NAME": "pull_request",
-            "REPOSITORY": BOOTSTRAP_REPOSITORY,
-            "PR_NUMBER": BOOTSTRAP_PR_NUMBER,
-            **bootstrap_constants_for(base),
             "APPROVAL_REQUIRED": "true",
             "POLICY_BASE_SHA": base,
             "POLICY_PR_HEAD_SHA": head,
@@ -1197,38 +1140,80 @@ class WorkflowTrustedGateTests(unittest.TestCase):
         for helper in helpers[1:]:
             self.assertEqual(helper, helpers[0])
         helper = helpers[0]
+        self.assertIn('TRUSTED_GATE_SCRIPT_REL="scripts/go_version_gate.py"', helper)
+        self.assertIn('local script_rel="$TRUSTED_GATE_SCRIPT_REL"', helper)
         self.assertIn("case \"$event_name\" in", helper)
         self.assertIn("push|schedule|workflow_dispatch|workflow_call", helper)
         self.assertNotIn("pull_request_target", helper)
-        self.assertIn("python3 -I -B", helper)
+        self.assertIn(
+            'git -C "$workspace" cat-file -e "${base_sha}^{commit}"', helper
+        )
+        self.assertIn(
+            'git -C "$workspace" ls-tree "$base_sha" -- "$script_rel"', helper
+        )
         self.assertIn('git -C "$workspace" cat-file blob', helper)
         self.assertIn('git -C "$workspace" hash-object', helper)
+        self.assertIn("python3 -I -B", helper)
+        self.assertIn("chmod 700", helper)
+        self.assertIn("chmod 600", helper)
+        audit = (
+            'echo "Trusted gate script extraction verified: '
+            'base_sha=$base_sha path=$script_rel blob_sha=$blob_sha '
+            'integrity=verified" >&2'
+        )
+        self.assertEqual(helper.count(audit), 1)
+        compile_check = (
+            "python3 -I -B -c 'import sys; compile("
+            'open(sys.argv[1], "r", encoding="utf-8").read(), '
+            'sys.argv[1], "exec")\''
+        )
+        self.assertIn(compile_check, helper)
+        self.assertLess(
+            helper.index(compile_check),
+            helper.index(audit),
+        )
+        self.assertLess(
+            helper.index(audit),
+            helper.index('TRUSTED_GATE_SCRIPT="$trusted_path"'),
+        )
         self.assertGreaterEqual(
             text.count('python3 -I -B "$TRUSTED_GATE_SCRIPT"'), 3
         )
-        self.assertIn("chmod 700", helper)
-        self.assertIn("chmod 600", helper)
+        self.assertEqual(text.count('"$TRUSTED_GATE_SCRIPT" verify-actual'), 1)
+        self.assertEqual(text.count('"$TRUSTED_GATE_SCRIPT" aggregate'), 1)
         self.assertIn("trap cleanup_trusted_gate EXIT", text)
         self.assertNotIn("python3 scripts/go_version_gate.py", text)
         self.assertIn("# BEGIN POLICY_OUTPUT_VALIDATION_HELPER", text)
         self.assertIn("# END POLICY_OUTPUT_VALIDATION_HELPER", text)
-        self.assertIn("# BEGIN BOOTSTRAP_AUTH_CHECK", text)
-        self.assertIn("# END BOOTSTRAP_AUTH_CHECK", text)
+        self.assertIn('validate_policy_output_file "$policy_output"', text)
         self.assertIn("# BEGIN APPROVAL_BINDING_STEP", text)
         self.assertIn("# END APPROVAL_BINDING_STEP", text)
+        for forbidden in (
+            "GO_POLICY_BOOTSTRAP",
+            "TRUSTED_GATE_BOOTSTRAP",
+            "BOOTSTRAP EXCEPTION",
+            "BOOTSTRAP_SCRIPT_PATH",
+            "validate_bootstrap_policy_outputs",
+            "assert_bootstrap_authorization",
+            "BOOTSTRAP_AUTH_CHECK",
+            "proposed_script",
+            "staged",
+            "REPOSITORY:",
+            "PR_NUMBER:",
+            "911f0c727532f1518767dc4ee313cfac5cd0e042",
+        ):
+            self.assertNotIn(forbidden, text)
 
         on_section = text.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
         triggers = set(re.findall(r"^  ([a-z_]+):\s*$", on_section, re.M))
         self.assertEqual(triggers, set(gate.ALLOWED_EVENTS))
 
-        for expected_line in (
-            "  GO_POLICY_BOOTSTRAP_REPOSITORY: loxley/aerolatch",
-            "  GO_POLICY_BOOTSTRAP_PR_NUMBER: '27'",
-            "  GO_POLICY_BOOTSTRAP_BASE_SHA: 911f0c727532f1518767dc4ee313cfac5cd0e042",
-            "github.event_name == 'pull_request' && needs.go-policy.result == 'success'",
-            "(github.repository == 'loxley/aerolatch' && github.event.pull_request.number == 27 && github.event.pull_request.base.sha == '911f0c727532f1518767dc4ee313cfac5cd0e042')",
-        ):
-            self.assertIn(expected_line, text)
+        self.assertIn(
+            "if: ${{ github.event_name == 'pull_request' && "
+            "needs.go-policy.result == 'success' && "
+            "needs.go-policy.outputs.approval_required == 'true' }}",
+            text,
+        )
 
         def job_section(name: str) -> str:
             match = re.search(
@@ -1247,7 +1232,6 @@ class WorkflowTrustedGateTests(unittest.TestCase):
         self.assertIn("name: go-policy-change", approval_job)
         self.assertIn("deployment: false", approval_job)
         self.assertNotIn("actions/checkout", approval_job)
-
     def test_trusted_script_extraction_verifies_blob_permissions_and_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = make_fixture_repo(tmp)
@@ -1261,22 +1245,28 @@ class WorkflowTrustedGateTests(unittest.TestCase):
             expected_hash = run_git(
                 root, "rev-parse", f"{base}:scripts/go_version_gate.py"
             )
+            audit = (
+                "Trusted gate script extraction verified: "
+                f"base_sha={base} path=scripts/go_version_gate.py "
+                f"blob_sha={expected_hash} integrity=verified"
+            )
 
             result = run_extraction_helper(
                 root,
                 runner_temp,
                 event_name="pull_request",
-                repository=BOOTSTRAP_REPOSITORY,
-                pr_number="28",
                 base_sha=base,
                 pr_head_sha=head,
                 merge_sha=head,
                 body=INSPECT_EXTRACTED_GATE,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr.splitlines().count(audit), 1)
+            self.assertEqual(
+                result.stderr.count("Trusted gate script extraction verified"), 1
+            )
             self.assertNotIn("BOOTSTRAP", result.stderr)
             values = parse_stdout_values(result.stdout)
-            self.assertEqual(values["bootstrap"], "false")
             self.assertEqual(values["script_hash"], expected_hash)
             self.assertEqual(values["temp_mode"], "700")
             self.assertEqual(values["script_mode"], "600")
@@ -1299,16 +1289,16 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                         root,
                         runner_temp,
                         event_name=event,
-                        repository=BOOTSTRAP_REPOSITORY,
-                        pr_number="",
                         base_sha="",
                         pr_head_sha="",
                         merge_sha=head,
                         body=INSPECT_EXTRACTED_GATE,
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn(
+                        "Trusted gate script extraction verified", result.stderr
+                    )
                     values = parse_stdout_values(result.stdout)
-                    self.assertEqual(values["bootstrap"], "false")
                     self.assertEqual(
                         Path(values["script"]).resolve(),
                         (root / "scripts/go_version_gate.py").resolve(),
@@ -1321,8 +1311,6 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                 root,
                 runner_temp,
                 event_name="pull_request_target",
-                repository=BOOTSTRAP_REPOSITORY,
-                pr_number="28",
                 base_sha=base,
                 pr_head_sha=head,
                 merge_sha=head,
@@ -1330,9 +1318,8 @@ class WorkflowTrustedGateTests(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("unsupported event name: pull_request_target", result.stderr)
-            self.assertNotIn("bootstrap=true", result.stdout)
+            self.assertNotIn("Trusted gate script extraction verified", result.stderr)
             self.assertEqual(list(runner_temp.iterdir()), [])
-
     def test_trusted_script_extraction_rejects_invalid_modes_and_contents(self) -> None:
         for kind, expected_message in (
             ("symlink", "trusted gate script must be a regular 100644 blob"),
@@ -1392,20 +1379,19 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                     root,
                     runner_temp,
                     event_name="pull_request",
-                    repository=BOOTSTRAP_REPOSITORY,
-                    pr_number=BOOTSTRAP_PR_NUMBER,
                     base_sha=base,
                     pr_head_sha=head,
                     merge_sha=head,
                     body=INSPECT_EXTRACTED_GATE,
-                    env_overrides=bootstrap_constants_for(base),
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(expected_message, result.stderr)
-                self.assertNotIn("BOOTSTRAP EXCEPTION", result.stderr)
-                self.assertNotIn("bootstrap=true", result.stdout)
+                self.assertNotIn(
+                    "Trusted gate script extraction verified", result.stderr
+                )
+                self.assertNotIn("BOOTSTRAP", result.stderr)
+                self.assertEqual(result.stdout, "")
                 self.assertEqual(list(runner_temp.iterdir()), [])
-
     def test_trusted_script_extraction_fails_closed_on_git_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = make_fixture_repo(tmp)
@@ -1415,7 +1401,6 @@ class WorkflowTrustedGateTests(unittest.TestCase):
             head = commit_all(root, "head")
             runner_temp = make_empty_runner_temp(tmp)
             _, wrapper_env = write_git_wrapper(tmp)
-            bootstrap_env = bootstrap_constants_for(base)
             cases = [
                 (
                     "ls-tree failure",
@@ -1444,26 +1429,23 @@ class WorkflowTrustedGateTests(unittest.TestCase):
             ]
             for name, fake_env, expected_message in cases:
                 with self.subTest(case=name):
-                    overrides = {
-                        **wrapper_env,
-                        **bootstrap_env,
-                        **fake_env,
-                    }
                     result = run_extraction_helper(
                         root,
                         runner_temp,
                         event_name="pull_request",
-                        repository=BOOTSTRAP_REPOSITORY,
-                        pr_number=BOOTSTRAP_PR_NUMBER,
                         base_sha=base,
                         pr_head_sha=head,
                         merge_sha=head,
                         body=INSPECT_EXTRACTED_GATE,
-                        env_overrides=overrides,
+                        env_overrides={**wrapper_env, **fake_env},
                     )
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(expected_message, result.stderr)
-                    self.assertNotIn("BOOTSTRAP EXCEPTION", result.stderr)
+                    self.assertNotIn(
+                        "Trusted gate script extraction verified", result.stderr
+                    )
+                    self.assertNotIn("BOOTSTRAP", result.stderr)
+                    self.assertEqual(result.stdout, "")
                     self.assertEqual(list(runner_temp.iterdir()), [])
 
             context_cases = [
@@ -1473,7 +1455,6 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                         "base_sha": base,
                         "pr_head_sha": head,
                         "merge_sha": "bad",
-                        "env": bootstrap_env,
                     },
                     "tested merge SHA is invalid",
                 ),
@@ -1483,7 +1464,6 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                         "base_sha": base,
                         "pr_head_sha": head,
                         "merge_sha": "e" * 40,
-                        "env": bootstrap_env,
                     },
                     "does not equal tested merge SHA",
                 ),
@@ -1493,7 +1473,6 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                         "base_sha": "bad",
                         "pr_head_sha": head,
                         "merge_sha": head,
-                        "env": bootstrap_env,
                     },
                     "trusted base SHA is invalid",
                 ),
@@ -1503,7 +1482,6 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                         "base_sha": base,
                         "pr_head_sha": "bad",
                         "merge_sha": head,
-                        "env": bootstrap_env,
                     },
                     "PR head SHA is invalid",
                 ),
@@ -1513,7 +1491,6 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                         "base_sha": "f" * 40,
                         "pr_head_sha": head,
                         "merge_sha": head,
-                        "env": bootstrap_constants_for("f" * 40),
                     },
                     "trusted base commit is unavailable",
                 ),
@@ -1524,130 +1501,87 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                         root,
                         runner_temp,
                         event_name="pull_request",
-                        repository=BOOTSTRAP_REPOSITORY,
-                        pr_number=BOOTSTRAP_PR_NUMBER,
                         base_sha=case["base_sha"],
                         pr_head_sha=case["pr_head_sha"],
                         merge_sha=case["merge_sha"],
                         body=INSPECT_EXTRACTED_GATE,
-                        env_overrides=case["env"],
+                        env_overrides={
+                            **LEGACY_BOOTSTRAP_ENV,
+                            "GO_POLICY_BOOTSTRAP_BASE_SHA": case["base_sha"],
+                        },
                     )
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(expected_message, result.stderr)
-                    self.assertNotIn("BOOTSTRAP EXCEPTION", result.stderr)
+                    self.assertNotIn(
+                        "Trusted gate script extraction verified", result.stderr
+                    )
+                    self.assertNotIn("BOOTSTRAP", result.stderr)
+                    self.assertEqual(result.stdout, "")
                     self.assertEqual(list(runner_temp.iterdir()), [])
-
-    def test_bootstrap_exception_requires_exact_context_and_valid_proposed_script(self) -> None:
+    def test_missing_trusted_base_script_cannot_fall_back_to_workspace_script(self) -> None:
+        proposed_content = "#!/usr/bin/env python3\nprint('proposed')\n"
         with tempfile.TemporaryDirectory() as tmp:
             root = make_fixture_repo(tmp)
             base = commit_all(root, "base without gate script")
-            proposed_content = "#!/usr/bin/env python3\nprint('proposed')\n"
             write(root / "scripts/go_version_gate.py", proposed_content)
             head = commit_all(root, "propose gate script")
             runner_temp = make_empty_runner_temp(tmp)
-            bootstrap_env = bootstrap_constants_for(base)
-            expected_hash = run_git(
-                root, "rev-parse", f"{head}:scripts/go_version_gate.py"
+            expected_message = (
+                f"trusted base gate script is missing: {base}:scripts/go_version_gate.py"
             )
-
-            result = run_extraction_helper(
-                root,
-                runner_temp,
-                event_name="pull_request",
-                repository=BOOTSTRAP_REPOSITORY,
-                pr_number=BOOTSTRAP_PR_NUMBER,
-                base_sha=base,
-                pr_head_sha=head,
-                merge_sha=head,
-                body=INSPECT_EXTRACTED_GATE,
-                env_overrides=bootstrap_env,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(
-                "BOOTSTRAP EXCEPTION: executing proposed gate script for "
-                f"loxley/aerolatch PR #27 at approved bootstrap base {base}",
-                result.stderr,
-            )
-            values = parse_stdout_values(result.stdout)
-            self.assertEqual(values["bootstrap"], "true")
-            self.assertEqual(values["script_hash"], expected_hash)
-            self.assertEqual(values["temp_mode"], "700")
-            self.assertEqual(values["script_mode"], "600")
-            temp_path = Path(values["temp"])
-            script_path = Path(values["script"])
-            self.assertTrue(str(temp_path).startswith(str(runner_temp) + os.sep))
-            self.assertEqual(script_path.parent, temp_path)
-            self.assertNotEqual(
-                script_path.resolve(),
-                (root / "scripts/go_version_gate.py").resolve(),
-            )
-            self.assertFalse(temp_path.exists())
-            self.assertEqual(
-                (root / "scripts/go_version_gate.py").read_text(encoding="utf-8"),
-                proposed_content,
-            )
-            self.assertEqual(list(runner_temp.iterdir()), [])
-
-            mismatch_cases = [
-                ("repository", {"repository": "other/repo"}),
-                ("pr", {"pr_number": "28"}),
+            legacy_env = {
+                **LEGACY_BOOTSTRAP_ENV,
+                "GO_POLICY_BOOTSTRAP_BASE_SHA": base,
+            }
+            env_cases = [
+                ("former bootstrap context", legacy_env),
+                ("no bootstrap environment", {}),
                 (
-                    "bootstrap base env",
+                    "mismatched bootstrap environment",
                     {
-                        "env": {
-                            **bootstrap_env,
-                            "GO_POLICY_BOOTSTRAP_BASE_SHA": "d" * 40,
-                        }
+                        "GO_POLICY_BOOTSTRAP_REPOSITORY": "other/repo",
+                        "GO_POLICY_BOOTSTRAP_PR_NUMBER": "28",
+                        "GO_POLICY_BOOTSTRAP_BASE_SHA": "d" * 40,
                     },
-                ),
-                (
-                    "bootstrap repository env",
-                    {
-                        "env": {
-                            **bootstrap_env,
-                            "GO_POLICY_BOOTSTRAP_REPOSITORY": "other/repo",
-                        }
-                    },
-                ),
-                (
-                    "missing bootstrap env",
-                    {"env": {}},
                 ),
             ]
-            for name, override in mismatch_cases:
+            for name, overrides in env_cases:
                 with self.subTest(case=name):
                     result = run_extraction_helper(
                         root,
                         runner_temp,
                         event_name="pull_request",
-                        repository=override.get("repository", BOOTSTRAP_REPOSITORY),
-                        pr_number=override.get("pr_number", BOOTSTRAP_PR_NUMBER),
                         base_sha=base,
                         pr_head_sha=head,
                         merge_sha=head,
                         body=INSPECT_EXTRACTED_GATE,
-                        env_overrides=override.get("env", bootstrap_env),
+                        env_overrides=overrides,
                     )
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("trusted base gate script is missing", result.stderr)
+                    self.assertIn(expected_message, result.stderr)
                     self.assertNotIn("BOOTSTRAP EXCEPTION", result.stderr)
-                    self.assertNotIn("bootstrap=true", result.stdout)
+                    self.assertNotIn(
+                        "Trusted gate script extraction verified", result.stderr
+                    )
+                    self.assertEqual(result.stdout, "")
                     self.assertEqual(list(runner_temp.iterdir()), [])
+            self.assertEqual(
+                (root / "scripts/go_version_gate.py").read_text(encoding="utf-8"),
+                proposed_content,
+            )
 
             _, wrapper_env = write_git_wrapper(tmp)
             result = run_extraction_helper(
                 root,
                 runner_temp,
                 event_name="pull_request",
-                repository=BOOTSTRAP_REPOSITORY,
-                pr_number=BOOTSTRAP_PR_NUMBER,
                 base_sha=base,
                 pr_head_sha=head,
                 merge_sha=head,
                 body=INSPECT_EXTRACTED_GATE,
                 env_overrides={
                     **wrapper_env,
-                    **bootstrap_env,
+                    **legacy_env,
                     "FAKE_GIT_MATCH": "ls-tree",
                     "FAKE_GIT_EXIT": "1",
                 },
@@ -1659,59 +1593,56 @@ class WorkflowTrustedGateTests(unittest.TestCase):
             )
             self.assertNotIn("trusted base gate script is missing", result.stderr)
             self.assertNotIn("BOOTSTRAP EXCEPTION", result.stderr)
+            self.assertNotIn(
+                "Trusted gate script extraction verified", result.stderr
+            )
             self.assertEqual(list(runner_temp.iterdir()), [])
 
-        invalid_proposed = (
-            (
-                "missing",
-                "bootstrap gate script is missing or not a regular file",
-            ),
-            (
-                "symlink",
-                "bootstrap gate script is missing or not a regular file",
-            ),
-            ("empty", "bootstrap gate script is empty"),
-            ("malformed", "bootstrap gate script is malformed"),
-        )
-        for kind, expected_message in invalid_proposed:
+        for kind in ("missing", "symlink", "empty", "malformed"):
             with self.subTest(proposed=kind), tempfile.TemporaryDirectory() as tmp:
                 root = make_fixture_repo(tmp)
                 base = commit_all(root, "base without gate script")
                 if kind == "missing":
                     write(root / "change.txt", "change\n")
-                    run_git(root, "add", "change.txt")
-                    run_git(root, "commit", "-qm", "head without script")
+                    head = commit_all(root, "head without script")
                 elif kind == "symlink":
                     (root / "scripts").mkdir()
                     write(root / "scripts/target.py", "print('target')\n")
                     (root / "scripts/go_version_gate.py").symlink_to("target.py")
-                    commit_all(root, "head symlink")
+                    head = commit_all(root, "head symlink")
                 elif kind == "empty":
                     write(root / "scripts/go_version_gate.py", "")
-                    commit_all(root, "head empty")
+                    head = commit_all(root, "head empty")
                 else:
                     write(root / "scripts/go_version_gate.py", "def broken(:\n")
-                    commit_all(root, "head malformed")
-                head = run_git(root, "rev-parse", "HEAD")
+                    head = commit_all(root, "head malformed")
                 runner_temp = make_empty_runner_temp(tmp)
                 result = run_extraction_helper(
                     root,
                     runner_temp,
                     event_name="pull_request",
-                    repository=BOOTSTRAP_REPOSITORY,
-                    pr_number=BOOTSTRAP_PR_NUMBER,
                     base_sha=base,
                     pr_head_sha=head,
                     merge_sha=head,
                     body=INSPECT_EXTRACTED_GATE,
-                    env_overrides=bootstrap_constants_for(base),
+                    env_overrides={
+                        **LEGACY_BOOTSTRAP_ENV,
+                        "GO_POLICY_BOOTSTRAP_BASE_SHA": base,
+                    },
                 )
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(expected_message, result.stderr)
+                self.assertIn(
+                    f"trusted base gate script is missing: "
+                    f"{base}:scripts/go_version_gate.py",
+                    result.stderr,
+                )
+                self.assertNotIn("bootstrap gate script", result.stderr)
                 self.assertNotIn("BOOTSTRAP EXCEPTION", result.stderr)
-                self.assertNotIn("bootstrap=true", result.stdout)
+                self.assertNotIn(
+                    "Trusted gate script extraction verified", result.stderr
+                )
+                self.assertEqual(result.stdout, "")
                 self.assertEqual(list(runner_temp.iterdir()), [])
-
     def test_trusted_base_script_preserves_protected_path_and_aggregate_authority(self) -> None:
         malicious_script = (
             "#!/usr/bin/env python3\n"
@@ -1730,6 +1661,11 @@ class WorkflowTrustedGateTests(unittest.TestCase):
             work_dir.mkdir()
             expected_hash = run_git(
                 root, "rev-parse", f"{base}:scripts/go_version_gate.py"
+            )
+            audit = (
+                "Trusted gate script extraction verified: "
+                f"base_sha={base} path=scripts/go_version_gate.py "
+                f"blob_sha={expected_hash} integrity=verified"
             )
             evaluate_output = shlex.quote(str(work_dir / "evaluate-output.txt"))
             trusted_aggregate_output = shlex.quote(
@@ -1754,8 +1690,6 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                 root,
                 runner_temp,
                 event_name="pull_request",
-                repository=BOOTSTRAP_REPOSITORY,
-                pr_number="28",
                 base_sha=base,
                 pr_head_sha=head,
                 merge_sha=head,
@@ -1763,8 +1697,8 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                 env_overrides={"PYTHONPATH": str(root)},
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr.splitlines().count(audit), 1)
             values = parse_stdout_values(result.stdout)
-            self.assertEqual(values["bootstrap"], "false")
             self.assertEqual(values["script_hash"], expected_hash)
             self.assertNotEqual(
                 Path(values["script"]).resolve(),
@@ -1818,7 +1752,8 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                     f"python3 -I -B \"$TRUSTED_GATE_SCRIPT\" aggregate {aggregate_args} "
                     f">{trusted_aggregate_output} 2>&1",
                     "trusted_status=$?",
-                    f"python3 -I -B \"$PWD/scripts/go_version_gate.py\" aggregate {aggregate_args} "
+                    f"python3 -I -B \"$PWD/scripts/go_version_gate.py\" "
+                    f"aggregate {aggregate_args} "
                     f">{proposed_aggregate_output} 2>&1",
                     "proposed_status=$?",
                     "set -e",
@@ -1832,8 +1767,6 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                 root,
                 runner_temp,
                 event_name="pull_request",
-                repository=BOOTSTRAP_REPOSITORY,
-                pr_number="28",
                 base_sha=base,
                 pr_head_sha=head,
                 merge_sha=head,
@@ -1841,6 +1774,7 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                 env_overrides={"PYTHONPATH": str(root)},
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr.splitlines().count(audit), 1)
             values = parse_stdout_values(result.stdout)
             self.assertEqual(values["trusted_status"], "1")
             self.assertEqual(values["proposed_status"], "0")
@@ -1850,8 +1784,7 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                 (root / "scripts/go_version_gate.py").resolve(),
             )
             self.assertEqual(list(runner_temp.iterdir()), [])
-
-    def test_bootstrap_policy_output_validation_rejects_inconsistent_outputs(self) -> None:
+    def test_policy_output_validation_enforces_general_schema(self) -> None:
         block = extract_marked_block(
             "# BEGIN POLICY_OUTPUT_VALIDATION_HELPER",
             "# END POLICY_OUTPUT_VALIDATION_HELPER",
@@ -1861,7 +1794,6 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                 "set -euo pipefail",
                 block,
                 'validate_policy_output_file "$OUTPUT_FILE"',
-                'validate_bootstrap_policy_outputs "$OUTPUT_FILE"',
             ]
         )
         base_values = {
@@ -1892,104 +1824,42 @@ class WorkflowTrustedGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "policy-output.txt"
             environment = base_shell_environment()
-            environment.update(
-                {
-                    "BASE_SHA": "a" * 40,
-                    "PR_HEAD_SHA": "b" * 40,
-                    "MERGE_SHA": "c" * 40,
-                    "OUTPUT_FILE": str(output),
-                }
-            )
-            write(output, output_text())
-            result = run_shell_script(script, env=environment)
-            self.assertEqual(result.returncode, 0, result.stderr)
-
-            invalid_outputs = [
+            environment.update({"OUTPUT_FILE": str(output)})
+            valid_outputs = [
+                ("approval required", base_values),
                 (
                     "approval not required",
-                    output_text({"approval_required": "false"}),
-                    "must set approval_required=true",
+                    {
+                        "approval_required": "false",
+                        "approval_reasons": "",
+                        "protected_paths_changed": "",
+                    },
                 ),
                 (
-                    "empty reasons",
-                    output_text({"approval_reasons": ""}),
-                    "must report approval reasons and protected paths",
+                    "alternative approval fields",
+                    {
+                        "proposed_go_version": "1.27.5",
+                        "effective_go_version": "1.27.5",
+                        "approval_required": "false",
+                        "approval_reasons": "version_increase",
+                        "protected_paths_changed": "",
+                    },
                 ),
-                (
-                    "empty paths",
-                    output_text({"protected_paths_changed": ""}),
-                    "must report approval reasons and protected paths",
-                ),
-                (
-                    "missing protected reason",
-                    output_text({"approval_reasons": "version_increase"}),
-                    "must include protected_paths reason",
-                ),
-                (
-                    "unsorted reasons",
-                    output_text({"approval_reasons": "version_increase,protected_paths"}),
-                    "not canonical",
-                ),
-                (
-                    "invalid reason",
-                    output_text({"approval_reasons": "protected_paths,bogus"}),
-                    "Invalid bootstrap approval reason",
-                ),
-                (
-                    "missing gate path",
-                    output_text({"protected_paths_changed": ".github/workflows/ci.yml"}),
-                    "must include scripts/go_version_gate.py",
-                ),
-                (
-                    "unsorted paths",
-                    output_text(
-                        {
-                            "protected_paths_changed": (
-                                "scripts/test_go_version_gate.py,scripts/go_version_gate.py"
-                            )
-                        }
-                    ),
-                    "not canonical",
-                ),
-                (
-                    "invalid path",
-                    output_text(
-                        {"protected_paths_changed": ".github/workflows/release.yml"}
-                    ),
-                    "Invalid bootstrap protected path",
-                ),
-                (
-                    "base SHA mismatch",
-                    output_text({"base_sha": "d" * 40}),
-                    "SHAs do not match",
-                ),
-                (
-                    "head SHA mismatch",
-                    output_text({"pr_head_sha": "d" * 40}),
-                    "SHAs do not match",
-                ),
-                (
-                    "merge SHA mismatch",
-                    output_text({"merge_sha": "d" * 40}),
-                    "SHAs do not match",
-                ),
-                (
-                    "noncanonical version",
-                    output_text({"base_go_version": "1.26"}),
-                    "version is not canonical",
-                ),
-                (
-                    "inconsistent versions",
-                    output_text({"proposed_go_version": "1.26.13"}),
-                    "versions must be consistent",
-                ),
-                (
-                    "inconsistent effective version",
-                    output_text({"effective_go_version": "1.26.11"}),
-                    "versions must be consistent",
-                ),
+            ]
+            for name, overrides in valid_outputs:
+                with self.subTest(valid=name):
+                    write(output, output_text(overrides))
+                    result = run_shell_script(script, env=environment)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+            invalid_outputs = [
                 ("empty output", "", "produced no outputs"),
                 ("malformed line", "not-a-line\n", "Malformed Go policy output"),
+                (
+                    "invalid value characters",
+                    output_text() + "base_sha=bad value\n",
+                    "Malformed Go policy output",
+                ),
                 (
                     "unexpected key",
                     output_text() + "extra=1\n",
@@ -2000,131 +1870,22 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                     output_text() + f"base_sha={'a' * 40}\n",
                     "Duplicate Go policy output key",
                 ),
-                (
-                    "missing key",
-                    output_text(omit=("protected_paths_changed",)),
-                    "Missing Go policy output",
-                ),
             ]
+            for key in gate.POLICY_OUTPUT_KEYS:
+                invalid_outputs.append(
+                    (
+                        f"missing {key}",
+                        output_text(omit=(key,)),
+                        f"Missing Go policy output: {key}",
+                    )
+                )
             for name, content, expected_message in invalid_outputs:
                 with self.subTest(case=name):
                     write(output, content)
                     result = run_shell_script(script, env=environment)
                     self.assertNotEqual(result.returncode, 0, name)
                     self.assertIn(expected_message, result.stderr, name)
-
-    def test_bootstrap_authorization_assertion_requires_success_and_matching_binding(self) -> None:
-        block = extract_marked_block(
-            "# BEGIN BOOTSTRAP_AUTH_CHECK", "# END BOOTSTRAP_AUTH_CHECK"
-        )
-        script = "\n".join(
-            ["set -euo pipefail", block, "assert_bootstrap_authorization"]
-        )
-        base, head, merge = "a" * 40, "b" * 40, "c" * 40
-        valid_environment = bootstrap_auth_environment(base, head, merge)
-        result = run_shell_script(script, env=valid_environment)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-        invalid_overrides: list[tuple[str, dict[str, str]]] = []
-        for job in (
-            "QUALITY",
-            "TEST",
-            "VULNERABILITIES",
-            "SNAPSHOT",
-            "POLICY",
-            "MINIMUM",
-            "APPROVAL",
-        ):
-            for state in ("failure", "skipped", "cancelled", ""):
-                invalid_overrides.append((f"{job}={state}", {job: state}))
-        invalid_overrides += [
-            ("approval_required false", {"POLICY_APPROVAL_REQUIRED": "false"}),
-            ("approval_required empty", {"POLICY_APPROVAL_REQUIRED": ""}),
-            (
-                "missing protected reason",
-                {"POLICY_APPROVAL_REASONS": "version_increase"},
-            ),
-            (
-                "invalid policy reason",
-                {"POLICY_APPROVAL_REASONS": "protected_paths,bogus"},
-            ),
-            (
-                "unsorted policy reasons",
-                {"POLICY_APPROVAL_REASONS": "version_increase,protected_paths"},
-            ),
-            (
-                "missing gate path",
-                {"POLICY_PROTECTED_PATHS_CHANGED": ".github/workflows/ci.yml"},
-            ),
-            (
-                "invalid policy path",
-                {"POLICY_PROTECTED_PATHS_CHANGED": ".github/workflows/release.yml"},
-            ),
-            (
-                "unsorted policy paths",
-                {
-                    "POLICY_PROTECTED_PATHS_CHANGED": (
-                        "scripts/test_go_version_gate.py,scripts/go_version_gate.py"
-                    )
-                },
-            ),
-            ("base version noncanonical", {"POLICY_BASE_GO_VERSION": "1.26"}),
-            ("proposed version noncanonical", {"POLICY_PROPOSED_GO_VERSION": "1.27rc1"}),
-            ("effective version noncanonical", {"POLICY_EFFECTIVE_GO_VERSION": "1.26"}),
-            ("inconsistent base version", {"POLICY_BASE_GO_VERSION": "1.26.11"}),
-            ("inconsistent proposed version", {"POLICY_PROPOSED_GO_VERSION": "1.26.13"}),
-            ("inconsistent effective version", {"POLICY_EFFECTIVE_GO_VERSION": "1.26.11"}),
-            ("policy base mismatch", {"POLICY_BASE_SHA": "d" * 40}),
-            ("policy head mismatch", {"POLICY_PR_HEAD_SHA": "d" * 40}),
-            ("policy merge mismatch", {"POLICY_MERGE_SHA": "d" * 40}),
-            (
-                "event base mismatch",
-                {
-                    "EVENT_BASE_SHA": "d" * 40,
-                    "GO_POLICY_BOOTSTRAP_BASE_SHA": "d" * 40,
-                },
-            ),
-            ("event head mismatch", {"EVENT_PR_HEAD_SHA": "d" * 40}),
-            ("current merge mismatch", {"CURRENT_MERGE_SHA": "d" * 40}),
-            ("approval base mismatch", {"APPROVAL_BASE_SHA": "d" * 40}),
-            ("approval head mismatch", {"APPROVAL_PR_HEAD_SHA": "d" * 40}),
-            ("approval merge mismatch", {"APPROVAL_MERGE_SHA": "d" * 40}),
-            (
-                "approval version mismatch",
-                {"APPROVAL_PROPOSED_GO_VERSION": "1.26.11"},
-            ),
-            (
-                "approval reasons mismatch",
-                {"APPROVAL_APPROVAL_REASONS": "protected_paths,version_increase"},
-            ),
-            (
-                "approval paths mismatch",
-                {
-                    "APPROVAL_PROTECTED_PATHS_CHANGED": (
-                        ".github/workflows/ci.yml,scripts/go_version_gate.py"
-                    )
-                },
-            ),
-            ("approval run id mismatch", {"APPROVAL_RUN_ID": "99999"}),
-            ("approval run attempt mismatch", {"APPROVAL_RUN_ATTEMPT": "2"}),
-            ("approval run id malformed", {"APPROVAL_RUN_ID": "abc"}),
-            ("approval run attempt malformed", {"APPROVAL_RUN_ATTEMPT": "1x"}),
-            ("approval run id empty", {"APPROVAL_RUN_ID": ""}),
-            ("approval run attempt empty", {"APPROVAL_RUN_ATTEMPT": ""}),
-        ]
-        for name, overrides in invalid_overrides:
-            with self.subTest(case=name):
-                environment = dict(valid_environment)
-                environment.update(overrides)
-                result = run_shell_script(script, env=environment)
-                self.assertNotEqual(result.returncode, 0, name)
-
-        non_bootstrap = dict(valid_environment)
-        non_bootstrap["REPOSITORY"] = "other/repo"
-        result = run_shell_script(script, env=non_bootstrap)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_approval_binding_step_enforces_bootstrap_authorization_requirements(self) -> None:
+    def test_approval_binding_step_enforces_general_authorization_requirements(self) -> None:
         block = extract_marked_block(
             "# BEGIN APPROVAL_BINDING_STEP", "# END APPROVAL_BINDING_STEP"
         )
@@ -2157,19 +1918,36 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                 summary.read_text(encoding="utf-8"),
             )
 
+            result = run_binding(
+                {
+                    "POLICY_APPROVAL_REASONS": "version_increase",
+                    "POLICY_PROTECTED_PATHS_CHANGED": "",
+                }
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(
+                "approval_reasons=version_increase",
+                output.read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                "protected_paths_changed=\n",
+                output.read_text(encoding="utf-8"),
+            )
+
+            result = run_binding(
+                {
+                    **LEGACY_BOOTSTRAP_ENV,
+                    "GO_POLICY_BOOTSTRAP_BASE_SHA": base,
+                    "REPOSITORY": "other/repo",
+                    "PR_NUMBER": "28",
+                }
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
             invalid_overrides = [
                 ("approval required false", {"APPROVAL_REQUIRED": "false"}),
-                (
-                    "missing protected reason",
-                    {"POLICY_APPROVAL_REASONS": "version_increase"},
-                ),
-                (
-                    "missing gate path",
-                    {
-                        "POLICY_APPROVAL_REASONS": "protected_paths",
-                        "POLICY_PROTECTED_PATHS_CHANGED": ".github/workflows/ci.yml",
-                    },
-                ),
+                ("empty reasons", {"POLICY_APPROVAL_REASONS": ""}),
+                ("invalid reason", {"POLICY_APPROVAL_REASONS": "bogus"}),
                 (
                     "unsorted reasons",
                     {
@@ -2182,22 +1960,27 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                         "POLICY_PROTECTED_PATHS_CHANGED": ".github/workflows/release.yml"
                     },
                 ),
+                (
+                    "unsorted paths",
+                    {
+                        "POLICY_PROTECTED_PATHS_CHANGED": (
+                            "scripts/test_go_version_gate.py,scripts/go_version_gate.py"
+                        )
+                    },
+                ),
                 ("base SHA mismatch", {"EVENT_BASE_SHA": "d" * 40}),
                 ("head SHA mismatch", {"EVENT_PR_HEAD_SHA": "d" * 40}),
                 ("merge SHA mismatch", {"CURRENT_MERGE_SHA": "d" * 40}),
                 ("noncanonical version", {"POLICY_PROPOSED_GO_VERSION": "1.26"}),
                 ("malformed run id", {"CURRENT_RUN_ID": "abc"}),
                 ("malformed run attempt", {"CURRENT_RUN_ATTEMPT": "1x"}),
+                ("empty run id", {"CURRENT_RUN_ID": ""}),
+                ("empty run attempt", {"CURRENT_RUN_ATTEMPT": ""}),
             ]
             for name, overrides in invalid_overrides:
                 with self.subTest(case=name):
                     result = run_binding(overrides)
                     self.assertNotEqual(result.returncode, 0, name)
-
-            result = run_binding({"REPOSITORY": "other/repo", "PR_NUMBER": "28"})
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(f"base_sha={base}", output.read_text(encoding="utf-8"))
-
 
 if __name__ == "__main__":
     unittest.main()
