@@ -1,6 +1,6 @@
-# CI workflow, coverage enforcement, and baseline configuration are owned by
-# the repository maintainer. CODEOWNERS is advisory unless a ruleset enables
-# required code-owner review.
+# CI workflow, governance, licensing, coverage enforcement, and baseline
+# configuration are owned by the repository maintainer. CODEOWNERS is advisory
+# unless a ruleset enables required code-owner review.
 /.github/workflows/ @loxley
 /.github/workflows/release.yml @loxley
 /.github/workflows/release-publish.yml @loxley
@@ -9,6 +9,12 @@
 /.github/coverage-baseline.json @loxley
 /.github/zizmor.yml @loxley
 /.github/CODEOWNERS @loxley
+/SECURITY.md @loxley
+/AGENTS.md @loxley
+/CONTRIBUTING.md @loxley
+/LICENSE @loxley
+/NOTICE @loxley
+/THIRD_PARTY_NOTICES.md @loxley
 /.github/scripts/coverability.go @loxley
 /scripts/coverage_gate.py @loxley
 /scripts/test_coverage_gate.py @loxley

@@ -11,6 +11,8 @@ policy:
 - [CONTRIBUTING.md](CONTRIBUTING.md) — contribution workflow, branch and coding
   conventions, AI-assisted contribution accountability, dependency and cost
   policy, licensing boundaries, and security reporting.
+- [SECURITY.md](SECURITY.md) — supported versions, private vulnerability
+  reporting, and coordinated disclosure policy.
 - [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) — pull
   request structure and validation evidence.
 - [docs/quality.md](docs/quality.md) — authoritative testing, coverage gates,
@@ -260,7 +262,8 @@ artifacts unless the approved task explicitly requires them.
 - Avoid exposing sensitive information in logs, command output, commits, pull
   requests, or reports. Use dummy credentials and test doubles in tests.
 - Follow the private vulnerability reporting policy in
-  [CONTRIBUTING.md](CONTRIBUTING.md). Report suspected secret exposure without
+  [SECURITY.md](SECURITY.md) (summary in [CONTRIBUTING.md](CONTRIBUTING.md)).
+  Report suspected secret exposure without
   reproducing the secret itself, and preserve unrelated local files and private
   workspace data.
 

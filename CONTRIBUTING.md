@@ -255,7 +255,8 @@ or unreviewed confidential material into prompts or commits.
 - Report security vulnerabilities privately through
   [GitHub private vulnerability reporting](https://github.com/loxley/aerolatch/security/advisories/new).
   Do not open a public issue or disclose sensitive vulnerability details
-  publicly.
+  publicly. See [SECURITY.md](SECURITY.md) for supported versions and the full
+  disclosure policy.
 - Security tooling, CodeQL analysis, and merge protections are part of the
   repository quality policy; see [docs/quality.md](docs/quality.md).
 
