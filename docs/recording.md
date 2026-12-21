@@ -234,8 +234,16 @@ user-supplied coordinates or a tracked flight may reveal a location or flight of
 interest. Recordings are local-only, explicitly requested, and contain no API
 keys, environment variables, HTTP headers, or command line. Recordings and
 exported data contain provider-derived information and remain subject to the
-applicable provider terms and attribution requirements described in
-[../README.md](../README.md#data-sources-and-attribution).
+applicable provider terms and attribution requirements. When sharing recordings
+or exports, retain the provider/provenance fields and include any required
+attribution and links for the sources present: cite ADSB.fi with a link to
+https://adsb.fi; retain ADSB.lol and ODbL 1.0 attribution; include Open-Meteo
+and GeoNames attribution for city searches; and follow Swedavia API terms for
+airport data. Track recordings may include adsbdb reference routes, which have
+copying and redistribution restrictions and should not be shared as a separate
+database without permission. See
+[../README.md](../README.md#data-sources-and-attribution) for the authoritative
+provider list and terms.
 
 A typical nearby aircraft with navigation metadata is roughly 300–600 bytes of
 JSON; track snapshots add route, tracking, ETA, arrival, and airport context.
