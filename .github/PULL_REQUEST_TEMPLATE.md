@@ -1,8 +1,10 @@
-> **Completing this template:** Keep the headings, describe the actual change,
-> and record only observed results using **Passed**, **Failed**, **Pending**,
-> **Not run**, or **N/A**. N/A explains why a check does not apply and does not
-> waive applicable mandatory quality gates; never claim a check passed unless
-> you observed it.
+> **Completing this template:** Preserve the section headings and standard
+> checklist wording, describe the actual change, and record only observed
+> results using **Passed**, **Failed**, **Pending**, **Not run**, or **N/A**.
+> **N/A** means **Not applicable**: it explains why a check does not apply and
+> does not waive applicable mandatory quality gates; never claim a check passed
+> unless you observed it. Explain any unchecked quality checklist item inline
+> by appending its status and reason without rewriting the statement.
 
 <!--
 Evidence status terms:
@@ -17,7 +19,7 @@ governance gates.
 Checklist checkboxes:
 - `[x]` in Type of change means selected; in Quality checklist it means
   completed or verified and supported by evidence above.
-- `[ ]` means not completed/verified, Pending, Not run, or N/A.
+- `[ ]` means not completed/verified, Failed, Pending, Not run, or N/A.
 -->
 
 ## Summary and motivation
@@ -83,8 +85,9 @@ CodeQL, and review separately and link runs when available.
 
 <!--
 Check `[x]` only for completed/verified items supported by evidence above.
-Leave `[ ]` for Pending, Not run, or N/A and append the status and reason
-inline after the unchanged statement, for example:
+Explain unchecked quality checklist items inline: leave `[ ]` for Failed,
+Pending, Not run, or N/A and append the status and reason after the unchanged
+statement, for example:
 `- [ ] Tests added or updated for behavior changes. — N/A: documentation-only change`
 Do not restate coverage thresholds here; see docs/quality.md.
 -->
