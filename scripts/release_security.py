@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Build-once release binary security validation and dormant publication support.
+"""Build-once release binary security validation and protected publication support.
 
 This script is intentionally stdlib-only. It implements deterministic preflight,
 build-manifest, archive/executable validation, binary-mode govulncheck protocol
 validation, retained evidence and sanitized summaries, canonical publication
 binding preparation, and a guarded publication state machine used by the manual
-release workflow. Publication remains disabled by the mutually exclusive
-workflow_dispatch-only trigger and release-event publish-job condition,
-independently reinforced by Python activation and environment-identity guards.
-Activation requires a separate protected change that updates the workflow
-trigger/condition, Python activation guard and committed environment identity.
+release workflow. Publication is manual-dispatch only on main with protected
+release-publish environment approval and committed activation and
+environment-identity guards.
 """
 
 from __future__ import annotations
@@ -64,12 +62,11 @@ VALIDATION_ARTIFACT_NAME = "release-validation"
 PREFLIGHT_ARTIFACT_NAME = "release-preflight"
 PREFLIGHT_EVIDENCE_FILENAME = "release-preflight.json"
 PUBLICATION_ENVIRONMENT_NAME = "release-publish"
-# Deliberately unconfigured until a separately authorized activation PR.
-PUBLICATION_ENVIRONMENT_ID: int | None = None
+PUBLICATION_ENVIRONMENT_ID: int | None = 31557730650
 PUBLICATION_REVIEWER_LOGIN = "loxley"
 PUBLICATION_REVIEWER_ID = 837283
 PUBLICATION_REVIEWER_TYPE = "User"
-PUBLICATION_ACTIVATION_ENABLED = False
+PUBLICATION_ACTIVATION_ENABLED = True
 PUBLICATION_BINDING_KIND = "aerolatch-release-publication-binding"
 PUBLICATION_ASSET_COUNT = 7
 PUBLICATION_API_HOST = "api.github.com"
