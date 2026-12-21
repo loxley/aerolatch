@@ -41,7 +41,6 @@ jobs:
       approval_reasons: ${{ steps.policy.outputs.approval_reasons }}
       protected_paths_changed: ${{ steps.policy.outputs.protected_paths_changed }}
       docs_only: ${{ steps.policy.outputs.docs_only }}
-      docs_base_sha: ${{ steps.policy.outputs.docs_base_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -225,6 +224,7 @@ jobs:
           validate_policy_output_file() {
             local file="$1" line key required
             local -A seen=()
+            local -A value=()
             if [[ ! -s "$file" ]]; then
               echo "Go policy gate produced no outputs" >&2
               return 1
@@ -236,7 +236,7 @@ jobs:
               fi
               key="${line%%=*}"
               case "$key" in
-                base_sha|pr_head_sha|merge_sha|base_go_version|proposed_go_version|effective_go_version|approval_required|approval_reasons|protected_paths_changed|docs_only|docs_base_sha) ;;
+                base_sha|pr_head_sha|merge_sha|base_go_version|proposed_go_version|effective_go_version|approval_required|approval_reasons|protected_paths_changed|docs_only) ;;
                 *) echo "Unexpected Go policy output key: $key" >&2; return 1 ;;
               esac
               if [[ -n "${seen[$key]:-}" ]]; then
@@ -244,6 +244,7 @@ jobs:
                 return 1
               fi
               seen[$key]=1
+              value[$key]="${line#*=}"
             done < "$file"
             for required in base_sha pr_head_sha merge_sha base_go_version proposed_go_version effective_go_version approval_required approval_reasons protected_paths_changed; do
               if [[ -z "${seen[$required]:-}" ]]; then
@@ -251,41 +252,10 @@ jobs:
                 return 1
               fi
             done
-            if [[ -n "${seen[docs_only]:-}" || -n "${seen[docs_base_sha]:-}" ]]; then
-              if [[ -z "${seen[docs_only]:-}" ]]; then
-                echo "Missing Go policy output: docs_only" >&2
-                return 1
-              fi
-              if [[ -z "${seen[docs_base_sha]:-}" ]]; then
-                echo "Missing Go policy output: docs_base_sha" >&2
-                return 1
-              fi
-              local docs_only_value="" docs_base_sha_value=""
-              if ! docs_only_value="$(policy_output_value "$file" docs_only)"; then
-                echo "Missing Go policy output: docs_only" >&2
-                return 1
-              fi
-              if ! docs_base_sha_value="$(policy_output_value "$file" docs_base_sha)"; then
-                echo "Missing Go policy output: docs_base_sha" >&2
-                return 1
-              fi
-              case "$docs_only_value" in
-                true)
-                  if [[ ! "$docs_base_sha_value" =~ ^[0-9a-f]{40}$ ]]; then
-                    echo "Malformed Go policy docs_base_sha for docs_only=true" >&2
-                    return 1
-                  fi
-                  ;;
-                false)
-                  if [[ -n "$docs_base_sha_value" ]]; then
-                    echo "Unexpected Go policy docs_base_sha when docs_only=false" >&2
-                    return 1
-                  fi
-                  ;;
-                *)
-                  echo "Malformed Go policy docs_only value" >&2
-                  return 1
-                  ;;
+            if [[ -n "${seen[docs_only]:-}" ]]; then
+              case "${value[docs_only]}" in
+                true|false) ;;
+                *) echo "Malformed Go policy docs_only value" >&2; return 1 ;;
               esac
             fi
           }
@@ -295,24 +265,12 @@ jobs:
       - name: Validate documentation-only diff
         if: ${{ steps.policy.outputs.docs_only == 'true' }}
         env:
-          DOCS_BASE_SHA: ${{ steps.policy.outputs.docs_base_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           export LC_ALL=C
-          if [[ ! "$DOCS_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "docs-only base SHA is invalid" >&2
-            exit 1
-          fi
-          if [[ ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]] || [[ "$DOCS_BASE_SHA" == "$MERGE_SHA" ]]; then
-            echo "docs-only merge SHA is invalid" >&2
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "$DOCS_BASE_SHA" "$MERGE_SHA"; then
-            echo "docs-only base SHA is not an ancestor of merge SHA" >&2
-            exit 1
-          fi
-          git diff --check "$DOCS_BASE_SHA..$MERGE_SHA" --
+          git diff --check "$BASE_SHA..$MERGE_SHA" --
       - name: Install Gitleaks (docs-only)
         if: ${{ steps.policy.outputs.docs_only == 'true' }}
         run: |
@@ -2155,7 +2113,6 @@ jobs:
           POLICY_APPROVAL_REASONS: ${{ needs.go-policy.outputs.approval_reasons }}
           POLICY_PROTECTED_PATHS_CHANGED: ${{ needs.go-policy.outputs.protected_paths_changed }}
           POLICY_DOCS_ONLY: ${{ needs.go-policy.outputs.docs_only }}
-          POLICY_DOCS_BASE_SHA: ${{ needs.go-policy.outputs.docs_base_sha }}
           ACTOR: ${{ github.actor }}
           APPROVAL_BASE_SHA: ${{ needs.go-policy-approval.outputs.base_sha }}
           APPROVAL_PR_HEAD_SHA: ${{ needs.go-policy-approval.outputs.pr_head_sha }}
@@ -2307,43 +2264,39 @@ jobs:
           trap cleanup_trusted_gate EXIT
           prepare_trusted_gate_script \
             "$EVENT_NAME" "$EVENT_BASE_SHA" "$EVENT_PR_HEAD_SHA" "$CURRENT_MERGE_SHA" "$PWD"
-          aggregate_args=(
-            --event-name "$EVENT_NAME"
-            --quality "$QUALITY"
-            --test "$TEST"
-            --vulnerabilities "$VULNERABILITIES"
-            --snapshot "$SNAPSHOT"
-            --policy "$POLICY"
-            --minimum "$MINIMUM"
-            --approval "$APPROVAL"
-            --current-merge-sha "$CURRENT_MERGE_SHA"
-            --event-base-sha "$EVENT_BASE_SHA"
-            --event-pr-head-sha "$EVENT_PR_HEAD_SHA"
-            --current-run-id "$CURRENT_RUN_ID"
-            --current-run-attempt "$CURRENT_RUN_ATTEMPT"
-            --policy-approval-required "$POLICY_APPROVAL_REQUIRED"
-            --policy-base-sha "$POLICY_BASE_SHA"
-            --policy-pr-head-sha "$POLICY_PR_HEAD_SHA"
-            --policy-merge-sha "$POLICY_MERGE_SHA"
-            --policy-base-go-version "$POLICY_BASE_GO_VERSION"
-            --policy-proposed-go-version "$POLICY_PROPOSED_GO_VERSION"
-            --policy-effective-go-version "$POLICY_EFFECTIVE_GO_VERSION"
-            --policy-approval-reasons "$POLICY_APPROVAL_REASONS"
-            --policy-protected-paths-changed "$POLICY_PROTECTED_PATHS_CHANGED"
-            --approval-base-sha "$APPROVAL_BASE_SHA"
-            --approval-pr-head-sha "$APPROVAL_PR_HEAD_SHA"
-            --approval-merge-sha "$APPROVAL_MERGE_SHA"
-            --approval-proposed-go-version "$APPROVAL_PROPOSED_GO_VERSION"
-            --approval-reasons "$APPROVAL_APPROVAL_REASONS"
-            --approval-protected-paths-changed "$APPROVAL_PROTECTED_PATHS_CHANGED"
-            --approval-run-id "$APPROVAL_RUN_ID"
-            --approval-run-attempt "$APPROVAL_RUN_ATTEMPT"
-          )
-          if [[ -n "$POLICY_DOCS_ONLY" || -n "$POLICY_DOCS_BASE_SHA" ]]; then
-            aggregate_args+=(
-              --docs-only "$POLICY_DOCS_ONLY"
-              --docs-base-sha "$POLICY_DOCS_BASE_SHA"
-              --actor "$ACTOR"
-            )
+          extra_args=()
+          if [[ -n "$POLICY_DOCS_ONLY" ]]; then
+            extra_args+=(--docs-only "$POLICY_DOCS_ONLY" --actor "$ACTOR")
           fi
-          python3 -I -B "$TRUSTED_GATE_SCRIPT" aggregate "${aggregate_args[@]}"
+          python3 -I -B "$TRUSTED_GATE_SCRIPT" aggregate \
+            --event-name "$EVENT_NAME" \
+            --quality "$QUALITY" \
+            --test "$TEST" \
+            --vulnerabilities "$VULNERABILITIES" \
+            --snapshot "$SNAPSHOT" \
+            --policy "$POLICY" \
+            --minimum "$MINIMUM" \
+            --approval "$APPROVAL" \
+            --current-merge-sha "$CURRENT_MERGE_SHA" \
+            --event-base-sha "$EVENT_BASE_SHA" \
+            --event-pr-head-sha "$EVENT_PR_HEAD_SHA" \
+            --current-run-id "$CURRENT_RUN_ID" \
+            --current-run-attempt "$CURRENT_RUN_ATTEMPT" \
+            --policy-approval-required "$POLICY_APPROVAL_REQUIRED" \
+            --policy-base-sha "$POLICY_BASE_SHA" \
+            --policy-pr-head-sha "$POLICY_PR_HEAD_SHA" \
+            --policy-merge-sha "$POLICY_MERGE_SHA" \
+            --policy-base-go-version "$POLICY_BASE_GO_VERSION" \
+            --policy-proposed-go-version "$POLICY_PROPOSED_GO_VERSION" \
+            --policy-effective-go-version "$POLICY_EFFECTIVE_GO_VERSION" \
+            --policy-approval-reasons "$POLICY_APPROVAL_REASONS" \
+            --policy-protected-paths-changed "$POLICY_PROTECTED_PATHS_CHANGED" \
+            --approval-base-sha "$APPROVAL_BASE_SHA" \
+            --approval-pr-head-sha "$APPROVAL_PR_HEAD_SHA" \
+            --approval-merge-sha "$APPROVAL_MERGE_SHA" \
+            --approval-proposed-go-version "$APPROVAL_PROPOSED_GO_VERSION" \
+            --approval-reasons "$APPROVAL_APPROVAL_REASONS" \
+            --approval-protected-paths-changed "$APPROVAL_PROTECTED_PATHS_CHANGED" \
+            --approval-run-id "$APPROVAL_RUN_ID" \
+            --approval-run-attempt "$APPROVAL_RUN_ATTEMPT" \
+            "${extra_args[@]}"

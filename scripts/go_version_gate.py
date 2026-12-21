@@ -65,7 +65,6 @@ POLICY_OUTPUT_KEYS = (
     "approval_reasons",
     "protected_paths_changed",
     "docs_only",
-    "docs_base_sha",
 )
 APPROVAL_FIELD_KEYS = (
     "approval_base_sha",
@@ -109,7 +108,6 @@ AGGREGATE_FIELDS = (
     "approval_run_id",
     "approval_run_attempt",
     "docs_only",
-    "docs_base_sha",
     "actor",
 )
 
@@ -160,7 +158,6 @@ class PolicyResult:
     protected_paths_changed: tuple[str, ...]
     version_change: str
     docs_only: bool = False
-    docs_base_sha: str = ""
 
     def outputs(self) -> dict[str, str]:
         return {
@@ -174,7 +171,6 @@ class PolicyResult:
             "approval_reasons": ",".join(self.approval_reasons),
             "protected_paths_changed": ",".join(self.protected_paths_changed),
             "docs_only": "true" if self.docs_only else "false",
-            "docs_base_sha": self.docs_base_sha,
         }
 
 
@@ -420,17 +416,13 @@ def git_changed_paths(root: Path, base_revision: str, head_revision: str) -> set
     return paths
 
 
-def _actor_text_is_valid(value: object) -> bool:
+def actor_allowed_for_docs_only(value: object) -> bool:
     if not isinstance(value, str) or not value:
         return False
-    return not any(
+    if any(
         character.isspace() or ord(character) < 32 or ord(character) == 127
         for character in value
-    )
-
-
-def actor_allowed_for_docs_only(value: object) -> bool:
-    if not isinstance(value, str) or not _actor_text_is_valid(value):
+    ):
         return False
     lowered = value.lower()
     return lowered != "dependabot" and not lowered.endswith("[bot]")
@@ -446,12 +438,6 @@ def is_docs_only_path(path: str) -> bool:
     return DOCS_ONLY_FLAT_PATH.fullmatch(path) is not None
 
 
-def _git_object_is_blob(root: Path, object_sha: str) -> bool:
-    validate_sha(object_sha, "Git object SHA")
-    result = _run_git(root, ["cat-file", "-t", object_sha], text=True)
-    return result.stdout.strip() == "blob"
-
-
 def _git_is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
     validate_sha(ancestor, "trusted base SHA")
     validate_sha(descendant, "tested merge SHA")
@@ -464,92 +450,47 @@ def _git_is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
         )
     except OSError as error:
         raise GateError(f"cannot run git ancestry check: {error}") from error
-    if result.returncode == 0:
-        return True
-    if result.returncode == 1:
-        return False
-    detail = result.stderr.decode("utf-8", errors="replace").strip()
-    raise GateError(f"git ancestry check failed: {detail}")
+    if result.returncode not in {0, 1}:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise GateError(f"git ancestry check failed: {detail}")
+    return result.returncode == 0
 
 
-def git_raw_diff_entries(
-    root: Path, base_revision: str, head_revision: str
-) -> tuple[tuple[str, str, str, str, str, str, str], ...]:
-    validate_sha(base_revision, "trusted base SHA")
-    validate_sha(head_revision, "tested merge SHA")
+def _git_regular_blob_sha(root: Path, revision: str, path: str) -> str | None:
+    validate_sha(revision, "Git revision")
     result = _run_git(
         root,
-        [
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--raw",
-            "--no-abbrev",
-            "--find-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "-z",
-            base_revision,
-            head_revision,
-            "--",
-        ],
+        ["ls-tree", "-z", revision, "--", f":(literal){path}"],
     )
     raw = result.stdout
     if raw == b"":
-        return ()
+        return None
     if not raw.endswith(b"\0"):
-        raise GateError("malformed git diff output: missing terminator")
+        raise GateError("malformed git ls-tree output: missing terminator")
     tokens = raw[:-1].split(b"\0")
-    entries: list[tuple[str, str, str, str, str, str, str]] = []
-    index = 0
-    while index < len(tokens):
-        try:
-            header = tokens[index].decode("ascii")
-        except UnicodeDecodeError as error:
-            raise GateError("malformed git diff output: non-ASCII header") from error
-        index += 1
-        if not header.startswith(":"):
-            raise GateError("malformed git diff output: missing entry header")
-        fields = header[1:].split(" ")
-        if len(fields) != 5:
-            raise GateError("malformed git diff output: unexpected header fields")
-        old_mode, new_mode, old_sha, new_sha, status = fields
-        if not (
-            re.fullmatch(r"[0-7]{6}", old_mode)
-            and re.fullmatch(r"[0-7]{6}", new_mode)
-            and SHA_RE.fullmatch(old_sha)
-            and SHA_RE.fullmatch(new_sha)
-            and re.fullmatch(r"[ACDMRTUXB][0-9]*", status)
-        ):
-            raise GateError("malformed git diff output: invalid entry metadata")
-        if status[0] in {"R", "C"}:
-            if index + 1 >= len(tokens):
-                raise GateError("truncated rename or copy entry in git diff output")
-            path_tokens = tokens[index : index + 2]
-            index += 2
-        else:
-            if index >= len(tokens):
-                raise GateError("truncated path entry in git diff output")
-            path_tokens = tokens[index : index + 1]
-            index += 1
-        try:
-            paths = [token.decode("utf-8") for token in path_tokens]
-        except UnicodeDecodeError as error:
-            raise GateError("malformed git diff output: invalid UTF-8 path") from error
-        if any(not path for path in paths):
-            raise GateError("malformed git diff output: empty path")
-        if status[0] in {"R", "C"}:
-            old_path, new_path = paths
-        else:
-            old_path = new_path = paths[0]
-        entries.append(
-            (old_mode, new_mode, old_sha, new_sha, status, old_path, new_path)
-        )
-    return tuple(entries)
+    if len(tokens) != 1:
+        raise GateError("malformed git ls-tree output: unexpected entries")
+    try:
+        entry = tokens[0].decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise GateError("malformed git ls-tree output: invalid UTF-8 path") from error
+    metadata, separator, actual_path = entry.partition("\t")
+    fields = metadata.split(" ")
+    if not separator or actual_path != path or len(fields) != 3:
+        raise GateError("malformed git ls-tree output")
+    mode, object_type, object_sha = fields
+    if mode != "100644" or object_type != "blob":
+        return None
+    validate_sha(object_sha, "Git blob SHA")
+    return object_sha
 
 
 def classify_docs_only(
-    root: Path, base_sha: str, merge_sha: str, actor: str
+    root: Path,
+    base_sha: str,
+    merge_sha: str,
+    actor: object,
+    changed_paths: set[str] | None = None,
 ) -> bool:
     if not actor_allowed_for_docs_only(actor):
         return False
@@ -560,26 +501,17 @@ def classify_docs_only(
             return False
         if not _git_is_ancestor(root, base, merge):
             return False
-        entries = git_raw_diff_entries(root, base, merge)
-    except GateError:
-        return False
-    if not entries:
-        return False
-    try:
-        for old_mode, new_mode, old_sha, new_sha, status, old_path, new_path in entries:
-            if status != "M":
-                return False
-            if old_mode != "100644" or new_mode != "100644":
-                return False
-            if old_sha == new_sha or old_sha == "0" * 40 or new_sha == "0" * 40:
-                return False
-            if old_path != new_path:
-                return False
-            if not is_docs_only_path(old_path):
-                return False
-            if not _git_object_is_blob(root, old_sha):
-                return False
-            if not _git_object_is_blob(root, new_sha):
+        paths = (
+            git_changed_paths(root, base, merge)
+            if changed_paths is None
+            else changed_paths
+        )
+        if not paths or not all(is_docs_only_path(path) for path in paths):
+            return False
+        for path in paths:
+            old_sha = _git_regular_blob_sha(root, base, path)
+            new_sha = _git_regular_blob_sha(root, merge, path)
+            if old_sha is None or new_sha is None or old_sha == new_sha:
                 return False
     except GateError:
         return False
@@ -618,7 +550,6 @@ def evaluate_policy(
             protected_paths_changed=(),
             version_change="unchanged",
             docs_only=False,
-            docs_base_sha="",
         )
 
     base = validate_sha(base_sha, "trusted base SHA")
@@ -652,10 +583,8 @@ def evaluate_policy(
         reasons.append("protected_paths")
     reasons_tuple = tuple(sorted(reasons))
     resolved_actor = os.environ.get("GITHUB_ACTOR", "") if actor is None else actor
-    docs_only = (
-        not reasons_tuple
-        and isinstance(resolved_actor, str)
-        and classify_docs_only(root, base, merge, resolved_actor)
+    docs_only = not reasons_tuple and classify_docs_only(
+        root, base, merge, resolved_actor, changed_paths
     )
 
     return PolicyResult(
@@ -670,7 +599,6 @@ def evaluate_policy(
         protected_paths_changed=protected_changed,
         version_change=version_change,
         docs_only=docs_only,
-        docs_base_sha=base if docs_only else "",
     )
 
 
@@ -697,11 +625,6 @@ def evaluate_aggregate(values: Mapping[str, object]) -> list[str]:
         candidate = values.get(name, "")
         return candidate if isinstance(candidate, str) else ""
 
-    def expect_success(name: str) -> None:
-        actual = value(name)
-        if actual != "success":
-            violations.append(f"required job {name!r} result is {actual!r}; expected 'success'")
-
     docs_only_raw = value("docs_only")
     if docs_only_raw not in {"true", "false"}:
         violations.append(
@@ -709,33 +632,21 @@ def evaluate_aggregate(values: Mapping[str, object]) -> list[str]:
         )
         return violations
     docs_only = docs_only_raw == "true"
-    actor = value("actor")
-    if not _actor_text_is_valid(actor):
-        violations.append("actor is missing or malformed")
-        return violations
-    docs_base_raw = value("docs_base_sha")
-    docs_base = ""
-    if docs_only:
-        try:
-            docs_base = validate_sha(docs_base_raw, "docs-only base SHA")
-        except GateError as error:
-            violations.append(str(error))
-        if not actor_allowed_for_docs_only(actor):
-            violations.append("docs-only fast path requires a non-bot actor")
-    elif docs_base_raw:
-        violations.append("docs_base_sha must be empty when docs_only is false")
+    if docs_only and not actor_allowed_for_docs_only(value("actor")):
+        violations.append("docs-only fast path requires a valid non-bot actor")
 
-    expect_success("policy")
-    if docs_only:
-        for job in ("quality", "test", "vulnerabilities", "snapshot", "minimum"):
-            actual = value(job)
-            if actual != "skipped":
-                violations.append(
-                    f"required job {job!r} result is {actual!r}; expected 'skipped' for docs-only"
-                )
-    else:
-        for job in ("quality", "test", "vulnerabilities", "snapshot", "minimum"):
-            expect_success(job)
+    def expect_result(name: str, expected: str) -> None:
+        actual = value(name)
+        if actual != expected:
+            suffix = " for docs-only" if docs_only and expected == "skipped" else ""
+            violations.append(
+                f"required job {name!r} result is {actual!r}; expected {expected!r}{suffix}"
+            )
+
+    expect_result("policy", "success")
+    heavy_result = "skipped" if docs_only else "success"
+    for job in ("quality", "test", "vulnerabilities", "snapshot", "minimum"):
+        expect_result(job, heavy_result)
 
     event_name = value("event_name")
     try:
@@ -794,15 +705,15 @@ def evaluate_aggregate(values: Mapping[str, object]) -> list[str]:
             f"policy approval_required {approval_required!r} does not match "
             f"computed {expected_approval_required!r}"
         )
-    if docs_only:
-        if base_version != proposed_version:
-            violations.append("docs-only policy must not change the Go version")
-        if reasons or protected_paths:
-            violations.append(
-                "docs-only policy must not report version or protected-path changes"
-            )
-        if approval_required != "false":
-            violations.append("docs-only policy must not require approval")
+    if docs_only and (
+        base_version != proposed_version
+        or reasons
+        or protected_paths
+        or approval_required != "false"
+    ):
+        violations.append(
+            "docs-only policy must be unchanged and require no approval"
+        )
 
     if event_name == "pull_request":
         try:
@@ -817,8 +728,6 @@ def evaluate_aggregate(values: Mapping[str, object]) -> list[str]:
             violations.append("policy PR head SHA does not match event PR head SHA")
         if policy_merge != current_merge:
             violations.append("policy merge SHA does not match tested merge SHA")
-        if docs_only and docs_base != policy_base:
-            violations.append("docs-only base SHA does not match policy base SHA")
     else:
         if not (policy_base == policy_pr_head == policy_merge == current_merge):
             violations.append(
@@ -954,7 +863,6 @@ def main(argv: list[str] | None = None) -> int:
                 f"reasons={','.join(result.approval_reasons) or 'none'} "
                 f"protected_paths={','.join(result.protected_paths_changed) or 'none'} "
                 f"docs_only={str(result.docs_only).lower()} "
-                f"docs_base_sha={result.docs_base_sha or 'none'} "
                 f"base_sha={result.base_sha} pr_head_sha={result.pr_head_sha} "
                 f"merge_sha={result.merge_sha}"
             )
