@@ -32,7 +32,8 @@ sha256sum --check --ignore-missing checksums.txt
 
 On macOS, use `shasum -a 256 ARCHIVE`; on Windows, use
 `Get-FileHash ARCHIVE -Algorithm SHA256` in PowerShell, and compare the hash with
-the matching entry in `checksums.txt`.
+the matching entry in `checksums.txt`. Each release archive also includes
+`LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md`.
 
 ## Build
 
@@ -651,6 +652,11 @@ Multiple aircraft with the same callsign are all returned with
 
 ## Coverage and scope
 
+Aerolatch is an informational flight-tracking tool. Do not rely on it for
+aviation navigation, flight planning, dispatch, air traffic control, emergency
+response, or operational aviation safety decisions. ADS-B and third-party data
+may be delayed, incomplete, inaccurate, or unavailable.
+
 The CLI tracks live observations and assesses possible/likely landings from a
 tracking session. Optional Swedavia data adds schedules and reported times/statuses
 for covered dated legs within its available window; it is not a global history
@@ -672,7 +678,9 @@ packages so a historical/arrival-status provider can be added later.
   airline/route reference data. Flight-route data is the work of David Taylor,
   Edinburgh, and Jim Mason, Glasgow. See the
   [project and data notices](https://github.com/mrjackwills/adsbdb). This CLI queries
-  the public API on demand and does not bundle a route database.
+  the public API on demand and does not bundle a route database. The upstream
+  notices impose separate copying and redistribution restrictions on flight-route
+  data; see those project and data notices before sharing exported route data.
 - [ADSB.lol](https://www.adsb.lol/docs/open-data/api/): live aircraft observations,
   made available under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
   Please retain appropriate attribution when sharing exported data.
@@ -692,11 +700,27 @@ packages so a historical/arrival-status provider can be added later.
   assignments and reported airport statuses, subject to its API terms. Requires
   a [developer subscription](https://apideveloper.swedavia.se/).
 - The interactive dashboard is built with [Bubble Tea](https://github.com/charmbracelet/bubbletea)
-  and [Lip Gloss](https://github.com/charmbracelet/lipgloss), both MIT-licensed.
+  and [Lip Gloss](https://github.com/charmbracelet/lipgloss); see
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party dependency
+  notices.
 
 These public community services can change availability and limits. The CLI uses
 targeted callsign/registration queries for acquisition and targeted hex queries
 for continued tracking, rather than downloading all aircraft.
+
+## License
+
+Aerolatch is licensed under the [Apache License, Version 2.0](LICENSE) (SPDX:
+`Apache-2.0`). Copyright 2026 Johan Sandström. See [NOTICE](NOTICE) and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for attribution and third-party
+dependency licenses.
+
+This software license applies only to Aerolatch. It does not grant rights to
+external APIs or data; those services remain subject to their own terms and
+attribution requirements described in
+[Data sources and attribution](#data-sources-and-attribution). The screenshots
+and documentation in this repository are included under the same license subject
+to applicable third-party rights.
 
 ## Quality and security
 

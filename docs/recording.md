@@ -232,7 +232,10 @@ any displayed airport/schedule information; a nearby recording contains the
 search centre and aircraft positions. A city centre is unremarkable;
 user-supplied coordinates or a tracked flight may reveal a location or flight of
 interest. Recordings are local-only, explicitly requested, and contain no API
-keys, environment variables, HTTP headers, or command line.
+keys, environment variables, HTTP headers, or command line. Recordings and
+exported data contain provider-derived information and remain subject to the
+applicable provider terms and attribution requirements described in
+[../README.md](../README.md#data-sources-and-attribution).
 
 A typical nearby aircraft with navigation metadata is roughly 300–600 bytes of
 JSON; track snapshots add route, tracking, ETA, arrival, and airport context.

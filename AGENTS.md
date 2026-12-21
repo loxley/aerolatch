@@ -140,8 +140,9 @@ protection, and repository rulesets.
 - Preserve `.github/coverage-baseline.json`, `.github/CODEOWNERS`, and existing
   security configuration unless the approved task specifically requires
   changes.
-- Do not select a software license or change contribution terms without a
-  separate explicit maintainer decision.
+- Do not change the selected Apache-2.0 software license, `LICENSE`, `NOTICE`,
+  `THIRD_PARTY_NOTICES.md`, or contribution terms without a separate explicit
+  maintainer decision. Preserve existing third-party notices.
 
 ## Administrative bypasses and authorization
 
@@ -241,7 +242,8 @@ artifacts unless the approved task explicitly requires them.
 - Prefer the standard library and existing dependencies. Justify proposed new
   dependencies, including maintenance, security, compatibility, and licensing
   trade-offs. Obtain explicit approval before introducing dependencies outside
-  the approved scope.
+  the approved scope. Update `THIRD_PARTY_NOTICES.md` when runtime dependencies
+  change.
 - Preserve existing optional provider integrations and keep optional
   integrations optional and outside the default automated test path.
 - Follow existing dependency validation requirements and respect Dependabot and

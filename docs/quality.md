@@ -313,12 +313,12 @@ require replacement through a new validated release.
   drive/UNC/backslash paths, duplicate/case-colliding names, links, special
   files, directories, unsupported compression, encryption, malformed headers,
   trailing/truncated data and resource violations; never uses `extractall` and
-  never executes release binaries. Expected README/screenshot/docs inventory and
-  hashes are derived from the exact source commit and verified against archive
-  members. Executable names/modes, ELF/Mach-O/PE format/architecture, Go version,
-  `GOOS`/`GOARCH`, `CGO_ENABLED=0`, `trimpath`, `vcs.revision` equal to the
-  source commit and `vcs.modified=false` are verified through non-executing
-  build-info inspection. Release version is verified from GoReleaser
+  never executes release binaries. Expected README/screenshot/license/notice/docs
+  inventory and hashes are derived from the exact source commit and verified
+  against archive members. Executable names/modes, ELF/Mach-O/PE
+  format/architecture, Go version, `GOOS`/`GOARCH`, `CGO_ENABLED=0`, `trimpath`,
+  `vcs.revision` equal to the source commit and `vcs.modified=false` are verified
+  through non-executing build-info inspection. Release version is verified from GoReleaser
   build metadata/archive names/checksums rather than a byte-string match alone;
   that is build metadata evidence, not proof of runtime version. Limits: outer
   artifact ZIP 64 MiB compressed/128 MiB extracted/32 entries; release archive

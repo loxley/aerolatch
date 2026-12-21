@@ -29,6 +29,9 @@ archives:
         formats: [zip]
     files:
       - README.md
+      - LICENSE
+      - NOTICE
+      - THIRD_PARTY_NOTICES.md
       - aerolatch-tui.png
       - aerolatch-nearby-tui.png
       - docs/*.md

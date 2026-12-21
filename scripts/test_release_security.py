@@ -121,6 +121,9 @@ def init_git(root: Path) -> None:
 def make_source_repo(root: Path, docs: dict[str, str] | None = None) -> tuple[str, str]:
     init_git(root)
     write(root / "README.md", "# Aerolatch\n")
+    write(root / "LICENSE", "Apache License 2.0\n")
+    write(root / "NOTICE", "Aerolatch\n")
+    write(root / "THIRD_PARTY_NOTICES.md", "# Third-Party Notices\n")
     write(root / "aerolatch-nearby-tui.png", b"\x89PNG\r\n\x1a\nnearby")
     write(root / "aerolatch-tui.png", b"\x89PNG\r\n\x1a\ntui")
     docs = docs or {
@@ -142,7 +145,14 @@ def make_source_repo(root: Path, docs: dict[str, str] | None = None) -> tuple[st
 
 def source_asset_bytes(root: Path) -> dict[str, bytes]:
     result = {}
-    for relative in ("README.md", "aerolatch-nearby-tui.png", "aerolatch-tui.png"):
+    for relative in (
+        "README.md",
+        "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES.md",
+        "aerolatch-nearby-tui.png",
+        "aerolatch-tui.png",
+    ):
         result[relative] = (root / relative).read_bytes()
     for path in sorted((root / "docs").glob("*.md")):
         result[f"docs/{path.name}"] = path.read_bytes()
@@ -1831,6 +1841,9 @@ class ArchiveAndMetadataTests(unittest.TestCase):
         assets = rs.source_asset_hashes(self.source_root, self.commit, self.tree)
         names = {item["path"] for item in assets}
         self.assertIn("README.md", names)
+        self.assertIn("LICENSE", names)
+        self.assertIn("NOTICE", names)
+        self.assertIn("THIRD_PARTY_NOTICES.md", names)
         self.assertIn("docs/quality.md", names)
         with self.assertRaises(rs.ArchiveError):
             rs.source_asset_hashes(self.source_root, self.commit, "0" * 40)
