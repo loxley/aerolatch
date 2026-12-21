@@ -499,7 +499,13 @@ func (m model) help(width int) string {
 		lines = append(lines, "Lookup: "+string(t.Lookup.Kind)+" "+t.Lookup.Value, "Locked hex: "+t.LockedHex, "Flight context: "+clean(t.Reason))
 	}
 	if r := m.snapshot.AirportReport; r != nil {
-		lines = append(lines, "AIRPORT REPORT — Swedavia https://www.swedavia.se", "Matching: "+r.Match+" / "+r.Airport+" "+r.Direction+" "+r.Date)
+		attribution := "AIRPORT REPORT — https://www.swedavia.se"
+		if ansi.StringWidth(attribution) > width-4 {
+			lines = append(lines, "AIRPORT REPORT", "https://www.swedavia.se")
+		} else {
+			lines = append(lines, attribution)
+		}
+		lines = append(lines, "Matching: "+r.Match+" / "+r.Airport+" "+r.Direction+" "+r.Date)
 		lines = append(lines, "Next airport refresh: "+r.NextCheckAt.UTC().Format(time.RFC3339))
 		if r.Error != "" {
 			lines = append(lines, "Airport lookup: "+clean(r.Error))
@@ -562,14 +568,27 @@ func (m model) View() string {
 	for len(visible) < available {
 		visible = append(visible, "")
 	}
-	source := clean(m.snapshot.Source)
-	if source == "ADSB.fi" {
-		source += " https://adsb.fi"
+	sourceName := clean(m.snapshot.Source)
+	source := sourceName
+	switch m.snapshot.Source {
+	case "ADSB.fi":
+		source = "https://adsb.fi"
+	case "ADSB.lol":
+		source = "https://www.adsb.lol"
 	}
 	if m.snapshot.AirportReport != nil {
-		source = "Swedavia https://swedavia.se + " + source
+		source = "https://www.swedavia.se · " + source
 	} else if info := m.snapshot.Inspection; info != nil && info.SwedaviaStatus != "" {
 		source = "Swedavia: " + human(info.SwedaviaStatus) + " + " + source
+	}
+	// Reserve room for the footer separator and ellipsis so URLs stay complete.
+	if ansi.StringWidth(source) > width-2 {
+		source = sourceName
+		if m.snapshot.AirportReport != nil {
+			source = "Swedavia · " + source
+		} else if info := m.snapshot.Inspection; info != nil && info.SwedaviaStatus != "" {
+			source = "Swedavia: " + human(info.SwedaviaStatus) + " + " + source
+		}
 	}
 	fetched := "waiting"
 	if m.received {

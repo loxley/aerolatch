@@ -190,10 +190,56 @@ func TestNearbyPlainRetainedRowsAreNotCurrent(t *testing.T) {
 	if err := renderNearby(&out, s); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"NOT CURRENT", "city reference point", "Open-Meteo / GeoNames", "https://adsb.fi", "on ground", "TEST123"} {
+	for _, want := range []string{"NOT CURRENT", "city reference point", "Location data: https://open-meteo.com · https://www.geonames.org", "Data: https://adsb.fi |", "on ground", "TEST123"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("plain output missing %q: %s", want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), "ADSB.fi https://") || strings.Contains(out.String(), "Open-Meteo / GeoNames") {
+		t.Errorf("plain output duplicated provider names and URLs: %s", out.String())
+	}
+}
+
+func TestNearbyPlainAttributionByLocation(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		source, url string
+	}{
+		{"ADSB.fi", "https://adsb.fi"},
+		{"ADSB.lol", "https://www.adsb.lol"},
+	} {
+		t.Run("city "+tc.source, func(t *testing.T) {
+			city := flight.NearbySnapshot{CheckedAt: now, Location: flight.Location{Name: "Stockholm", Source: "city"}, RadiusNM: 25, Source: tc.source, Status: "visible"}
+			var out bytes.Buffer
+			if err := renderNearby(&out, city); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"Location data: https://open-meteo.com · https://www.geonames.org", "Data: " + tc.url + " |"} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("city output missing %q: %s", want, out.String())
+				}
+			}
+			if strings.Contains(out.String(), tc.source+" https://") || strings.Contains(out.String(), "Open-Meteo / GeoNames") {
+				t.Errorf("city output duplicated provider names and URLs: %s", out.String())
+			}
+		})
+
+		t.Run("coordinates "+tc.source, func(t *testing.T) {
+			coords := flight.NearbySnapshot{CheckedAt: now, Location: flight.Location{Name: "Supplied coordinates", Source: "coordinates"}, RadiusNM: 25, Source: tc.source, Status: "visible"}
+			var out bytes.Buffer
+			if err := renderNearby(&out, coords); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "Data: "+tc.url+" |") {
+				t.Errorf("coordinate output missing provider URL: %s", out.String())
+			}
+			if strings.Contains(out.String(), "Open-Meteo") || strings.Contains(out.String(), "GeoNames") {
+				t.Errorf("coordinate output attributed location providers that were not used: %s", out.String())
+			}
+			if strings.Contains(out.String(), tc.source+" https://") {
+				t.Errorf("coordinate output duplicated provider name and URL: %s", out.String())
+			}
+		})
 	}
 }
 

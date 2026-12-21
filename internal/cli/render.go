@@ -62,7 +62,7 @@ func render(out io.Writer, s flight.Snapshot) error {
 		fmt.Fprintf(&b, "Status: %s — %s\n", s.Status, s.Error)
 	}
 	if r := s.AirportReport; r != nil {
-		fmt.Fprintln(&b, "Airport data: Swedavia — https://www.swedavia.se")
+		fmt.Fprintln(&b, "Airport data: https://www.swedavia.se")
 		fmt.Fprintf(&b, "Flight selection: %s %s on %s | %s\n", r.Airport, r.Direction, r.Date, r.Match)
 		if r.Flight != nil && (r.Match == "matched" || r.Stale) {
 			f := r.Flight
@@ -173,18 +173,20 @@ func render(out io.Writer, s flight.Snapshot) error {
 	if s.RetryAt != nil {
 		fmt.Fprintf(&b, "Next retry: %s\n", s.RetryAt.Format(time.RFC3339))
 	}
+	source := text(s.Source)
+	switch s.Source {
+	case "ADSB.fi":
+		source = "https://adsb.fi"
+	case "ADSB.lol":
+		source = "https://www.adsb.lol"
+	}
 	if s.Tracking != nil && !s.Tracking.LiveLookupPerformed {
-		fmt.Fprintf(&b, "Live provider: %s (selected, not polled)", text(s.Source))
+		fmt.Fprintf(&b, "Live provider: %s (selected, not polled)", source)
 	} else {
-		fmt.Fprintf(&b, "Data: %s (live)", text(s.Source))
+		fmt.Fprintf(&b, "Data: %s (live)", source)
 	}
-	if s.Source == "ADSB.fi" {
-		fmt.Fprint(&b, " — https://adsb.fi")
-	}
-	if s.Route != nil {
-		if s.RouteSource != "Swedavia" {
-			fmt.Fprint(&b, " / adsbdb (reference lookup)")
-		}
+	if s.Route != nil && s.RouteSource != "Swedavia" {
+		fmt.Fprint(&b, " · Reference: https://www.adsbdb.com")
 	}
 	fmt.Fprintln(&b)
 	_, err := io.WriteString(out, b.String())

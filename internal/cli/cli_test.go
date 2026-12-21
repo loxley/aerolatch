@@ -83,10 +83,10 @@ func TestProviderAttributionInOutputAndFailures(t *testing.T) {
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	for _, tc := range []struct {
-		provider, source, endpoint string
+		provider, source, url, endpoint string
 	}{
-		{"adsb.lol", "ADSB.lol", "api.adsb.lol/v2/callsign/RYR9UJ"},
-		{"adsb.fi", "ADSB.fi", "opendata.adsb.fi/api/v2/callsign/RYR9UJ"},
+		{"adsb.lol", "ADSB.lol", "https://www.adsb.lol", "api.adsb.lol/v2/callsign/RYR9UJ"},
+		{"adsb.fi", "ADSB.fi", "https://adsb.fi", "opendata.adsb.fi/api/v2/callsign/RYR9UJ"},
 	} {
 		for _, status := range []int{200, 503} {
 			for _, asJSON := range []bool{false, true} {
@@ -124,11 +124,11 @@ func TestProviderAttributionInOutputAndFailures(t *testing.T) {
 							t.Errorf("JSON attributed to %s, want %s", s.Source, tc.source)
 						}
 					} else {
-						if !strings.Contains(out.String(), "Data: "+tc.source+" (live)") {
+						if !strings.Contains(out.String(), "Data: "+tc.url+" (live)") {
 							t.Errorf("missing provider attribution: %s", &out)
 						}
-						if tc.provider == "adsb.fi" && !strings.Contains(out.String(), "https://adsb.fi") {
-							t.Errorf("missing ADSB.fi attribution link: %s", &out)
+						if strings.Contains(out.String(), tc.source+" "+tc.url) {
+							t.Errorf("duplicated provider name and URL: %s", &out)
 						}
 					}
 				})
@@ -181,6 +181,87 @@ func TestTrackNavigationOutput(t *testing.T) {
 		if got := string(a.Navigation[key]); got != value {
 			t.Errorf("navigation %s = %s, want %s", key, got, value)
 		}
+	}
+}
+
+func TestRenderAttributionURLsAndKeepsProvenanceNames(t *testing.T) {
+	now := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+	origin := flight.Airport{IATA: "ARN", Name: "Stockholm-Arlanda"}
+	destination := flight.Airport{IATA: "LHR", Name: "London Heathrow"}
+	cases := []struct {
+		name     string
+		snapshot flight.Snapshot
+		want     []string
+		reject   []string
+	}{
+		{
+			name: "adsbdb reference",
+			snapshot: flight.Snapshot{
+				CheckedAt: now, Source: "ADSB.lol",
+				Route:       &flight.Route{Origin: origin, Destination: destination},
+				Destination: &flight.Destination{Airport: destination, Source: "adsbdb"},
+			},
+			want:   []string{"Reference route: Stockholm-Arlanda (ARN) → London Heathrow (LHR)", "Destination used: London Heathrow (LHR) — adsbdb reference", "Data: https://www.adsb.lol (live) · Reference: https://www.adsbdb.com"},
+			reject: []string{"ADSB.lol https://", "adsbdb (reference lookup)"},
+		},
+		{
+			name: "swedavia airport",
+			snapshot: flight.Snapshot{
+				CheckedAt: now, Source: "ADSB.fi", RouteSource: "Swedavia",
+				Route:       &flight.Route{Origin: origin, Destination: destination},
+				Destination: &flight.Destination{Airport: destination, Source: "swedavia"},
+				AirportReport: &flight.AirportReport{
+					Source: "Swedavia", Airport: "ARN", Direction: "departures", Date: "2026-10-17", Match: "matched",
+				},
+			},
+			want:   []string{"Dated route (Swedavia): Stockholm-Arlanda (ARN) → London Heathrow (LHR)", "Destination used: London Heathrow (LHR) — Swedavia dated flight", "Airport data: https://www.swedavia.se", "Data: https://adsb.fi (live)"},
+			reject: []string{"Swedavia — https://", "ADSB.fi https://", "adsbdb (reference lookup)", "Reference:"},
+		},
+		{
+			name: "ourairports override",
+			snapshot: flight.Snapshot{
+				CheckedAt: now, Source: "ADSB.fi",
+				Destination: &flight.Destination{Airport: destination, Source: "user_override", DataSource: "OurAirports"},
+			},
+			want:   []string{"Destination used: London Heathrow (LHR) — user override; airport data: OurAirports", "Data: https://adsb.fi (live)"},
+			reject: []string{"ADSB.fi https://", "Reference:", "Swedavia"},
+		},
+		{
+			name: "selected provider not polled lol",
+			snapshot: flight.Snapshot{
+				CheckedAt: now, Source: "ADSB.lol",
+				Tracking: &flight.TrackingInfo{Lookup: flight.Target{Kind: flight.ByCallsign, Value: "NSZ4366"}},
+			},
+			want:   []string{"Live provider: https://www.adsb.lol (selected, not polled)"},
+			reject: []string{"ADSB.lol https://", "Data:", "Reference:", "Airport data:"},
+		},
+		{
+			name: "selected provider not polled fi",
+			snapshot: flight.Snapshot{
+				CheckedAt: now, Source: "ADSB.fi",
+				Tracking: &flight.TrackingInfo{Lookup: flight.Target{Kind: flight.ByCallsign, Value: "NSZ4366"}},
+			},
+			want:   []string{"Live provider: https://adsb.fi (selected, not polled)"},
+			reject: []string{"ADSB.fi https://", "Data:", "Reference:", "Airport data:"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := render(&out, tc.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("output missing %q: %s", want, &out)
+				}
+			}
+			for _, reject := range tc.reject {
+				if strings.Contains(out.String(), reject) {
+					t.Errorf("output contains %q: %s", reject, &out)
+				}
+			}
+		})
 	}
 }
 
