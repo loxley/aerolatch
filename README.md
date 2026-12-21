@@ -691,10 +691,14 @@ attribution and redistribution obligations below are separate.
   referencing the service.
 - [ADSB.lol](https://www.adsb.lol/docs/open-data/api/): community-run live
   aircraft observations made available under
-  [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Mandatory when
-  sharing derived databases or exports: retain attribution to ADSB.lol and its
-  contributors, a link to https://www.adsb.lol, and the ODbL 1.0 notice. Please
-  retain appropriate attribution when sharing exported data.
+  [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). When publicly
+  displaying or sharing ADSB.lol-derived output or exports, include a Produced
+  Work notice such as "Contains information from ADSB.lol, which is made
+  available here under the Open Database License (ODbL)", with links to
+  https://www.adsb.lol and the ODbL 1.0 license, and retain attribution to
+  ADSB.lol and its contributors. Sharing a derived database additionally
+  requires ODbL 1.0 share-alike and derivative-database notice/availability
+  obligations.
 - [ADSB.fi](https://adsb.fi): alternative live aircraft observations. Mandatory
   terms: personal, non-commercial use only; you may not license, sell, rent, or
   lease any part of the data or service; cite adsb.fi and include a link to
@@ -708,11 +712,16 @@ attribution and redistribution obligations below are separate.
   current flight status.
 - [Open-Meteo Geocoding](https://open-meteo.com/en/docs/geocoding-api), using
   [GeoNames](https://www.geonames.org) location data: city/postal-code reference
-  points for nearby searches. Mandatory when using or sharing results: the free
-  hosted API is non-commercial and subject to CC-BY 4.0 license conditions and
-  rate limits; retain Open-Meteo and GeoNames attribution. See
-  [Open-Meteo's terms](https://open-meteo.com/en/terms) and GeoNames'
-  attribution license.
+  points for nearby searches. Service terms: the free hosted API is
+  non-commercial and subject to rate limits
+  ([Open-Meteo terms](https://open-meteo.com/en/terms)). Data licensing:
+  Open-Meteo Geocoding data is
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); provide
+  attribution, a link to the license, indicate changes when applicable, and
+  include a link to https://open-meteo.com next to displayed locations
+  ([licence details](https://open-meteo.com/en/licence)). Retain GeoNames
+  attribution with a link to https://www.geonames.org
+  ([GeoNames terms](https://www.geonames.org/export/)).
 - Map links open [OpenStreetMap](https://www.openstreetmap.org/copyright). No
   OpenStreetMap tiles or database are bundled; if you reuse OpenStreetMap data
   or derivative maps, credit OpenStreetMap contributors and follow ODbL 1.0.

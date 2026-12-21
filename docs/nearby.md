@@ -35,8 +35,13 @@ Coordinates bypass geocoding. City coordinates are representative city points,
 not the user's exact position or necessarily the geographical centre.
 
 Location data: [Open-Meteo](https://open-meteo.com/en/docs/geocoding-api) /
-[GeoNames](https://www.geonames.org). The free Open-Meteo service needs no API key
-for non-commercial use; its terms and attribution requirements apply.
+[GeoNames](https://www.geonames.org). The free Open-Meteo hosted service is for
+non-commercial use under its [terms](https://open-meteo.com/en/terms); its
+location data is [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and
+requires attribution, a licence link, and a link to https://open-meteo.com next
+to displayed locations ([licence](https://open-meteo.com/en/licence)). Retain
+GeoNames credit with a link to https://www.geonames.org
+([terms](https://www.geonames.org/export/)).
 
 ## Search and output options
 
@@ -241,4 +246,5 @@ current report match. The existing `airport_report` schema carries airport data.
 
 No location prompts, progress messages, or attribution banners are written into
 JSON output. Location provenance and live-provider attribution are carried in the
-data, with human-readable notices in plain/TUI output and the documentation.
+data, with human-readable provider/location notices and links in plain/TUI
+output and sharing guidance in the documentation.

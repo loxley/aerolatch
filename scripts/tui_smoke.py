@@ -162,7 +162,7 @@ def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
                 terminal.wait(b"Airport: LANDED", start)
                 terminal.wait(b"Arrival actual:", start)
                 terminal.wait(b"NOT VISIBLE", start)
-                terminal.wait(b"Swedavia https://swedavia.se", start)
+                terminal.wait(b"https://www.swedavia.se", start)
             elif mode == "nearby-cli-swedavia-slow":
                 terminal.wait(b"AIRPORT_REQUEST_PENDING", start)
                 terminal.wait(b"NOT VISIBLE", start)

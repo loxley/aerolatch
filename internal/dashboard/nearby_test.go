@@ -79,12 +79,127 @@ func TestNearbyLayoutsAndHistoricalResults(t *testing.T) {
 			t.Errorf("aircraft missing at %v: %s", size, view)
 		}
 	}
+	m = updateNearby(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	footerView := ansi.Strip(m.View())
+	for _, want := range []string{"https://adsb.fi", "https://open-meteo.com", "https://www.geonames.org"} {
+		if !strings.Contains(footerView, want) {
+			t.Errorf("nearby footer missing %q: %s", want, footerView)
+		}
+	}
+	if strings.Contains(footerView, "ADSB.fi https://") || strings.Contains(footerView, "Open-Meteo https://") {
+		t.Errorf("nearby footer duplicated provider names and URLs: %s", footerView)
+	}
 	s.Status, s.Error, s.LastObserved, s.Aircraft = "retrying", "rate limited", s.Aircraft, nil
 	m = updateNearby(m, nearbyMsg(s))
 	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyEnter})
 	m = updateNearby(m, tea.WindowSizeMsg{Width: 110, Height: 32})
 	if m.picked != "" || !strings.Contains(ansi.Strip(m.View()), "NOT CURRENT") {
 		t.Fatal("retained observations presented as current/selectable")
+	}
+}
+
+func TestNearbyAttributionNormalAndNarrow(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		source, name, url string
+	}{
+		{"ADSB.fi", "ADSB.fi", "https://adsb.fi"},
+		{"ADSB.lol", "ADSB.lol", "https://www.adsb.lol"},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			s := nearbyFixture(now)
+			s.Source = tc.source
+			m := updateNearby(newNearbyModel(s, 10*time.Second, io.Discard), nearbyMsg(s))
+			m = updateNearby(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+			view := ansi.Strip(m.View())
+			for _, want := range []string{tc.name + " · 2 FRESH AIRCRAFT", tc.url + " · https://open-meteo.com · https://www.geonames.org"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("normal view missing %q:\n%s", want, view)
+				}
+			}
+			if strings.Contains(view, tc.name+" "+tc.url) {
+				t.Errorf("normal view duplicated provider name and URL:\n%s", view)
+			}
+
+			m = updateNearby(m, tea.WindowSizeMsg{Width: 60, Height: 24})
+			mid := ansi.Strip(m.View())
+			if want := tc.name + " · https://open-meteo.com · GeoNames"; !strings.Contains(mid, want) {
+				t.Errorf("60-column view missing %q:\n%s", want, mid)
+			}
+			if strings.Contains(mid, tc.url) {
+				t.Errorf("60-column fallback emitted a URL for %q:\n%s", tc.name, mid)
+			}
+			for _, line := range strings.Split(mid, "\n") {
+				if ansi.StringWidth(line) > 60 {
+					t.Errorf("60-column view overflow: %q", line)
+				}
+			}
+
+			m = updateNearby(m, tea.WindowSizeMsg{Width: 38, Height: 14})
+			narrow := ansi.Strip(m.View())
+			for _, want := range []string{tc.name + " · 2 FRESH AIRCRAFT", "https://open-meteo.com · GeoNames"} {
+				if !strings.Contains(narrow, want) {
+					t.Errorf("narrow view missing %q:\n%s", want, narrow)
+				}
+			}
+			if strings.Contains(narrow, tc.url) {
+				t.Errorf("narrow fallback emitted a truncated provider URL %q:\n%s", tc.url, narrow)
+			}
+			for _, line := range strings.Split(narrow, "\n") {
+				if ansi.StringWidth(line) > 38 {
+					t.Errorf("narrow view overflow: %q", line)
+				}
+			}
+
+			m = updateNearby(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+			help := ansi.Strip(updateNearby(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}}).View())
+			for _, want := range []string{"https://open-meteo.com · https://www.geonames.org", "https://adsb.fi · https://www.adsb.lol"} {
+				if !strings.Contains(help, want) {
+					t.Errorf("help missing %q:\n%s", want, help)
+				}
+			}
+			if strings.Contains(help, "Open-Meteo https://") || strings.Contains(help, "ADSB.fi https://") {
+				t.Errorf("help duplicated provider names and URLs:\n%s", help)
+			}
+
+			m = updateNearby(m, tea.WindowSizeMsg{Width: 38, Height: 24})
+			narrowHelp := ansi.Strip(updateNearby(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}}).View())
+			for _, want := range []string{"https://open-meteo.com", "https://www.geonames.org", "https://adsb.fi", "https://www.adsb.lol"} {
+				if !strings.Contains(narrowHelp, want) {
+					t.Errorf("narrow help missing %q:\n%s", want, narrowHelp)
+				}
+			}
+			for _, line := range strings.Split(narrowHelp, "\n") {
+				if ansi.StringWidth(line) > 38 {
+					t.Errorf("narrow help overflow: %q", line)
+				}
+				if strings.Contains(line, "http") && strings.Contains(line, "…") {
+					t.Errorf("narrow help truncated a URL: %q", line)
+				}
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		source, url string
+	}{
+		{"ADSB.fi", "https://adsb.fi"},
+		{"ADSB.lol", "https://www.adsb.lol"},
+	} {
+		t.Run("coordinates "+tc.source, func(t *testing.T) {
+			s := nearbyFixture(now)
+			s.Location = flight.Location{Name: "Supplied coordinates", Latitude: 59.33, Longitude: 18.07, Source: "coordinates"}
+			s.Source = tc.source
+			m := updateNearby(newNearbyModel(s, 10*time.Second, io.Discard), nearbyMsg(s))
+			m = updateNearby(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+			view := ansi.Strip(m.View())
+			if !strings.Contains(view, tc.url) || strings.Contains(view, "Open-Meteo") || strings.Contains(view, "GeoNames") {
+				t.Errorf("coordinate view attribution mismatch:\n%s", view)
+			}
+			if strings.Contains(view, tc.source+" "+tc.url) {
+				t.Errorf("coordinate view duplicated provider name and URL:\n%s", view)
+			}
+		})
 	}
 }
 

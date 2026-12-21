@@ -60,6 +60,16 @@ func TestFlightBoardFiltersDeletedAndPreservesCancellation(t *testing.T) {
 			t.Fatal("key appeared in board output")
 		}
 	}
+	var plain bytes.Buffer
+	if err := Run(context.Background(), []string{"departures", "ARN", "--date", date}, &plain, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plain.String(), "Flight data: https://www.swedavia.se") {
+		t.Errorf("board output missing URL attribution: %s", plain.String())
+	}
+	if strings.Contains(plain.String(), "Swedavia — https://") {
+		t.Errorf("board output duplicated provider name and URL: %s", plain.String())
+	}
 }
 
 func TestDatedFutureTrackUsesSwedaviaAndWaitsWithoutLiveLookup(t *testing.T) {

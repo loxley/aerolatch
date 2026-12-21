@@ -67,7 +67,7 @@ func boardCommand(ctx context.Context, args []string, out, errOut io.Writer) err
 	if *jsonOutput {
 		return json.NewEncoder(out).Encode(board)
 	}
-	fmt.Fprintf(out, "%s %s · %s (%s)\nFlight data from Swedavia — https://www.swedavia.se\nFetched: %s\n", board.Airport, board.Direction, board.Date, board.TimeZone, board.FetchedAt.Format(time.RFC3339))
+	fmt.Fprintf(out, "%s %s · %s (%s)\nFlight data: https://www.swedavia.se\nFetched: %s\n", board.Airport, board.Direction, board.Date, board.TimeZone, board.FetchedAt.Format(time.RFC3339))
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "SCHEDULED LOCAL\tSCHEDULED UTC\tEST/ACT UTC\tFLIGHT\tROUTE\tSTATUS\tGATE\tCALLSIGN\tAIRCRAFT")
 	for _, f := range board.Flights {

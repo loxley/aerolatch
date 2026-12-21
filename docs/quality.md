@@ -32,10 +32,10 @@ closed on missing or malformed `docs_only`.
 
 ## Coverage baseline and ratchet
 
-The measured cross-package baseline on `main` was **86.68%** statements
-(3677/4242). `.github/coverage-baseline.json` records:
+The measured cross-package baseline on `main` was **87.63%** statements
+(3741/4269). `.github/coverage-baseline.json` records:
 
-- enforced overall floor: **86.50%**
+- enforced overall floor: **87.50%**
 - ratchet increment: **0.5 percentage points**
 - target band over time: **85–90%**
 - changed-line minimum: **80%**

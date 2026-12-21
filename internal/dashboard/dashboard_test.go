@@ -56,10 +56,13 @@ func TestRadarLayoutsFitTerminalAndExposeCoreData(t *testing.T) {
 				}
 			}
 			if size[0] >= 80 && size[1] >= 24 {
-				for _, want := range []string{"AEROLATCH", "NSZ4366", "LIVE", "SE-RTG", "300 ft", "125 kt", "Touchdown:", "rough", "Fix:", "EVENTS", "https://adsb.fi"} {
+				for _, want := range []string{"AEROLATCH", "NSZ4366", "LIVE", "SE-RTG", "300 ft", "125 kt", "Touchdown:", "rough", "Fix:", "EVENTS", "ADSB.fi", "adsbdb reference", "https://adsb.fi"} {
 					if !strings.Contains(view, want) {
 						t.Errorf("missing %q:\n%s", want, view)
 					}
+				}
+				if strings.Contains(view, "ADSB.fi https://") {
+					t.Errorf("duplicated provider name and URL:\n%s", view)
 				}
 				if size[0] == 80 {
 					t.Log("\n" + view)
@@ -76,6 +79,91 @@ func TestRadarLayoutsFitTerminalAndExposeCoreData(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRadarProviderURLAttributionAndReadableNames(t *testing.T) {
+	at := time.Now().UTC()
+	s := fixture(at)
+	s.Source = "ADSB.lol"
+	m := newModel(s, 30*time.Second, io.Discard)
+	m = apply(m, snapshotMsg(s))
+	for _, size := range [][2]int{{80, 24}, {38, 12}} {
+		m = apply(m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		view := ansi.Strip(m.View())
+		wantList := []string{"ADSB.lol", "https://www.adsb.lol"}
+		if size[0] >= 80 {
+			wantList = append(wantList, "adsbdb reference")
+		}
+		for _, want := range wantList {
+			if !strings.Contains(view, want) {
+				t.Errorf("size %v missing %q:\n%s", size, want, view)
+			}
+		}
+		if strings.Contains(view, "ADSB.lol https://") {
+			t.Errorf("size %v duplicated provider name and URL:\n%s", size, view)
+		}
+		for _, line := range strings.Split(view, "\n") {
+			if ansi.StringWidth(line) > size[0] {
+				t.Errorf("size %v overflow: %q", size, line)
+			}
+		}
+	}
+
+	withAirport := fixture(at)
+	withAirport.Source = "ADSB.lol"
+	withAirport.AirportReport = &flight.AirportReport{Source: "Swedavia", Match: "matched", Airport: "ARN", Direction: "arrivals", Date: "2026-12-21"}
+	m = newModel(withAirport, 30*time.Second, io.Discard)
+	m = apply(m, snapshotMsg(withAirport))
+	m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	view := ansi.Strip(m.View())
+	for _, want := range []string{"ADSB.lol", "https://www.swedavia.se · https://www.adsb.lol"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("80-column airport view missing %q:\n%s", want, view)
+		}
+	}
+	help := ansi.Strip(m.help(78))
+	if !strings.Contains(help, "AIRPORT REPORT — https://www.swedavia.se") || strings.Contains(help, "Swedavia https://") {
+		t.Errorf("80-column airport help attribution is not URL-only:\n%s", help)
+	}
+	m = apply(m, tea.WindowSizeMsg{Width: 38, Height: 24})
+	narrow := ansi.Strip(m.View())
+	if !strings.Contains(narrow, "Swedavia · ADSB.lol") || strings.Contains(narrow, "https://") {
+		t.Errorf("38-column airport footer should fall back to readable names:\n%s", narrow)
+	}
+	narrowHelp := ansi.Strip(m.help(36))
+	if !strings.Contains(narrowHelp, "AIRPORT REPORT") || !strings.Contains(narrowHelp, "https://www.swedavia.se") {
+		t.Errorf("38-column airport help missing complete attribution:\n%s", narrowHelp)
+	}
+	for _, line := range strings.Split(narrowHelp, "\n") {
+		if ansi.StringWidth(line) > 36 {
+			t.Errorf("38-column airport help overflow: %q", line)
+		}
+		if strings.Contains(line, "http") && strings.Contains(line, "…") {
+			t.Errorf("38-column airport help truncated a URL: %q", line)
+		}
+	}
+
+	inspected := fixture(at)
+	inspected.Source = "ADSB.fi"
+	inspected.AirportReport = nil
+	inspected.Inspection = &flight.InspectionInfo{RouteStatus: "available", SwedaviaStatus: "waiting_for_route"}
+	m = newModel(inspected, 30*time.Second, io.Discard)
+	m = apply(m, snapshotMsg(inspected))
+	m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	view = ansi.Strip(m.View())
+	if !strings.Contains(view, "Swedavia: waiting for route + https://adsb.fi") || strings.Contains(view, "https://www.swedavia.se") {
+		t.Errorf("inspection view should keep Swedavia status readable without attributing unused airport data:\n%s", view)
+	}
+	m = apply(m, tea.WindowSizeMsg{Width: 38, Height: 24})
+	narrow = ansi.Strip(m.View())
+	if !strings.Contains(narrow, "Swedavia: waiting for route") || strings.Contains(narrow, "https://") {
+		t.Errorf("38-column inspection footer should keep readable status without truncating a URL:\n%s", narrow)
+	}
+	for _, line := range strings.Split(narrow, "\n") {
+		if ansi.StringWidth(line) > 38 {
+			t.Errorf("38-column inspection overflow: %q", line)
+		}
 	}
 }
 
@@ -351,10 +439,17 @@ func TestAirportReportedLandingIsSeparateFromAircraftInference(t *testing.T) {
 	m := newModel(s, 30*time.Second, io.Discard)
 	m = apply(m, snapshotMsg(s))
 	view := ansi.Strip(m.View())
-	for _, want := range []string{"Airport: LANDED (Swedavia)", "Arrival actual:", "Inferred: UNKNOWN", "Airport route: HEL → ARN", "Swedavia https://swedavia.se"} {
+	for _, want := range []string{"Airport: LANDED (Swedavia)", "Arrival actual:", "Inferred: UNKNOWN", "Airport route: HEL → ARN", "https://www.swedavia.se · https://adsb.fi"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("missing %q:\n%s", want, view)
 		}
+	}
+	if strings.Contains(view, "Swedavia https://") {
+		t.Errorf("duplicated provider name and URL:\n%s", view)
+	}
+	help := ansi.Strip(m.help(110))
+	if !strings.Contains(help, "AIRPORT REPORT — https://www.swedavia.se") || strings.Contains(help, "Swedavia https://") {
+		t.Errorf("airport help attribution is not URL-only:\n%s", help)
 	}
 	if strings.Contains(view, "● LIVE") || len(m.points) != 0 {
 		t.Fatal("airport report created a live aircraft observation")

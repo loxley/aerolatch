@@ -274,13 +274,16 @@ func renderNearby(out io.Writer, s flight.NearbySnapshot) error {
 	fmt.Fprintf(&b, "\n%s · Nearby %s · %d nm\n", s.CheckedAt.Format(time.RFC3339), nearbyText(s.Location.Label()), s.RadiusNM)
 	fmt.Fprintf(&b, "Search centre: %.5f, %.5f (%s reference point; not device geolocation)\n", s.Location.Latitude, s.Location.Longitude, s.Location.Source)
 	if s.Location.Source == "city" {
-		fmt.Fprintln(&b, "Location data: Open-Meteo / GeoNames — https://open-meteo.com / https://www.geonames.org")
+		fmt.Fprintln(&b, "Location data: https://open-meteo.com · https://www.geonames.org")
 	}
-	fmt.Fprintf(&b, "Data: %s", s.Source)
-	if s.Source == "ADSB.fi" {
-		fmt.Fprint(&b, " — https://adsb.fi")
+	source := s.Source
+	switch s.Source {
+	case "ADSB.fi":
+		source = "https://adsb.fi"
+	case "ADSB.lol":
+		source = "https://www.adsb.lol"
 	}
-	fmt.Fprintf(&b, " | Status: %s | %d excluded fixes\n", s.Status, s.Excluded)
+	fmt.Fprintf(&b, "Data: %s | Status: %s | %d excluded fixes\n", source, s.Status, s.Excluded)
 	if a := s.Interference; a != nil {
 		fmt.Fprintf(&b, "GNSS monitor: %s (experimental) · ", a.State.Label())
 		if a.Cluster > 0 {

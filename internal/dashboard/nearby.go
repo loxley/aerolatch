@@ -257,8 +257,17 @@ func (m nearbyModel) View() string {
 			"Retained results after errors are NOT CURRENT or selectable.",
 			"Selected aircraft is followed by hex, not its changing callsign.",
 			"Reference routes resolve in the background; not confirmed dated flights.",
-			"Open-Meteo https://open-meteo.com · GeoNames https://geonames.org",
-			"ADSB.fi https://adsb.fi · ADSB.lol https://adsb.lol",
+		}
+		// The bordered panel removes padding and borders from available content width.
+		if ansi.StringWidth("https://open-meteo.com · https://www.geonames.org") <= width-4 {
+			help = append(help, "https://open-meteo.com · https://www.geonames.org")
+		} else {
+			help = append(help, "https://open-meteo.com", "https://www.geonames.org")
+		}
+		if ansi.StringWidth("https://adsb.fi · https://www.adsb.lol") <= width-4 {
+			help = append(help, "https://adsb.fi · https://www.adsb.lol")
+		} else {
+			help = append(help, "https://adsb.fi", "https://www.adsb.lol")
 		}
 		if len(gnssDetails) > 0 {
 			help = slices.Insert(help, 1, gnssDetails...)
@@ -323,12 +332,26 @@ func (m nearbyModel) View() string {
 	}
 	lines = append(lines, m.styles.dim.Render(detail), m.styles.warn.Render(status))
 	body := panel("AIRCRAFT / NEAREST FIRST", lines, width)
-	attribution := clean(s.Source)
-	if s.Source == "ADSB.fi" {
-		attribution += " https://adsb.fi"
+	liveURL := clean(s.Source)
+	switch s.Source {
+	case "ADSB.fi":
+		liveURL = "https://adsb.fi"
+	case "ADSB.lol":
+		liveURL = "https://www.adsb.lol"
 	}
+	attribution := liveURL
 	if s.Location.Source == "city" {
-		attribution += " · Location: Open-Meteo / GeoNames"
+		attribution += " · https://open-meteo.com · https://www.geonames.org"
+		// Footer is outside the bordered panel; use its actual content width.
+		if ansi.StringWidth(attribution) > width {
+			compact := clean(s.Source) + " · https://open-meteo.com · GeoNames"
+			if ansi.StringWidth(compact) <= width {
+				attribution = compact
+			} else {
+				// Keep the mandatory Open-Meteo link complete at narrow widths.
+				attribution = "https://open-meteo.com · GeoNames"
+			}
+		}
 	}
 	keys := "↑↓ select · Enter track · ? help · q / Ctrl+C quit"
 	if m.detailDisabled {

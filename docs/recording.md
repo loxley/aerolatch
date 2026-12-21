@@ -234,14 +234,23 @@ user-supplied coordinates or a tracked flight may reveal a location or flight of
 interest. Recordings are local-only, explicitly requested, and contain no API
 keys, environment variables, HTTP headers, or command line. Recordings and
 exported data contain provider-derived information and remain subject to the
-applicable provider terms and attribution requirements. When sharing recordings
-or exports, retain the provider/provenance fields and include any required
-attribution and links for the sources present: cite ADSB.fi with a link to
-https://adsb.fi; retain ADSB.lol and ODbL 1.0 attribution; include Open-Meteo
-and GeoNames attribution for city searches; and follow Swedavia API terms for
-airport data. Track recordings may include adsbdb reference routes, which have
-copying and redistribution restrictions and should not be shared as a separate
-database without permission. See
+applicable provider terms and attribution requirements. When sharing recordings,
+exports, terminal logs, or screenshots containing provider data, retain the
+provider/provenance fields and include the required notices and links for the
+sources present. For ADSB.lol public output, include a Produced Work notice such
+as "Contains information from ADSB.lol, which is made available here under the
+Open Database License (ODbL)" with links to https://www.adsb.lol and
+https://opendatacommons.org/licenses/odbl/1-0/, and retain attribution to
+ADSB.lol and its contributors; sharing a derived database additionally requires
+ODbL 1.0 share-alike and derivative-database notice/availability obligations.
+Cite ADSB.fi with a link to https://adsb.fi. For city searches, retain
+Open-Meteo (https://open-meteo.com), its CC BY 4.0 license
+(https://creativecommons.org/licenses/by/4.0/), and GeoNames
+(https://www.geonames.org) attribution; the free hosted service remains
+non-commercial under its terms (https://open-meteo.com/en/terms). Follow
+Swedavia API terms for airport data. Track recordings may include adsbdb
+reference routes, which have copying and redistribution restrictions and should
+not be shared as a separate database without permission. See
 [../README.md](../README.md#data-sources-and-attribution) for the authoritative
 provider list and terms.
 
