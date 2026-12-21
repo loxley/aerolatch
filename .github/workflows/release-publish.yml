@@ -7,6 +7,11 @@ on:
         description: Canonical release version tag (vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease)
         required: true
         type: string
+      environment_probe:
+        description: Run temporary read-only release environment token verification
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -373,3 +378,110 @@ jobs:
             --expected-codeql-run-id "$EXPECTED_CODEQL_RUN_ID" \
             --expected-codeql-analysis-id "$EXPECTED_CODEQL_ANALYSIS_ID" \
             --source-root "$GITHUB_WORKSPACE"
+
+  environment_verification:
+    # Temporary E.5 integration probe; remove during E.6 activation.
+    name: Verify release environment token access (temporary)
+    if: ${{ inputs.environment_probe }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: release-publish
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+      security-events: read
+    steps:
+      - name: Verify read-only environment, branch policy, and approval access
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          if [ "$GITHUB_REPOSITORY" != "loxley/aerolatch" ] || [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "unexpected repository or ref identity" >&2
+            exit 1
+          fi
+          if [[ ! "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "unexpected workflow run identity" >&2
+            exit 1
+          fi
+          http_status=""
+          response_body=""
+          report() {
+            printf '%s\n' "$1"
+            printf '%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          get() {
+            local endpoint="$1" response status
+            if ! response="$(gh api --method GET --include "$endpoint" 2>/dev/null)"; then
+              status="$(printf '%s\n' "$response" | awk 'NR == 1 {print $2}')"
+              echo "GET $endpoint failed: HTTP ${status:-unavailable}" >&2
+              return 1
+            fi
+            status="$(printf '%s\n' "$response" | awk 'NR == 1 {print $2}')"
+            if [ "$status" != "200" ]; then
+              echo "GET $endpoint failed: HTTP ${status:-unexpected}" >&2
+              return 1
+            fi
+            http_status="$status"
+            response_body="$(printf '%s\n' "$response" | awk 'body {print} /^\r?$/ {body=1}')"
+          }
+          report "identity: repository=$GITHUB_REPOSITORY ref=$GITHUB_REF run_id=$GITHUB_RUN_ID"
+          get "/repos/loxley/aerolatch/environments/release-publish"
+          if ! jq -e '
+            .id == 31557730650 and
+            .name == "release-publish" and
+            .can_admins_bypass == false and
+            .deployment_branch_policy == {"protected_branches": false, "custom_branch_policies": true} and
+            (.protection_rules | type == "array" and length == 2) and
+            ([.protection_rules[].type] | sort == ["branch_policy", "required_reviewers"]) and
+            ([.protection_rules[] | select(.type == "required_reviewers")][0] |
+              .prevent_self_review == false and
+              (.reviewers | length == 1) and
+              .reviewers[0].type == "User" and
+              .reviewers[0].reviewer.id == 837283 and
+              .reviewers[0].reviewer.login == "loxley")
+          ' <<< "$response_body" >/dev/null; then
+            echo "unexpected release-publish environment response" >&2
+            exit 1
+          fi
+          report "environment: HTTP $http_status $(jq -r '
+            "id=\(.id) name=\(.name) can_admins_bypass=\(.can_admins_bypass)" +
+            " protection_rules=\([.protection_rules[].type] | sort | join(","))"
+          ' <<< "$response_body")"
+          get "/repos/loxley/aerolatch/environments/release-publish/deployment-branch-policies"
+          if ! jq -e '
+            .total_count == 1 and
+            (.branch_policies | type == "array" and length == 1) and
+            .branch_policies[0].id == 71921454 and
+            .branch_policies[0].type == "branch" and
+            .branch_policies[0].name == "main"
+          ' <<< "$response_body" >/dev/null; then
+            echo "unexpected deployment branch policy response" >&2
+            exit 1
+          fi
+          report "branch-policies: HTTP $http_status $(jq -r '
+            "total_count=\(.total_count) id=\(.branch_policies[0].id)" +
+            " type=\(.branch_policies[0].type) name=\(.branch_policies[0].name)"
+          ' <<< "$response_body")"
+          get "/repos/loxley/aerolatch/actions/runs/${GITHUB_RUN_ID}/approvals"
+          if ! jq -e '
+            type == "array" and length == 1 and
+            .[0].state == "approved" and
+            .[0].user.id == 837283 and
+            .[0].user.login == "loxley" and
+            (.[0].environments | type == "array" and length == 1) and
+            .[0].environments[0].id == 31557730650 and
+            .[0].environments[0].name == "release-publish" and
+            .[0].environments[0].can_admins_bypass == false
+          ' <<< "$response_body" >/dev/null; then
+            echo "unexpected workflow approval response" >&2
+            exit 1
+          fi
+          report "approvals: HTTP $http_status $(jq -r '
+            "count=1 state=\(.[0].state) user=\(.[0].user.login)(\(.[0].user.id))" +
+            " environment=\(.[0].environments[0].name)(\(.[0].environments[0].id))" +
+            " can_admins_bypass=\(.[0].environments[0].can_admins_bypass)"
+          ' <<< "$response_body")"

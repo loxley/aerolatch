@@ -4909,13 +4909,22 @@ def verify_publication_environment(
     if environment.get("deployment_branch_policy") != {"protected_branches": False, "custom_branch_policies": True}:
         raise EnvironmentGateError("publication environment must use custom main-only deployment branch policy")
     rules = environment.get("protection_rules")
-    if not isinstance(rules, list) or len(rules) != 1:
-        raise EnvironmentGateError("publication environment must have exactly one protection rule")
-    rule = _require_mapping(rules[0], "publication environment protection rule", EnvironmentGateError)
-    if not set(rule) <= {"id", "node_id", "type", "prevent_self_review", "reviewers"}:
-        raise EnvironmentGateError("publication environment has unexpected protection rule fields")
-    if rule.get("type") != "required_reviewers":
-        raise EnvironmentGateError("publication environment protection rule must be required_reviewers")
+    if not isinstance(rules, list) or len(rules) != 2:
+        raise EnvironmentGateError("publication environment must have exactly two protection rules")
+    rules_by_type: dict[str, dict[str, Any]] = {}
+    for item in rules:
+        rule = _require_mapping(item, "publication environment protection rule", EnvironmentGateError)
+        rule_type = rule.get("type")
+        if rule_type not in {"branch_policy", "required_reviewers"}:
+            raise EnvironmentGateError("publication environment has unexpected protection rule type")
+        if rule_type in rules_by_type:
+            raise EnvironmentGateError("publication environment has duplicate protection rules")
+        if not set(rule) <= {"id", "node_id", "type", "prevent_self_review", "reviewers"}:
+            raise EnvironmentGateError("publication environment has unexpected protection rule fields")
+        rules_by_type[rule_type] = rule
+    if set(rules_by_type) != {"branch_policy", "required_reviewers"}:
+        raise EnvironmentGateError("publication environment must have branch_policy and required_reviewers rules")
+    rule = rules_by_type["required_reviewers"]
     _require_bool_field(rule, "prevent_self_review", False, "publication environment protection rule", EnvironmentGateError)
     reviewers = rule.get("reviewers")
     if not isinstance(reviewers, list) or len(reviewers) != 1:

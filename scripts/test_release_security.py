@@ -43,6 +43,18 @@ APPROVED_PUBLISH_CONDITION = "    if: ${{ github.event_name == 'release' }}"
 APPROVED_DORMANT_COMMENT = "    # Dormant until a separately authorized protected activation PR."
 
 
+def workflow_job_block(workflow_text: str, job_name: str) -> str:
+    marker = f"\n  {job_name}:\n"
+    if workflow_text.count(marker) != 1:
+        return ""
+    start = workflow_text.index(marker) + 1
+    head = f"  {job_name}:\n"
+    tail = workflow_text[start + len(head):]
+    next_job = re.search(r"(?m)^  [a-z][a-z0-9_-]*:\s*$", tail)
+    end = start + len(head) + (next_job.start() if next_job else len(tail))
+    return workflow_text[start:end]
+
+
 def activation_contract_violations(workflow_text: str, script_text: str) -> list[str]:
     """Return deterministic E.3C activation-contract violations for workflow/script source."""
     errors: list[str] = []
@@ -66,7 +78,7 @@ def activation_contract_violations(workflow_text: str, script_text: str) -> list
     else:
         publish_index = workflow_text.index(publish_marker) + 1
         before_publish = workflow_text[:publish_index]
-        publish_block = workflow_text[publish_index:]
+        publish_block = workflow_job_block(workflow_text, "publish")
         write_lines = [
             line.strip()
             for line in workflow_text.splitlines()
@@ -1049,6 +1061,13 @@ def build_publication_fixture(tmp: Path, *, version: str = "v0.7.0"):
         "can_admins_bypass": False,
         "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
         "protection_rules": [
+            {
+                "id": 9,
+                "node_id": "branch-policy-node",
+                "prevent_self_review": None,
+                "reviewers": None,
+                "type": "branch_policy",
+            },
             {
                 "id": 10,
                 "node_id": "node",
@@ -2378,7 +2397,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
             self.assertEqual(text.count(f"  {job_name}:\n"), 1, job_name)
         publish_index = text.index("\n  publish:\n")
         before_publish = text[:publish_index]
-        publish_block = text[publish_index:]
+        publish_block = workflow_job_block(text, "publish")
         self.assertNotIn("contents: write", before_publish)
         self.assertNotIn("environment:", before_publish)
         self.assertEqual(text.count("contents: write"), 1)
@@ -2386,7 +2405,34 @@ class BuildManifestAndValidationTests(unittest.TestCase):
         self.assertIn(APPROVED_DORMANT_COMMENT, publish_block)
         self.assertRegex(publish_block, r"(?m)^    if: \$\{\{ github\.event_name == 'release' \}\}$")
         self.assertIn("    environment:\n      name: release-publish\n      deployment: false", publish_block)
-        self.assertEqual(text.count("environment:"), 1)
+        probe_block = workflow_job_block(text, "environment_verification")
+        self.assertTrue(probe_block)
+        self.assertEqual(text.count("\n    environment:\n"), 2)
+        self.assertEqual(text.count("  environment_verification:\n"), 1)
+        self.assertRegex(
+            text,
+            r"(?m)^      environment_probe:\n        description: .+\n        required: false\n        default: false\n        type: boolean\n",
+        )
+        self.assertIn("# Temporary E.5 integration probe; remove during E.6 activation.", probe_block)
+        self.assertRegex(probe_block, r"(?m)^    if: \$\{\{ inputs\.environment_probe \}\}$")
+        self.assertIn("    environment:\n      name: release-publish\n      deployment: false", probe_block)
+        self.assertIn(
+            "    permissions:\n      contents: read\n      actions: read\n      security-events: read\n",
+            probe_block,
+        )
+        self.assertNotIn("contents: write", probe_block)
+        self.assertEqual(probe_block.count("gh api"), 1)
+        self.assertIn("gh api --method GET --include", probe_block)
+        for method in ("POST", "PATCH", "PUT", "DELETE"):
+            self.assertNotIn(f"--method {method}", probe_block)
+        self.assertIn('get "/repos/loxley/aerolatch/environments/release-publish"', probe_block)
+        self.assertIn(
+            'get "/repos/loxley/aerolatch/environments/release-publish/deployment-branch-policies"',
+            probe_block,
+        )
+        self.assertIn('get "/repos/loxley/aerolatch/actions/runs/${GITHUB_RUN_ID}/approvals"', probe_block)
+        self.assertIn('GITHUB_TOKEN: ${{ github.token }}', probe_block)
+        self.assertNotIn("needs.environment_verification", text)
         # All executable jobs are read-only; only the dormant publish job has write.
         for job_name in ("preflight", "build", "validate", "prepare"):
             start = text.index(f"\n  {job_name}:\n")
@@ -2856,33 +2902,57 @@ class PublicationTests(unittest.TestCase):
             ),
             ("no_rules", lambda r: r[env_path].__setitem__("protection_rules", [])),
             (
+                "missing_branch_policy",
+                lambda r: r[env_path].__setitem__("protection_rules", r[env_path]["protection_rules"][1:]),
+            ),
+            (
+                "missing_required_reviewers",
+                lambda r: r[env_path].__setitem__("protection_rules", r[env_path]["protection_rules"][:1]),
+            ),
+            (
+                "duplicate_branch_policy",
+                lambda r: r[env_path]["protection_rules"].append(copy.deepcopy(r[env_path]["protection_rules"][0])),
+            ),
+            (
+                "duplicate_required_reviewers",
+                lambda r: r[env_path]["protection_rules"].append(copy.deepcopy(r[env_path]["protection_rules"][1])),
+            ),
+            (
                 "wait_timer",
                 lambda r: r[env_path]["protection_rules"].append({"id": 2, "type": "wait_timer", "wait_timer": 1}),
             ),
-            ("wrong_rule_type", lambda r: r[env_path]["protection_rules"][0].__setitem__("type", "wait_timer")),
+            ("wrong_rule_type", lambda r: r[env_path]["protection_rules"][1].__setitem__("type", "wait_timer")),
             (
-                "unexpected_rule_field",
+                "branch_policy_wrong_type",
+                lambda r: r[env_path]["protection_rules"][0].__setitem__("type", "wait_timer"),
+            ),
+            (
+                "branch_policy_unexpected_field",
                 lambda r: r[env_path]["protection_rules"][0].__setitem__("wait_timer", 5),
             ),
             (
+                "unexpected_rule_field",
+                lambda r: r[env_path]["protection_rules"][1].__setitem__("wait_timer", 5),
+            ),
+            (
                 "self_review",
-                lambda r: r[env_path]["protection_rules"][0].__setitem__("prevent_self_review", True),
+                lambda r: r[env_path]["protection_rules"][1].__setitem__("prevent_self_review", True),
             ),
             (
                 "reviewer_missing",
-                lambda r: r[env_path]["protection_rules"][0].__setitem__("reviewers", []),
+                lambda r: r[env_path]["protection_rules"][1].__setitem__("reviewers", []),
             ),
             (
                 "reviewer_wrong_id",
-                lambda r: r[env_path]["protection_rules"][0]["reviewers"][0]["reviewer"].__setitem__("id", 1),
+                lambda r: r[env_path]["protection_rules"][1]["reviewers"][0]["reviewer"].__setitem__("id", 1),
             ),
             (
                 "reviewer_wrong_login",
-                lambda r: r[env_path]["protection_rules"][0]["reviewers"][0]["reviewer"].__setitem__("login", "other"),
+                lambda r: r[env_path]["protection_rules"][1]["reviewers"][0]["reviewer"].__setitem__("login", "other"),
             ),
             (
                 "reviewer_team",
-                lambda r: r[env_path]["protection_rules"][0]["reviewers"][0].__setitem__("type", "Team"),
+                lambda r: r[env_path]["protection_rules"][1]["reviewers"][0].__setitem__("type", "Team"),
             ),
             ("policies_missing", drop(policies_path)),
             ("policies_zero", lambda r: r[policies_path].__setitem__("total_count", 0)),
@@ -2932,6 +3002,16 @@ class PublicationTests(unittest.TestCase):
         )
         self.assertEqual(valid["environment"]["id"], fixture["environment_id"])
         self.assertEqual(valid["approval"]["state"], "approved")
+        reversed_routes = copy.deepcopy(base_routes)
+        reversed_routes[env_path]["protection_rules"].reverse()
+        valid_reversed = rs.verify_publication_environment(
+            FakeGitHubClient(reversed_routes),
+            run_id=123456,
+            expected_environment_id=fixture["environment_id"],
+            now_fn=lambda: NOW,
+        )
+        self.assertEqual(valid_reversed["environment"]["id"], fixture["environment_id"])
+        self.assertEqual(valid_reversed["approval"]["state"], "approved")
 
     def test_freshness_boundaries_and_expired_artifacts(self):
         fixture = build_publication_fixture(self.root)
