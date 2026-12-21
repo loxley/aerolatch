@@ -79,6 +79,13 @@ func TestNearbyLayoutsAndHistoricalResults(t *testing.T) {
 			t.Errorf("aircraft missing at %v: %s", size, view)
 		}
 	}
+	m = updateNearby(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	footerView := ansi.Strip(m.View())
+	for _, want := range []string{"ADSB.fi https://adsb.fi", "Open-Meteo https://open-meteo.com", "GeoNames"} {
+		if !strings.Contains(footerView, want) {
+			t.Errorf("nearby footer missing %q: %s", want, footerView)
+		}
+	}
 	s.Status, s.Error, s.LastObserved, s.Aircraft = "retrying", "rate limited", s.Aircraft, nil
 	m = updateNearby(m, nearbyMsg(s))
 	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyEnter})

@@ -328,7 +328,7 @@ func (m nearbyModel) View() string {
 		attribution += " https://adsb.fi"
 	}
 	if s.Location.Source == "city" {
-		attribution += " · Location: Open-Meteo / GeoNames"
+		attribution += " · Open-Meteo https://open-meteo.com / GeoNames"
 	}
 	keys := "↑↓ select · Enter track · ? help · q / Ctrl+C quit"
 	if m.detailDisabled {
