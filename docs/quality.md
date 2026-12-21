@@ -61,7 +61,7 @@ The baseline is a ratchet:
   new-package minimum, updates the measured percentage and package list, and
   refuses to lower the floor or thresholds.
 - CI never commits baseline changes automatically and CI workflows are
-  read-only; the activation-disabled release-publication scaffold is described
+  read-only; the protected manual release-publication workflow is described
   separately below. Baseline updates are normal reviewed commits.
 
 There is one documented narrow zizmor rule ignore in `.github/zizmor.yml`:
@@ -206,11 +206,13 @@ CLI/output compatibility rules and limitations are in
   `main`, which recognizes only the original four paths; expanded workflow
   allowlists remain compatible with valid outputs from that original policy.
   The expanded nine-path policy became authoritative after that pull request
-  merged. The QA-GO-01E.3B validation workflow and QA-GO-01E.3C
-  activation-disabled publication scaffold/security scripts/tests are
-  implemented under this policy; active publication, tag rulesets, protected
-  release environment integration, legacy workflow retirement, and historical
-  release eligibility remain separate later work.
+  merged. The QA-GO-01E.3B validation workflow, QA-GO-01E.3C publication
+  scaffold and QA-GO-01E.6 protected manual activation are implemented under
+  this policy. Publication is manual-dispatch only from `main` with
+  `release-publish` environment approval and committed activation and
+  environment-identity guards; the legacy `release.yml` workflow is disabled in
+  repository settings, the `release-tag-immutability` ruleset is active, and
+  historical release eligibility remains a documented limitation.
 
 Run the policy gate unit tests locally (offline fixtures using the local Go
 parser and isolated shell fixtures for trusted extraction, no-fallback rejection
@@ -249,26 +251,32 @@ The `quality` job also runs:
 - mandatory unit tests, race detection, and cross-package coverage
 - the PTY smoke suite
 
-## Release validation and activation-disabled publication scaffold
+## Protected manual release validation and publication
 
 `.github/workflows/release-publish.yml` is a manual `workflow_dispatch`-only
 workflow with a required `version` input and five jobs: `preflight`, `build`,
 `validate`, `prepare`, and `publish`. The first four executable jobs are
-read-only. The dormant `publish` job is the only job allowed to declare
-`contents: write`; it directly references the protected `release-publish`
-environment with `deployment: false` and has the exact condition
-`if: ${{ github.event_name == 'release' }}`. That condition and the exact
-`workflow_dispatch`-only trigger set are mutually exclusive, so publication
-cannot execute under any supported dispatch, ref or input. In addition, the
-Python implementation independently requires
-`PUBLICATION_ACTIVATION_ENABLED = False` and an unconfigured placeholder
-`PUBLICATION_ENVIRONMENT_ID = None`; publication rejects before constructing a
-mutation-capable API client or making requests. No dispatch input, repository
-variable, secret, environment variable, CLI flag or runtime parameter can
-activate publication; activation requires a committed protected workflow change
-plus the independent Python and environment-identity activation changes in a
-separate protected PR. No production publication capability is active, and the
-legacy `.github/workflows/release.yml` remains active and unchanged.
+read-only. The active `publish` job is the only job allowed to declare
+`contents: write`; it requires successful completion of all four prerequisite
+jobs, directly references the protected `release-publish` environment with
+`deployment: false`, and has the exact condition
+`if: ${{ github.event_name == 'workflow_dispatch' }}`. The trigger set remains
+exactly `workflow_dispatch`, so publication is manual-dispatch only and never
+runs automatically on push, tag creation, schedule or pull requests. The
+committed Python guards require `PUBLICATION_ACTIVATION_ENABLED = True` and
+`PUBLICATION_ENVIRONMENT_ID = 31557730650` (environment `release-publish`,
+reviewer `loxley`/`837283`), and every publication request still executes all
+identity, eligibility, freshness, environment, approval, artifact and binding
+verification fail-closed. Maintainer approval of the environment gate is
+required for each publish run; single-maintainer approval is a single-person
+action, not independent dual control. The existing
+`release-tag-immutability` tag ruleset (all tags, deletion/update/non-fast-forward
+restrictions, no bypass; creation intentionally unrestricted) is active. The
+legacy `.github/workflows/release.yml` file remains in the repository but the
+legacy `Release` workflow is disabled (`disabled_manually`). Immutable releases
+are not enabled. Existing published artifacts, including the `v0.6.0` Windows
+binaries, are not remediated and require replacement through a new validated
+release.
 
 - **Request and evidence gating.** Only `workflow_dispatch` from
   `refs/heads/main` for the exact repository/workflow path, current `main`
@@ -366,16 +374,21 @@ legacy `.github/workflows/release.yml` remains active and unchanged.
   modification timestamp, and exact seven prospective asset names/sizes/hashes.
   `prepare` writes the binding digest into a sanitized maintainer summary and
   job output; it performs no mutation and has no environment reference.
-- **Dormant publication state machine.** If separately activated by a protected
-  PR, the privileged `publish` job must verify exact environment identity
-  (`release-publish`, committed numeric ID), reviewer `loxley` (User ID
-  `837283`), `prevent_self_review=false`, `can_admins_bypass=false`, exactly one
+- **Privileged publication state machine.** The active `publish` job verifies
+  exact environment identity (`release-publish`, committed numeric ID
+  `31557730650`), reviewer `loxley` (User ID `837283`),
+  `prevent_self_review=false`, `can_admins_bypass=false`, exactly one
   required-reviewer rule, exact main-only custom deployment branch policy with
-  no tag/wildcard policy, and the exact run approval record. It rechecks
-  environment/approval, current main/tree, production CI/CodeQL, version/tag/
-  release conflicts, validation age `<=24h`, database age `<=7 days`, artifact
-  non-expiration and binding digest after approval and before mutation/final
-  publication. Publication uses only the exact validated asset bytes: explicit
+  no tag/wildcard policy, and the exact run approval record. QA-GO-01E.5C
+  controlled hosted validation run `50791822479` confirmed that the actual
+  workflow `GITHUB_TOKEN` with read-only `actions: read`, `contents: read` and
+  `security-events: read` can GET the environment metadata, branch-policy and
+  run-approval endpoints (all HTTP 200); the temporary probe was removed during
+  E.6 activation. Write-capable hosted publication remains unobserved until the
+  first separately authorized release. It rechecks environment/approval,
+  current main/tree, production CI/CodeQL, version/tag/release conflicts,
+  validation age `<=24h`, database age `<=7 days`, artifact non-expiration and
+  binding digest after approval and before mutation/final publication. Publication uses only the exact validated asset bytes: explicit
   lightweight tag at exact source SHA, draft release with validated title/body/
   prerelease/`make_latest`, sequential seven-asset upload with exact size/state/
   `sha256:` digest verification, complete draft inventory verification, final
@@ -450,9 +463,11 @@ installs the validated exact minimum and asserts `GOTOOLCHAIN=local` and actual
 symbol findings while preserving non-reachable package/module findings in
 reports and artifacts. Source scanning is not native execution or
 release-binary vulnerability validation. Manual release binary validation is
-implemented separately; its publication scaffold remains activation-disabled and
-does not publish or resolve legacy historical-tag eligibility. Historical
-release eligibility remains separate later QA-GO-01E work.
+implemented separately; protected manual release publication is implemented in
+the manual release workflow and does not resolve legacy historical-tag
+eligibility. Historical release eligibility remains a documented limitation, and
+existing published artifacts, including the `v0.6.0` Windows binaries, require
+replacement through a new validated release.
 See [docs/releases.md](releases.md#go-version-policy-enforcement) for the
 authoritative toolchain, authorization and limitation policy.
 

@@ -751,21 +751,27 @@ security job and CI aggregation, while non-reachable package/module findings are
 preserved and reported as informational in per-target reports and artifacts.
 The CI workflow also validates the release target matrix against
 `.goreleaser.yaml`; this source scanning is not release-binary validation.
-QA-GO-01E.3B/3C provide a manual `workflow_dispatch` workflow with read-only
-preflight, build-once GoReleaser packaging, strict archive/executable and
-six-target binary `govulncheck v1.11.0` validation, retained preflight/validation
-evidence with sanitized job summaries, and a read-only canonical publication
-binding step. Any binary finding blocks validation even if the scanner exits 0.
-The scaffold includes a dormant `publish` job with `contents: write` and direct
-`release-publish` environment reference. Publication is disabled because the
-workflow trigger set is exactly `workflow_dispatch` while the publish condition
-is exactly `github.event_name == 'release'`; these are mutually exclusive, and
-the job is independently guarded by committed
-`PUBLICATION_ACTIVATION_ENABLED = False` and unconfigured environment identity.
-No dispatch input, repository variable, secret, environment variable or runtime
-flag can activate publication. No publication capability is active, the legacy
-tag-triggered release workflow remains unchanged, and existing `v0.6.0`
-artifacts are not remediated. Coverage gates enforce an overall threshold/ratchet,
+The protected manual `Release validation` workflow is dispatched from `main`
+with a required canonical SemVer `version` input and requires maintainer
+approval of the `release-publish` environment. It performs read-only preflight
+gating, build-once GoReleaser packaging, strict archive/executable and
+six-target binary `govulncheck v1.11.0` validation, retains preflight/validation
+evidence with sanitized job summaries, prepares the read-only canonical
+publication binding, and conditionally runs a privileged `publish` job that
+creates the tag/release from the exact verified artifacts. Any binary finding
+blocks validation even if the scanner exits 0. Only `publish` may declare
+`contents: write`, and all prerequisite jobs must succeed before it runs.
+Publication is manual-dispatch only; it never runs automatically on push, tag
+creation, schedule or pull requests, and single-maintainer environment approval
+is not independent dual control. Fail-closed publication stops on partial or
+ambiguous remote state and performs no automatic retry, overwrite, force-update,
+deletion or destructive recovery. The `release-tag-immutability` ruleset is
+active (creation remains intentionally unrestricted), immutable releases are not
+enabled, and the legacy tag-triggered `release.yml` workflow is disabled in
+repository settings while its file remains in the repository. Existing `v0.6.0`
+artifacts, including Windows binaries, are not remediated and require
+replacement through a new validated release. Coverage gates enforce an overall
+threshold/ratchet,
 80% changed-line coverage, and 80% for new coverable packages; CodeQL performs
 Go code scanning with merge protection for high/critical findings. Tests and CLI
 smoke checks run on Linux, macOS, and Windows using the latest stable Go; a
@@ -789,7 +795,8 @@ Pullfrog reviews human pull requests.
 
 See [quality gates and local validation](docs/quality.md) and
 [release instructions and local packaging checks](docs/releases.md).
-The release validation/publication scaffold does not activate publication,
-create tags or releases, configure tag rulesets or protected environments,
-retire the legacy release workflow, or resolve historical release eligibility;
-those remain future work and activation requires a separate protected PR.
+The release publication workflow is manual-dispatch only from `main` with
+maintainer environment approval; it does not publish automatically on push, tag
+creation, schedule or pull requests, and it does not resolve legacy historical
+release eligibility. Existing published artifacts, including `v0.6.0` Windows
+binaries, require replacement through a new validated release.

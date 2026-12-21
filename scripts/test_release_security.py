@@ -39,24 +39,18 @@ SOURCE_TREE = "8506b350845b9d80ce54ddf512ec3950002be8ac"
 DEFAULT_DB_MODIFIED = "2026-12-16T21:59:06Z"
 ARTIFACT_EXPIRES = "2026-12-27T20:52:31Z"
 
-APPROVED_PUBLISH_CONDITION = "    if: ${{ github.event_name == 'release' }}"
-APPROVED_DORMANT_COMMENT = "    # Dormant until a separately authorized protected activation PR."
-
-
-def workflow_job_block(workflow_text: str, job_name: str) -> str:
-    marker = f"\n  {job_name}:\n"
-    if workflow_text.count(marker) != 1:
-        return ""
-    start = workflow_text.index(marker) + 1
-    head = f"  {job_name}:\n"
-    tail = workflow_text[start + len(head):]
-    next_job = re.search(r"(?m)^  [a-z][a-z0-9_-]*:\s*$", tail)
-    end = start + len(head) + (next_job.start() if next_job else len(tail))
-    return workflow_text[start:end]
+APPROVED_PUBLISH_CONDITION = "    if: ${{ github.event_name == 'workflow_dispatch' }}"
+APPROVED_PUBLISH_NEEDS = (
+    "    needs:\n"
+    "      - preflight\n"
+    "      - build\n"
+    "      - validate\n"
+    "      - prepare\n"
+)
 
 
 def activation_contract_violations(workflow_text: str, script_text: str) -> list[str]:
-    """Return deterministic E.3C activation-contract violations for workflow/script source."""
+    """Return deterministic activation-contract violations for workflow/script source."""
     errors: list[str] = []
     on_match = re.search(
         r"(?ms)^on:\n(.*?)^[A-Za-z_][A-Za-z0-9_-]*:\s*$",
@@ -78,7 +72,7 @@ def activation_contract_violations(workflow_text: str, script_text: str) -> list
     else:
         publish_index = workflow_text.index(publish_marker) + 1
         before_publish = workflow_text[:publish_index]
-        publish_block = workflow_job_block(workflow_text, "publish")
+        publish_block = workflow_text[publish_index:]
         write_lines = [
             line.strip()
             for line in workflow_text.splitlines()
@@ -94,19 +88,19 @@ def activation_contract_violations(workflow_text: str, script_text: str) -> list
             errors.append("publish must directly reference exactly one environment")
         if "    environment:\n      name: release-publish\n      deployment: false" not in publish_block:
             errors.append("publish must directly reference release-publish with deployment: false")
+        if APPROVED_PUBLISH_NEEDS not in publish_block:
+            errors.append("publish must require preflight, build, validate, and prepare")
         condition_lines = [line for line in publish_block.splitlines() if line.startswith("    if:")]
         if condition_lines != [APPROVED_PUBLISH_CONDITION]:
             errors.append(f"publish condition must be exactly {APPROVED_PUBLISH_CONDITION!r}, got {condition_lines!r}")
-        if APPROVED_DORMANT_COMMENT not in publish_block:
-            errors.append("publish dormant-activation comment is missing")
     activation_assignments = re.findall(r"(?m)^PUBLICATION_ACTIVATION_ENABLED\s*=.*$", script_text)
-    if activation_assignments != ["PUBLICATION_ACTIVATION_ENABLED = False"]:
-        errors.append(f"publication activation guard must remain committed false, got {activation_assignments!r}")
+    if activation_assignments != ["PUBLICATION_ACTIVATION_ENABLED = True"]:
+        errors.append(f"publication activation guard must be committed true, got {activation_assignments!r}")
     env_assignments = re.findall(
         r"(?m)^PUBLICATION_ENVIRONMENT_ID(?:\s*:[^=\n]+)?\s*=.*$", script_text
     )
-    if env_assignments != ["PUBLICATION_ENVIRONMENT_ID: int | None = None"]:
-        errors.append(f"publication environment ID must remain deliberately unconfigured, got {env_assignments!r}")
+    if env_assignments != ["PUBLICATION_ENVIRONMENT_ID: int | None = 31557730650"]:
+        errors.append(f"publication environment ID must be configured for release-publish, got {env_assignments!r}")
     return errors
 
 
@@ -2373,7 +2367,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
 
     def test_workflow_contract_validation_only_read_only_and_pinned(self):
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertRegex(text, r"(?m)^on:\n  workflow_dispatch:")
+        self.assertRegex(text, r"(?m)^on:\n  workflow_dispatch:\n    inputs:\n      version:")
         for forbidden in (
             "  release:",
             "  workflow_call:",
@@ -2388,6 +2382,8 @@ class BuildManifestAndValidationTests(unittest.TestCase):
         self.assertNotIn("gh release", text)
         self.assertNotIn("vars.", text)
         self.assertNotIn("secrets.", text)
+        self.assertNotIn("environment_probe", text)
+        self.assertNotIn("environment_verification", text)
         self.assertNotIn("goreleaser release --clean --skip=publish", text.split("jobs:")[0])
         self.assertIn("cancel-in-progress: false", text)
         self.assertIn("retention-days: 7", text)
@@ -2397,43 +2393,17 @@ class BuildManifestAndValidationTests(unittest.TestCase):
             self.assertEqual(text.count(f"  {job_name}:\n"), 1, job_name)
         publish_index = text.index("\n  publish:\n")
         before_publish = text[:publish_index]
-        publish_block = workflow_job_block(text, "publish")
+        publish_block = text[publish_index:]
         self.assertNotIn("contents: write", before_publish)
         self.assertNotIn("environment:", before_publish)
         self.assertEqual(text.count("contents: write"), 1)
         self.assertIn("contents: write", publish_block)
-        self.assertIn(APPROVED_DORMANT_COMMENT, publish_block)
-        self.assertRegex(publish_block, r"(?m)^    if: \$\{\{ github\.event_name == 'release' \}\}$")
+        self.assertIn("    name: Publish validated release\n", publish_block)
+        self.assertIn(APPROVED_PUBLISH_NEEDS, publish_block)
+        self.assertRegex(publish_block, r"(?m)^    if: \$\{\{ github\.event_name == 'workflow_dispatch' \}\}$")
         self.assertIn("    environment:\n      name: release-publish\n      deployment: false", publish_block)
-        probe_block = workflow_job_block(text, "environment_verification")
-        self.assertTrue(probe_block)
-        self.assertEqual(text.count("\n    environment:\n"), 2)
-        self.assertEqual(text.count("  environment_verification:\n"), 1)
-        self.assertRegex(
-            text,
-            r"(?m)^      environment_probe:\n        description: .+\n        required: false\n        default: false\n        type: boolean\n",
-        )
-        self.assertIn("# Temporary E.5 integration probe; remove during E.6 activation.", probe_block)
-        self.assertRegex(probe_block, r"(?m)^    if: \$\{\{ inputs\.environment_probe \}\}$")
-        self.assertIn("    environment:\n      name: release-publish\n      deployment: false", probe_block)
-        self.assertIn(
-            "    permissions:\n      contents: read\n      actions: read\n      security-events: read\n",
-            probe_block,
-        )
-        self.assertNotIn("contents: write", probe_block)
-        self.assertEqual(probe_block.count("gh api"), 1)
-        self.assertIn("gh api --method GET --include", probe_block)
-        for method in ("POST", "PATCH", "PUT", "DELETE"):
-            self.assertNotIn(f"--method {method}", probe_block)
-        self.assertIn('get "/repos/loxley/aerolatch/environments/release-publish"', probe_block)
-        self.assertIn(
-            'get "/repos/loxley/aerolatch/environments/release-publish/deployment-branch-policies"',
-            probe_block,
-        )
-        self.assertIn('get "/repos/loxley/aerolatch/actions/runs/${GITHUB_RUN_ID}/approvals"', probe_block)
-        self.assertIn('GITHUB_TOKEN: ${{ github.token }}', probe_block)
-        self.assertNotIn("needs.environment_verification", text)
-        # All executable jobs are read-only; only the dormant publish job has write.
+        self.assertEqual(text.count("environment:"), 1)
+        # All executable jobs are read-only; only the active publish job has write.
         for job_name in ("preflight", "build", "validate", "prepare"):
             start = text.index(f"\n  {job_name}:\n")
             next_marker = min(
@@ -2452,8 +2422,8 @@ class BuildManifestAndValidationTests(unittest.TestCase):
         # Independent committed Python activation and environment identity guards.
         script_text = (REPO_ROOT / "scripts" / "release_security.py").read_text(encoding="utf-8")
         self.assertEqual(activation_contract_violations(text, script_text), [])
-        self.assertFalse(rs.PUBLICATION_ACTIVATION_ENABLED)
-        self.assertIsNone(rs.PUBLICATION_ENVIRONMENT_ID)
+        self.assertTrue(rs.PUBLICATION_ACTIVATION_ENABLED)
+        self.assertEqual(rs.PUBLICATION_ENVIRONMENT_ID, 31557730650)
 
     def test_workflow_contract_rejects_activation_scope_mutations(self):
         text = WORKFLOW.read_text(encoding="utf-8")
@@ -2478,17 +2448,22 @@ class BuildManifestAndValidationTests(unittest.TestCase):
             "condition_removed": "",
             "condition_replaced": "    if: ${{ github.repository == 'loxley/aerolatch' }}\n",
             "condition_literal_false": "    if: ${{ false }}\n",
-            "condition_inputs": "    if: ${{ github.event_name == 'release' && inputs.version != '' }}\n",
-            "condition_vars": "    if: ${{ github.event_name == 'release' && vars.PUBLISH_ENABLED == 'true' }}\n",
-            "condition_secrets": "    if: ${{ github.event_name == 'release' && secrets.PUBLISH_ENABLED == 'true' }}\n",
-            "condition_env": "    if: ${{ github.event_name == 'release' && env.PUBLISH_ENABLED == 'true' }}\n",
-            "condition_trailing_comment": "    if: ${{ github.event_name == 'release' }} # extra\n",
+            "condition_release_event": "    if: ${{ github.event_name == 'release' }}\n",
+            "condition_inputs": "    if: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' }}\n",
+            "condition_vars": "    if: ${{ github.event_name == 'workflow_dispatch' && vars.PUBLISH_ENABLED == 'true' }}\n",
+            "condition_secrets": "    if: ${{ github.event_name == 'workflow_dispatch' && secrets.PUBLISH_ENABLED == 'true' }}\n",
+            "condition_env": "    if: ${{ github.event_name == 'workflow_dispatch' && env.PUBLISH_ENABLED == 'true' }}\n",
+            "condition_trailing_comment": "    if: ${{ github.event_name == 'workflow_dispatch' }} # extra\n",
         }
         for label, replacement in condition_mutations.items():
             with self.subTest(label=label):
                 mutated = text.replace(condition_line, replacement, 1)
                 self.assertNotEqual(mutated, text)
                 self.assertTrue(activation_contract_violations(mutated, script_text))
+        self.assertIn(APPROVED_PUBLISH_NEEDS, text)
+        mutated_needs = text.replace(APPROVED_PUBLISH_NEEDS, APPROVED_PUBLISH_NEEDS.replace("      - prepare\n", ""), 1)
+        self.assertNotEqual(mutated_needs, text)
+        self.assertTrue(activation_contract_violations(mutated_needs, script_text))
         prepare_block = (
             "  prepare:\n"
             "    name: Prepare publication authorization binding\n"
@@ -2507,12 +2482,17 @@ class BuildManifestAndValidationTests(unittest.TestCase):
         self.assertTrue(activation_contract_violations(mutated_prepare, script_text))
         self.assertTrue(
             activation_contract_violations(
-                text, script_text.replace("PUBLICATION_ACTIVATION_ENABLED = False", "PUBLICATION_ACTIVATION_ENABLED = True", 1)
+                text, script_text.replace("PUBLICATION_ACTIVATION_ENABLED = True", "PUBLICATION_ACTIVATION_ENABLED = False", 1)
             )
         )
         self.assertTrue(
             activation_contract_violations(
-                text, script_text.replace("PUBLICATION_ENVIRONMENT_ID: int | None = None", "PUBLICATION_ENVIRONMENT_ID: int | None = 777001", 1)
+                text, script_text.replace("PUBLICATION_ENVIRONMENT_ID: int | None = 31557730650", "PUBLICATION_ENVIRONMENT_ID: int | None = None", 1)
+            )
+        )
+        self.assertTrue(
+            activation_contract_violations(
+                text, script_text.replace("PUBLICATION_ENVIRONMENT_ID: int | None = 31557730650", "PUBLICATION_ENVIRONMENT_ID: int | None = 777001", 1)
             )
         )
 
@@ -2625,17 +2605,15 @@ class PublicationTests(unittest.TestCase):
 
     def test_activation_guards_reject_before_client_or_requests(self):
         client = mock.Mock()
-        with self.assertRaises(rs.ActivationError):
-            rs.require_publication_activation()
-        with mock.patch.object(rs, "PUBLICATION_ACTIVATION_ENABLED", True), mock.patch.object(
-            rs, "PUBLICATION_ENVIRONMENT_ID", None
-        ):
+        self.assertEqual(rs.require_publication_activation(), 31557730650)
+        with mock.patch.object(rs, "PUBLICATION_ACTIVATION_ENABLED", False):
+            with self.assertRaises(rs.ActivationError):
+                rs.require_publication_activation()
+        with mock.patch.object(rs, "PUBLICATION_ENVIRONMENT_ID", None):
             with self.assertRaises(rs.ActivationError):
                 rs.require_publication_activation()
         for bad_id in (0, -1, True, "123"):
-            with mock.patch.object(rs, "PUBLICATION_ACTIVATION_ENABLED", True), mock.patch.object(
-                rs, "PUBLICATION_ENVIRONMENT_ID", bad_id
-            ):
+            with mock.patch.object(rs, "PUBLICATION_ENVIRONMENT_ID", bad_id):
                 with self.assertRaises(rs.ActivationError):
                     rs.require_publication_activation()
         argv = [
@@ -2682,36 +2660,37 @@ class PublicationTests(unittest.TestCase):
             str(self.root),
         ]
         stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch.object(rs, "_build_client_from_env", side_effect=AssertionError("client constructed")), mock.patch.object(
-            sys, "stdout", stdout
-        ), mock.patch.object(sys, "stderr", stderr):
+        with mock.patch.object(rs, "PUBLICATION_ACTIVATION_ENABLED", False), mock.patch.object(
+            rs, "_build_client_from_env", side_effect=AssertionError("client constructed")
+        ), mock.patch.object(sys, "stdout", stdout), mock.patch.object(sys, "stderr", stderr):
             code = rs.main(argv)
         self.assertEqual(code, 1)
         self.assertIn("FAIL_ACTIVATION", stderr.getvalue())
-        with self.assertRaises(rs.ActivationError):
-            rs.publish_release_artifact(
-                client=client,
-                source_root=self.root,
-                version="v0.7.0",
-                source_commit="a" * 40,
-                source_tree="b" * 40,
-                run_id=1,
-                run_attempt=1,
-                preflight_artifact_id=1,
-                preflight_artifact_digest="sha256:" + "1" * 64,
-                preflight_manifest_sha256="2" * 64,
-                build_artifact_id=1,
-                build_artifact_digest="sha256:" + "3" * 64,
-                build_manifest_sha256="4" * 64,
-                validation_artifact_id=1,
-                validation_artifact_digest="sha256:" + "5" * 64,
-                validation_manifest_sha256="6" * 64,
-                authorization_binding_sha256="7" * 64,
-                expected_ci_run_id=1,
-                expected_ci_run_attempt=1,
-                expected_codeql_run_id=1,
-                expected_codeql_analysis_id=1,
-            )
+        with mock.patch.object(rs, "PUBLICATION_ACTIVATION_ENABLED", False):
+            with self.assertRaises(rs.ActivationError):
+                rs.publish_release_artifact(
+                    client=client,
+                    source_root=self.root,
+                    version="v0.7.0",
+                    source_commit="a" * 40,
+                    source_tree="b" * 40,
+                    run_id=1,
+                    run_attempt=1,
+                    preflight_artifact_id=1,
+                    preflight_artifact_digest="sha256:" + "1" * 64,
+                    preflight_manifest_sha256="2" * 64,
+                    build_artifact_id=1,
+                    build_artifact_digest="sha256:" + "3" * 64,
+                    build_manifest_sha256="4" * 64,
+                    validation_artifact_id=1,
+                    validation_artifact_digest="sha256:" + "5" * 64,
+                    validation_manifest_sha256="6" * 64,
+                    authorization_binding_sha256="7" * 64,
+                    expected_ci_run_id=1,
+                    expected_ci_run_attempt=1,
+                    expected_codeql_run_id=1,
+                    expected_codeql_analysis_id=1,
+                )
         client.get_json.assert_not_called()
         client.create_tag_ref.assert_not_called()
 
@@ -2753,7 +2732,11 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("Evidence expires", summary)
         self.assertIn("## Publication authorization preparation", summary)
         self.assertIn(fixture["binding_sha"], summary)
-        self.assertIn("disabled in committed source", summary)
+        self.assertIn(
+            "Publication activation: <code>enabled for manual dispatch with release-publish approval</code>",
+            summary,
+        )
+        self.assertNotIn("disabled in committed source", summary)
         malicious = {
             "release": {"tag": "v1.0.0\n<script>alert(1)</script>", "prerelease": True},
             "source": {"commit_sha": "a" * 40, "tree_sha": "b" * 40},
