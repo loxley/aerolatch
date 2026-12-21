@@ -259,9 +259,10 @@ unresolved and is retained for later QA-GO-01E work. The legacy tag-triggered
 `release.yml` workflow remains active; tag rulesets, protected release
 environment design, legacy workflow retirement and publication integration are
 still separate blockers. Protected-path authorization covers the release
-workflow and release configuration surfaces, while QA-GO-01E.3B adds only an
-activation-disabled publication scaffold and does not enforce historical-tag
-eligibility or remediate existing published artifacts (including `v0.6.0` binaries).
+workflow and release configuration surfaces, while QA-GO-01E.3B adds the
+validation workflow and QA-GO-01E.3C adds only an activation-disabled
+publication scaffold; neither enforces historical-tag eligibility or remediates
+existing published artifacts (including `v0.6.0` binaries).
 
 ## Release validation and activation-disabled publication scaffold
 

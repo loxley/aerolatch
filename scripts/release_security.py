@@ -3415,6 +3415,7 @@ def validate_release_artifact(
                     source_tree=source_tree,
                     semver=semver,
                     work_dir=tmp_root / "preflight",
+                    now_fn=now_fn,
                 )
                 preflight_output = output_dir / PREFLIGHT_EVIDENCE_FILENAME
                 preflight_output.write_bytes(preflight_result["bytes"])
@@ -5605,7 +5606,12 @@ def publish_release_artifact(
         result["error"] = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
         observed = _observe_tag_state(client, semver.tag, source_commit)
         result["observed_remote_state"] = {"tag": observed}
-        result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE if observed.get("present") else PUBLICATION_STATE_FAILED_BEFORE_REMOTE
+        if observed.get("present") is True:
+            result["state"] = PUBLICATION_STATE_PARTIAL_REMOTE
+        elif observed.get("known") is False:
+            result["state"] = PUBLICATION_STATE_OUTCOME_UNKNOWN
+        else:
+            result["state"] = PUBLICATION_STATE_FAILED_BEFORE_REMOTE
         result["published"] = False
         return finish(1)
     except Exception as exc:

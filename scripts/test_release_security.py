@@ -758,6 +758,7 @@ class PublicationFakeClient(FakeGitHubClient):
         super().__init__(routes, artifacts=artifacts)
         self.mutations: list[tuple[str, object]] = []
         self.tag_create_mode = "create"
+        self.tag_read_mode = "read"
         self.draft_create_mode = "create"
         self.asset_upload_mode = "upload"
         self.asset_upload_fail_after: int | None = None
@@ -772,6 +773,13 @@ class PublicationFakeClient(FakeGitHubClient):
         if path == "/repos/loxley/aerolatch/releases" and isinstance(self.routes.get(path), list):
             self.calls.append((path, params))
             return copy.deepcopy(self.routes[path])
+        if (
+            self.tag_read_mode == "fail_after_create"
+            and path.startswith("/repos/loxley/aerolatch/git/ref/tags/")
+            and any(name == "create_tag_ref" for name, _ in self.mutations)
+        ):
+            self.calls.append((path, params))
+            raise rs.ApiError("simulated tag read failure", status_code=502)
         return super().get_json(path, params, allow_not_found=allow_not_found)
 
     def create_tag_ref(self, tag: str, sha: str) -> dict[str, object]:
@@ -2736,6 +2744,42 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("&#92;n", markdown)
         self.assertIn("GO-2026-9999", markdown)
 
+    def test_validation_preflight_expiry_uses_injected_clock(self):
+        fixture = build_publication_fixture(self.root)
+        client = self._fresh_client(fixture)
+        later = NOW + dt.timedelta(days=30)
+        # Keep the build artifact valid under the injected clock so only the
+        # preflight artifact's fixed-calendar expiry rejects validation.
+        client.routes["/repos/loxley/aerolatch/actions/artifacts/555"]["expires_at"] = "2030-01-01T00:00:00Z"
+        output = self.root / "expired-preflight-validation"
+        with patch_build_info(fixture), mock.patch.dict(os.environ, {"FAKE_SCANNER_MODE": "clean"}, clear=False):
+            code, manifest = rs.validate_release_artifact(
+                client=client,
+                source_root=fixture["root"],
+                output_dir=output,
+                version=fixture["version"],
+                source_commit=fixture["commit"],
+                source_tree=fixture["tree"],
+                build_artifact_id=555,
+                build_artifact_digest=fixture["outer_digest"],
+                build_manifest_sha256=fixture["manifest_sha"],
+                expected_ci_run_id=50678407170,
+                expected_ci_run_attempt=1,
+                expected_codeql_run_id=50678407154,
+                expected_codeql_analysis_id=2448411699,
+                run_id=123456,
+                run_attempt=1,
+                preflight_artifact_id=444,
+                preflight_artifact_digest=fixture["preflight_digest"],
+                preflight_manifest_sha256=fixture["preflight_sha"],
+                scanner=str(fixture["scanner"]),
+                now_fn=lambda: later,
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(manifest["validation"]["status"], "FAIL")
+        self.assertIn("FAIL_ARTIFACT", manifest["validation"]["failure_codes"])
+        self.assertTrue(any("preflight artifact is expired" in error for error in manifest["validation"]["errors"]))
+
     def test_prepare_binding_tampering_and_legacy_manifest_rejection(self):
         cases = [
             ("missing_preflight", lambda m: m.pop("preflight_evidence", None)),
@@ -3103,6 +3147,27 @@ class PublicationTests(unittest.TestCase):
                 self.assertFalse(result["published"])
                 self.assertEqual([name for name, _ in client.mutations], ["create_tag_ref", "create_release"])
                 self.assertIn(expected_fragment, result["error"])
+
+    def test_known_tag_failure_distinguishes_absent_from_unreadable_observation(self):
+        cases = (
+            ("known_absent", "read", rs.PUBLICATION_STATE_FAILED_BEFORE_REMOTE, True, False),
+            ("unreadable_after_failed_mutation", "fail_after_create", rs.PUBLICATION_STATE_OUTCOME_UNKNOWN, False, None),
+        )
+        for label, read_mode, expected_state, expected_known, expected_present in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_publication_fixture(Path(tmp_text))
+                client = self._fresh_client(fixture)
+                client.tag_create_mode = "fail"
+                client.tag_read_mode = read_mode
+                code, result = self._run_publish(fixture, client=client)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["state"], expected_state)
+                self.assertFalse(result["published"])
+                self.assertEqual([name for name, _ in client.mutations], ["create_tag_ref"])
+                observed = result["observed_remote_state"]["tag"]
+                self.assertIs(observed.get("known"), expected_known)
+                if expected_present is not None:
+                    self.assertIs(observed.get("present"), expected_present)
 
     def test_ambiguous_early_mutations_reconcile_and_never_adopt_or_continue(self):
         cases = [
