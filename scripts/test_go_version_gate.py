@@ -82,6 +82,29 @@ def make_repo_with_base(tmp: str, base_text: str = "") -> tuple[Path, str]:
     return root, base
 
 
+def make_docs_repo(tmp: str) -> tuple[Path, str]:
+    root = Path(tmp)
+    init_repo(root)
+    run_git(root, "config", "core.fileMode", "true")
+    write(root / "go.mod", go_mod("1.26.12"))
+    write(root / "main.go", "package main\n\nfunc main() {}\n")
+    for path in (
+        "README.md",
+        "CONTRIBUTING.md",
+        "AGENTS.md",
+        "SECURITY.md",
+        "LICENSE",
+        "docs/releases.md",
+        "docs/quality.md",
+        "docs/nested/note.md",
+        "docs/image.png",
+        ".github/workflows/ci.yml",
+    ):
+        write(root / path, f"base content for {path}\n")
+    base = commit_all(root, "base documentation and protected files")
+    return root, base
+
+
 def commit_change(root: Path, go_version: str | None = None, extra: str = "") -> str:
     if go_version is not None:
         write(root / "go.mod", go_mod(go_version, extra))
@@ -120,9 +143,26 @@ def aggregate_values(**overrides: str) -> dict[str, str]:
         "approval_protected_paths_changed": "",
         "approval_run_id": "12345",
         "approval_run_attempt": "1",
+        "docs_only": "false",
+        "docs_base_sha": "",
+        "actor": "maintainer",
     }
     base.update(overrides)
     return base
+
+
+def docs_only_aggregate_values(**overrides: str) -> dict[str, str]:
+    values = unchanged_aggregate_values(
+        docs_only="true",
+        docs_base_sha="a" * 40,
+        quality="skipped",
+        test="skipped",
+        minimum="skipped",
+        vulnerabilities="skipped",
+        snapshot="skipped",
+    )
+    values.update(overrides)
+    return values
 
 
 def unchanged_aggregate_values(**overrides: str) -> dict[str, str]:
@@ -903,6 +943,173 @@ class GoVersionGateTests(unittest.TestCase):
             self.assertEqual(result.approval_reasons, ())
             self.assertEqual(result.protected_paths_changed, ())
 
+    def test_docs_only_classification_accepts_allowlisted_modifications(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, base = make_docs_repo(tmp)
+            for path in (
+                "README.md",
+                "CONTRIBUTING.md",
+                "AGENTS.md",
+                "SECURITY.md",
+                "docs/releases.md",
+                "docs/quality.md",
+            ):
+                write(root / path, f"updated content for {path}\n")
+            head = commit_all(root, "documentation only change")
+            with mock.patch.dict(os.environ, {"GITHUB_ACTOR": "maintainer"}):
+                result = gate.evaluate_policy(root, "pull_request", base, head, head)
+            self.assertTrue(result.docs_only)
+            self.assertEqual(result.docs_base_sha, base)
+            self.assertFalse(result.approval_required)
+            self.assertEqual(result.approval_reasons, ())
+            self.assertEqual(result.protected_paths_changed, ())
+            output = Path(tmp) / "github-output.txt"
+            gate.write_github_output(output, result)
+            parsed = dict(
+                line.split("=", 1)
+                for line in output.read_text(encoding="utf-8").splitlines()
+            )
+            self.assertEqual(parsed["docs_only"], "true")
+            self.assertEqual(parsed["docs_base_sha"], base)
+
+            for actor in ("dependabot[bot]", "github-actions[bot]", "", "bad actor"):
+                with self.subTest(actor=actor):
+                    rejected = gate.evaluate_policy(
+                        root, "pull_request", base, head, head, actor=actor
+                    )
+                    self.assertFalse(rejected.docs_only)
+                    self.assertEqual(rejected.docs_base_sha, "")
+
+            for event in ("push", "schedule", "workflow_dispatch", "workflow_call"):
+                with self.subTest(event=event):
+                    non_pr = gate.evaluate_policy(
+                        root, event, merge_sha=head, actor="maintainer"
+                    )
+                    self.assertFalse(non_pr.docs_only)
+                    self.assertEqual(non_pr.docs_base_sha, "")
+
+    def test_docs_only_classification_rejects_unsafe_or_ambiguous_changes(self) -> None:
+        def mutate_mixed(root: Path) -> None:
+            write(root / "README.md", "updated readme\n")
+            write(root / "main.go", "package main\n\nfunc main() { println(1) }\n")
+
+        def mutate_addition(root: Path) -> None:
+            write(root / "docs/new.md", "new document\n")
+
+        def mutate_deletion(root: Path) -> None:
+            (root / "docs/releases.md").unlink()
+
+        def mutate_rename(root: Path) -> None:
+            (root / "docs/releases.md").rename(root / "docs/renamed.md")
+
+        def mutate_copy(root: Path) -> None:
+            shutil.copyfile(root / "docs/releases.md", root / "docs/copied.md")
+
+        def mutate_mode(root: Path) -> None:
+            write(root / "README.md", "updated executable\n")
+            (root / "README.md").chmod(0o755)
+
+        def mutate_symlink(root: Path) -> None:
+            (root / "README.md").unlink()
+            (root / "README.md").symlink_to("docs/releases.md")
+
+        def mutate_nested_docs(root: Path) -> None:
+            write(root / "docs/nested/note.md", "updated nested document\n")
+
+        def mutate_image(root: Path) -> None:
+            write(root / "docs/image.png", b"updated image bytes")
+
+        def mutate_license(root: Path) -> None:
+            write(root / "LICENSE", "updated license\n")
+
+        def mutate_protected(root: Path) -> None:
+            write(root / ".github/workflows/ci.yml", "updated workflow\n")
+
+        cases = (
+            ("mixed docs and source", mutate_mixed),
+            ("new documentation file", mutate_addition),
+            ("deleted documentation file", mutate_deletion),
+            ("renamed documentation file", mutate_rename),
+            ("copied documentation file", mutate_copy),
+            ("executable mode added", mutate_mode),
+            ("symlink type change", mutate_symlink),
+            ("nested docs path", mutate_nested_docs),
+            ("non-markdown docs asset", mutate_image),
+            ("non-allowlisted license file", mutate_license),
+            ("protected workflow path", mutate_protected),
+        )
+        for name, mutate in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                root, base = make_docs_repo(tmp)
+                mutate(root)
+                head = commit_all(root, name)
+                result = gate.evaluate_policy(
+                    root, "pull_request", base, head, head, actor="maintainer"
+                )
+                self.assertFalse(result.docs_only, name)
+                self.assertEqual(result.docs_base_sha, "")
+                if name == "protected workflow path":
+                    self.assertTrue(result.approval_required)
+                    self.assertIn("protected_paths", result.approval_reasons)
+
+        with self.subTest(case="executable mode removed"), tempfile.TemporaryDirectory() as tmp:
+            root, _ = make_docs_repo(tmp)
+            (root / "README.md").chmod(0o755)
+            base = commit_all(root, "executable documentation base")
+            write(root / "README.md", "updated executable content\n")
+            (root / "README.md").chmod(0o644)
+            head = commit_all(root, "executable mode removed")
+            result = gate.evaluate_policy(
+                root, "pull_request", base, head, head, actor="maintainer"
+            )
+            self.assertFalse(result.docs_only)
+
+        with self.subTest(case="empty diff"), tempfile.TemporaryDirectory() as tmp:
+            root, base = make_docs_repo(tmp)
+            result = gate.evaluate_policy(
+                root, "pull_request", base, base, base, actor="maintainer"
+            )
+            self.assertFalse(result.docs_only)
+            self.assertEqual(result.docs_base_sha, "")
+
+        with self.subTest(case="unrelated ancestry"), tempfile.TemporaryDirectory() as tmp:
+            root, base = make_docs_repo(tmp)
+            run_git(root, "checkout", "--orphan", "unrelated")
+            run_git(root, "rm", "-rf", "--ignore-unmatch", ".")
+            write(root / "go.mod", go_mod("1.26.12"))
+            write(root / "main.go", "package main\n\nfunc main() {}\n")
+            write(root / "README.md", "unrelated root documentation\n")
+            head = commit_all(root, "unrelated root")
+            result = gate.evaluate_policy(
+                root, "pull_request", base, head, head, actor="maintainer"
+            )
+            self.assertFalse(result.docs_only)
+            self.assertEqual(result.docs_base_sha, "")
+
+        with self.subTest(case="missing merge object"), tempfile.TemporaryDirectory() as tmp:
+            root, base = make_docs_repo(tmp)
+            self.assertFalse(
+                gate.classify_docs_only(root, base, "f" * 40, "maintainer")
+            )
+
+        with self.subTest(case="malformed raw diff"), tempfile.TemporaryDirectory() as tmp:
+            root, base = make_docs_repo(tmp)
+            head = run_git(root, "rev-parse", "HEAD")
+            header = f":100644 100644 {'a' * 40} {'b' * 40} M\0README.md\0"
+            malformed = (
+                b"not-a-header\0README.md\0",
+                header.encode().rstrip(b"\0"),
+                f":100644 100644 bad {'b' * 40} M\0README.md\0".encode(),
+                f":100644 100644 {'a' * 40} {'b' * 40} R100\0docs/releases.md\0".encode(),
+                f":100644 100644 {'a' * 40} {'b' * 40} M\0\0".encode(),
+            )
+            for raw in malformed:
+                with self.subTest(raw=raw):
+                    fake = SimpleNamespace(stdout=raw, returncode=0)
+                    with mock.patch.object(gate, "_run_git", return_value=fake):
+                        with self.assertRaises(gate.GateError):
+                            gate.git_raw_diff_entries(root, base, head)
+
     def test_original_trusted_policy_outputs_are_compatible_with_expanded_policy(self) -> None:
         original_csv = ",".join(ORIGINAL_PROTECTED_PATHS)
         expanded_csv = ALL_PROTECTED_PATHS
@@ -1245,6 +1452,108 @@ class GoVersionGateTests(unittest.TestCase):
             )
         )
 
+    def test_aggregate_docs_only_requires_exact_results_actor_and_bindings(self) -> None:
+        self.assertEqual(gate.evaluate_aggregate(docs_only_aggregate_values()), [])
+
+        for job in ("quality", "test", "minimum", "vulnerabilities", "snapshot"):
+            for result in ("success", "failure", "cancelled", ""):
+                with self.subTest(job=job, result=result):
+                    self.assertTrue(
+                        gate.evaluate_aggregate(
+                            docs_only_aggregate_values(**{job: result})
+                        )
+                    )
+        for result in ("failure", "skipped", "cancelled", ""):
+            with self.subTest(policy=result):
+                self.assertTrue(
+                    gate.evaluate_aggregate(docs_only_aggregate_values(policy=result))
+                )
+        for result in ("success", "failure", "cancelled", ""):
+            with self.subTest(approval=result):
+                self.assertTrue(
+                    gate.evaluate_aggregate(docs_only_aggregate_values(approval=result))
+                )
+
+        missing_docs = dict(docs_only_aggregate_values())
+        del missing_docs["docs_only"]
+        self.assertTrue(gate.evaluate_aggregate(missing_docs))
+        missing_actor = dict(docs_only_aggregate_values())
+        del missing_actor["actor"]
+        self.assertTrue(gate.evaluate_aggregate(missing_actor))
+        for value in ("", "yes", "True", "1"):
+            with self.subTest(docs_only=value):
+                self.assertTrue(
+                    gate.evaluate_aggregate(
+                        docs_only_aggregate_values(docs_only=value)
+                    )
+                )
+        for value in ("", "not-a-sha", "b" * 40):
+            with self.subTest(docs_base_sha=value):
+                self.assertTrue(
+                    gate.evaluate_aggregate(
+                        docs_only_aggregate_values(docs_base_sha=value)
+                    )
+                )
+        self.assertTrue(
+            gate.evaluate_aggregate(
+                aggregate_values(docs_base_sha="a" * 40)
+            )
+        )
+        for actor in (
+            "",
+            "dependabot",
+            "dependabot[bot]",
+            "github-actions[bot]",
+            "bad actor",
+        ):
+            with self.subTest(actor=actor):
+                self.assertTrue(
+                    gate.evaluate_aggregate(
+                        docs_only_aggregate_values(actor=actor)
+                    )
+                )
+        for event in ("push", "schedule", "workflow_dispatch", "workflow_call"):
+            with self.subTest(event=event):
+                self.assertTrue(
+                    gate.evaluate_aggregate(
+                        docs_only_aggregate_values(
+                            event_name=event,
+                            event_base_sha="",
+                            event_pr_head_sha="",
+                            policy_base_sha="c" * 40,
+                            policy_pr_head_sha="c" * 40,
+                        )
+                    )
+                )
+        docs_state_overrides = (
+            {
+                "policy_approval_required": "true",
+                "policy_approval_reasons": "protected_paths",
+                "policy_protected_paths_changed": "scripts/go_version_gate.py",
+            },
+            {
+                "policy_proposed_go_version": "1.27.5",
+                "policy_effective_go_version": "1.27.5",
+                "policy_approval_required": "true",
+                "policy_approval_reasons": "version_increase",
+            },
+        )
+        for overrides in docs_state_overrides:
+            with self.subTest(overrides=overrides):
+                self.assertTrue(
+                    gate.evaluate_aggregate(
+                        docs_only_aggregate_values(**overrides)
+                    )
+                )
+
+        legacy_missing_docs = dict(aggregate_values())
+        del legacy_missing_docs["docs_only"]
+        del legacy_missing_docs["docs_base_sha"]
+        del legacy_missing_docs["actor"]
+        violations = gate.evaluate_aggregate(legacy_missing_docs)
+        self.assertTrue(violations)
+        self.assertIn("docs_only", violations[0])
+
     def test_cli_evaluate_and_aggregate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root, base = make_repo_with_base(tmp)
@@ -1423,6 +1732,71 @@ class WorkflowTrustedGateTests(unittest.TestCase):
             tuple(path_case.group(1).split("|")),
             tuple(sorted(gate.PROTECTED_PATHS)),
         )
+    def test_docs_only_workflow_contract_and_old_base_compatibility(self) -> None:
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_section(name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(name)}:\s*\n(.*?)(?=^  [a-z0-9-]+:\s*\n|\Z)",
+                text,
+                re.M | re.S,
+            )
+            if not match:
+                raise AssertionError(f"missing job section {name!r}")
+            return match.group(1)
+
+        go_policy = job_section("go-policy")
+        for expected in (
+            "docs_only: ${{ steps.policy.outputs.docs_only }}",
+            "docs_base_sha: ${{ steps.policy.outputs.docs_base_sha }}",
+            "name: Validate documentation-only diff",
+            'git diff --check "$DOCS_BASE_SHA..$MERGE_SHA" --',
+            "name: Install Gitleaks (docs-only)",
+            "name: Gitleaks secret scan (docs-only)",
+            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz",
+            "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz",
+            "gitleaks dir --no-banner --redact .",
+            "gitleaks git --no-banner --redact .",
+        ):
+            self.assertIn(expected, go_policy)
+        self.assertEqual(
+            go_policy.count("steps.policy.outputs.docs_only == 'true'"), 3
+        )
+
+        condition = (
+            "if: ${{ needs.go-policy.result == 'success' && "
+            "needs.go-policy.outputs.docs_only != 'true' }}"
+        )
+        for job in ("quality", "test", "test-minimum", "vulnerabilities", "snapshot"):
+            with self.subTest(job=job):
+                section = job_section(job)
+                self.assertIn("needs: [go-policy]", section)
+                self.assertIn(condition, section)
+        self.assertIn("- os: macos-latest", job_section("test"))
+
+        passed = job_section("passed")
+        for expected in (
+            "POLICY_DOCS_ONLY: ${{ needs.go-policy.outputs.docs_only }}",
+            "POLICY_DOCS_BASE_SHA: ${{ needs.go-policy.outputs.docs_base_sha }}",
+            "ACTOR: ${{ github.actor }}",
+            'if [[ -n "$POLICY_DOCS_ONLY" || -n "$POLICY_DOCS_BASE_SHA" ]]; then',
+            '--docs-only "$POLICY_DOCS_ONLY"',
+            '--docs-base-sha "$POLICY_DOCS_BASE_SHA"',
+            '--actor "$ACTOR"',
+            'python3 -I -B "$TRUSTED_GATE_SCRIPT" aggregate "${aggregate_args[@]}"',
+        ):
+            self.assertIn(expected, passed)
+        conditional = passed.index(
+            'if [[ -n "$POLICY_DOCS_ONLY" || -n "$POLICY_DOCS_BASE_SHA" ]]; then'
+        )
+        for argument in (
+            '--docs-only "$POLICY_DOCS_ONLY"',
+            '--docs-base-sha "$POLICY_DOCS_BASE_SHA"',
+            '--actor "$ACTOR"',
+        ):
+            self.assertGreater(passed.index(argument), conditional)
+            self.assertEqual(passed.count(argument), 1)
+
     def test_trusted_script_extraction_verifies_blob_permissions_and_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = make_fixture_repo(tmp)
@@ -1997,6 +2371,8 @@ class WorkflowTrustedGateTests(unittest.TestCase):
             "approval_required": "true",
             "approval_reasons": "protected_paths",
             "protected_paths_changed": ALL_PROTECTED_PATHS,
+            "docs_only": "false",
+            "docs_base_sha": "",
         }
 
         def output_text(
@@ -2043,6 +2419,27 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                     result = run_shell_script(script, env=environment)
                     self.assertEqual(result.returncode, 0, result.stderr)
 
+            with self.subTest(valid="docs-only fields"):
+                write(
+                    output,
+                    output_text(
+                        {
+                            "approval_required": "false",
+                            "approval_reasons": "",
+                            "protected_paths_changed": "",
+                            "docs_only": "true",
+                            "docs_base_sha": "a" * 40,
+                        }
+                    ),
+                )
+                result = run_shell_script(script, env=environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            with self.subTest(valid="legacy trusted-base outputs"):
+                write(output, output_text(omit=("docs_only", "docs_base_sha")))
+                result = run_shell_script(script, env=environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
             invalid_outputs = [
                 ("empty output", "", "produced no outputs"),
                 ("malformed line", "not-a-line\n", "Malformed Go policy output"),
@@ -2060,6 +2457,21 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                     "duplicate key",
                     output_text() + f"base_sha={'a' * 40}\n",
                     "Duplicate Go policy output key",
+                ),
+                (
+                    "invalid docs_only value",
+                    output_text({"docs_only": "yes"}),
+                    "Malformed Go policy docs_only",
+                ),
+                (
+                    "docs_only true without base",
+                    output_text({"docs_only": "true", "docs_base_sha": ""}),
+                    "Malformed Go policy docs_base_sha",
+                ),
+                (
+                    "docs_only false with base",
+                    output_text({"docs_only": "false", "docs_base_sha": "a" * 40}),
+                    "Unexpected Go policy docs_base_sha",
                 ),
             ]
             for key in gate.POLICY_OUTPUT_KEYS:

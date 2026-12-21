@@ -16,6 +16,28 @@ failed, cancelled or unexpectedly skipped required job, missing or malformed
 policy outputs, or authorization binding mismatch. Pullfrog and Dependabot are
 separate existing integrations and are not changed by the quality gate.
 
+Eligible documentation-only pull requests can use a narrow CI fast path. The
+trusted-base `scripts/go_version_gate.py` classifier marks a pull request
+`docs_only=true` only when the exact PR base and tested merge commits exist,
+the base is an ancestor of the merge commit, and every changed entry is a
+plain `100644` regular-file content modification of `README.md`,
+`CONTRIBUTING.md`, `AGENTS.md`, `SECURITY.md`, or an existing one-level
+`docs/*.md` file. The actor must be present and must not be a bot ending in
+`[bot]` (including Dependabot). Additions, deletions, renames, copies, mode or
+type changes, symlinks, submodules, nested docs, non-Markdown assets, mixed or
+protected-path changes, empty diffs, and missing or ambiguous history all keep
+full CI. On the fast path `go-policy` still runs trusted policy verification,
+`git diff --check`, and the existing pinned Gitleaks checks; `quality`, `test`
+(including `macos-latest`), `test-minimum`, `vulnerabilities`, and `snapshot`
+are skipped, and `CI passed` requires those exact skipped results plus policy
+success and unchanged authorization state. Scheduled, manual, reusable
+(`workflow_call`), and main push runs always receive full validation; main pushes
+remain full because release preflight requires all ten CI jobs with every
+mandatory job successful for exact-source production push evidence. During the
+old-base rollout, absent docs-only outputs are treated as full validation and
+the new aggregate arguments are omitted; the new aggregate fails closed if its
+docs-only fields are missing or malformed.
+
 ## Coverage baseline and ratchet
 
 The measured cross-package baseline on `main` was **86.68%** statements
@@ -195,7 +217,13 @@ CLI/output compatibility rules and limitations are in
   gate implementation before tests and CLI build smoke checks. `CI passed`
   preserves its required-check name and fails closed on missing/malformed
   outputs, unexpected skips, failed/cancelled jobs, unexpected approval states
-  and binding mismatches.
+  and binding mismatches. On eligible pull requests, the trusted-base policy
+  emits `docs_only` and `docs_base_sha`; the classifier and aggregator both
+  enforce the allowed `pull_request` event, non-bot actor, exact base/merge
+  ancestry and bindings, and exact expected job results. A missing or malformed
+  `docs_only` value is never treated as permission to skip validation, and the
+  compatibility path only supports the old trusted base until this workflow
+  change is merged.
 - The gate script's CLI commands, flags, output keys, allowlists and binding
   fields are CI interfaces; future changes must preserve them or update every
   workflow consumer, test and document together (see `releases.md`).
@@ -237,7 +265,9 @@ The `Security and static analysis` job runs in parallel with tests and remains m
 - **Gitleaks v8.30.1** CLI, pinned by release URL and SHA-256 checksum, for
   working-tree and full git-history secret scanning (`gitleaks dir` and
   `gitleaks git` with full checkout history, so a secret added and then removed
-  in later PR commits is still detected).
+  in later PR commits is still detected). The docs-only `go-policy` fast path
+  runs the same pinned download, checksum, and scan commands when heavy jobs are
+  skipped; the full `vulnerabilities` job keeps the original Gitleaks steps.
 
 The `quality` job also runs:
 

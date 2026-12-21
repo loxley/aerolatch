@@ -199,6 +199,16 @@ minimum policy; there is no separate policy JSON file.
   exactly `skipped`; when exactly `true`, it must be exactly `success` with all
   authorization fields matching policy outputs and current workflow context,
   including run ID and run attempt.
+- Eligible pull requests that only modify existing allowlisted flat
+  documentation files can run the lightweight `docs-only` path: trusted
+  `go-policy` still verifies policy, runs `git diff --check`, and runs the
+  existing pinned Gitleaks checks, while the heavy jobs are skipped and
+  `CI passed` requires exactly those skipped results. Main pushes always run
+  full CI because release preflight requires exact-source production push CI
+  evidence with all ten CI jobs and every mandatory job successful; a
+  docs-only push run is never accepted as full release validation. Scheduled,
+  manual, reusable (`workflow_call`), bot/Dependabot, mixed, protected-path,
+  mode/type-changing, and ambiguous-history runs also remain full validation.
 - **CLI and output schema compatibility.** The gate script's `evaluate`,
   `verify-actual` and `aggregate` commands, their flags, GitHub output keys,
   protected-path and approval-reason allowlists, SHA/version formats and
@@ -206,7 +216,11 @@ minimum policy; there is no separate policy JSON file.
   in `.github/workflows/ci.yml`. Future changes must preserve these interfaces
   or update all workflow consumers, tests and documentation together in a
   reviewed change; do not add a permanent fallback that executes untrusted
-  proposed implementations.
+  proposed implementations. The docs-only `docs_only`/`docs_base_sha` policy
+  outputs and `--docs-only`/`--docs-base-sha`/`--actor` aggregate fields are
+  additive: the workflow omits those arguments when the old trusted-base script
+  produces no docs-only outputs, and the new aggregate fails closed if its
+  docs-only fields are missing or malformed.
 
 ### Maintainer authorization procedure
 
