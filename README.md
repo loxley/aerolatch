@@ -766,8 +766,10 @@ creation, schedule or pull requests, and single-maintainer environment approval
 is not independent dual control. Fail-closed publication stops on partial or
 ambiguous remote state and performs no automatic retry, overwrite, force-update,
 deletion or destructive recovery. The `release-tag-immutability` ruleset is
-active (creation remains intentionally unrestricted), immutable releases are not
-enabled, and the legacy tag-triggered `release.yml` workflow is disabled in
+active (creation remains intentionally unrestricted), native immutable releases
+are enabled with `v0.6.1` immutable and verified with release and asset
+attestations while historical releases remain mutable, and the legacy
+tag-triggered `release.yml` workflow is disabled in
 repository settings while its file remains in the repository. Existing `v0.6.0`
 artifacts, including Windows binaries, are not remediated and require
 replacement through a new validated release. Coverage gates enforce an overall

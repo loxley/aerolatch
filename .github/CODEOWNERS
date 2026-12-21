@@ -4,6 +4,7 @@
 /.github/workflows/ @loxley
 /.github/workflows/release.yml @loxley
 /.github/workflows/release-publish.yml @loxley
+/.github/release-footer.md.tmpl @loxley
 /.goreleaser.yaml @loxley
 /.github/coverage-baseline.json @loxley
 /.github/zizmor.yml @loxley

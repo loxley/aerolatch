@@ -35,6 +35,7 @@ ALLOWED_EVENTS = frozenset(
 
 PROTECTED_PATHS = frozenset(
     {
+        ".github/release-footer.md.tmpl",
         ".github/workflows/ci.yml",
         ".github/workflows/codeql.yml",
         ".github/workflows/release-publish.yml",

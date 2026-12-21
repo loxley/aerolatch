@@ -1,0 +1,19 @@
+## Release integrity
+
+- Six-target binary vulnerability scanning is mandatory before publication; any validated finding blocks publication. Scanning reduces risk but does not prove that no vulnerabilities exist.
+- Release assets are built once and verified against SHA-256 digests and the validated publication manifest.
+- Publication requires explicit maintainer authorization through the protected `release-publish` environment.
+- Published release assets and the Git tag are immutable.
+- GitHub generates a release attestation covering the tag, commit, and assets.
+
+Verify this release:
+
+```sh
+gh release verify {{ .Tag }} --repo loxley/aerolatch
+gh release verify-asset {{ .Tag }} ./aerolatch_{{ .Version }}_windows_amd64.zip --repo loxley/aerolatch
+```
+
+Download any release asset and pass its path to `gh release verify-asset` to check it against the release attestation.
+{{ if .PreviousTag }}
+[Full changelog](https://github.com/loxley/aerolatch/compare/{{ .PreviousTag }}...{{ .Tag }})
+{{ end -}}

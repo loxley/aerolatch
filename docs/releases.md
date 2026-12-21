@@ -27,13 +27,18 @@
 - `scripts/release_security.py` and `scripts/test_release_security.py`: release
   validation/evidence, binding, environment-guard and publication
   helper/state-machine implementation with deterministic regression tests;
-  protected by the nine-path Go policy. Committed activation guards require
+  protected by the ten-path Go policy. Committed activation guards require
   `PUBLICATION_ACTIVATION_ENABLED = True` and
   `PUBLICATION_ENVIRONMENT_ID = 31557730650`.
 - `.goreleaser.yaml`: builds and archives Linux, macOS, and Windows binaries for
-  amd64 and arm64, with CGO disabled, SHA-256 checksums, and commit-based notes.
-  The mandatory security job validates this target matrix and build settings and
-  runs cross-target source vulnerability scanning for the same six targets.
+  amd64 and arm64, with CGO disabled, SHA-256 checksums, grouped commit-based
+  changelog notes, and the templated release-integrity footer. The mandatory
+  security job validates this target matrix and build settings and runs
+  cross-target source vulnerability scanning for the same six targets.
+- `.github/release-footer.md.tmpl`: native GoReleaser footer template rendered
+  into release notes for integrity statements, verification commands, and the
+  dynamic changelog link; owned in CODEOWNERS and protected by the ten-path Go
+  policy.
 - `.github/dependabot.yml`: weekly Actions and Go dependency update PRs.
 - `.github/CODEOWNERS` and `.github/coverage-baseline.json`: ownership and the
   measured coverage baseline for the quality gates.
@@ -140,26 +145,28 @@ minimum policy; there is no separate policy JSON file.
 - Any version difference (increase or decrease) requires explicit environment
   authorization. Changes that add, modify, delete or rename any protected
   enforcement path also require authorization:
-  `.github/workflows/ci.yml`, `.github/workflows/codeql.yml`,
-  `.github/workflows/release.yml`, `.github/workflows/release-publish.yml`,
-  `.goreleaser.yaml`, `scripts/go_version_gate.py`,
-  `scripts/release_security.py`, `scripts/test_go_version_gate.py`, and
-  `scripts/test_release_security.py`. For renames, both source and destination
-  paths are inspected. Routine Go dependency updates that preserve the approved
-  minimum and do not modify protected paths do not require environment
-  authorization. Dependabot GitHub Actions updates that modify protected
+  `.github/release-footer.md.tmpl`, `.github/workflows/ci.yml`,
+  `.github/workflows/codeql.yml`, `.github/workflows/release.yml`,
+  `.github/workflows/release-publish.yml`, `.goreleaser.yaml`,
+  `scripts/go_version_gate.py`, `scripts/release_security.py`,
+  `scripts/test_go_version_gate.py`, and `scripts/test_release_security.py`.
+  For renames, both source and destination paths are inspected. Routine Go
+  dependency updates that preserve the approved minimum and do not modify
+  protected paths do not require environment authorization. Dependabot GitHub
+  Actions updates that modify protected
   workflows, including release workflows, intentionally require maintainer
   environment authorization. Protected release workflow, release configuration,
   and future release security script/test paths require authorization because
   they control or will control release building, publication, scanning, and
   enforcement.
-- The QA-GO-01E.2 expansion adds the release policy surfaces to the original
-  four protected paths, for nine protected paths total. The pull request that
-  implements this expansion is evaluated by the original trusted base policy
-  on `main`, which recognizes only the original four paths; the expanded
-  workflow allowlists remain compatible with valid outputs from that original
-  policy. The expanded nine-path policy became authoritative after that pull
-  request merged. QA-GO-01E.3B/3C and E.6 implement the validation workflow,
+- The QA-GO-01E.2 expansion added the release policy surfaces to the original
+  four protected paths, and QA-REL-01B adds the release footer template, for ten
+  protected paths total. The pull request that implements this expansion is
+  evaluated by the original trusted base policy on `main`, which recognizes
+  only the original four paths; the expanded workflow allowlists remain
+  compatible with valid outputs from that original policy. The expanded
+  ten-path policy became authoritative after that pull request merged.
+  QA-GO-01E.3B/3C and E.6 implement the validation workflow,
   protected publication scaffold and manual activation in
   `release-publish.yml` and release security scripts/tests. Publication is
   manual-dispatch only from `main` with `release-publish` environment approval
@@ -270,8 +277,9 @@ the manual protected publication workflow targets exact current-`main` validated
 commits only. Protected-path authorization covers the release workflow and
 release configuration surfaces. Existing published artifacts, including the
 `v0.6.0` Windows binaries, are not remediated and require replacement through a
-new validated release. Immutable releases are not enabled, and activation does
-not add additional rulesets.
+new validated release. Native immutable releases are enabled; `v0.6.1` is
+immutable with verified release and asset attestations, while historical
+releases remain mutable. Activation does not add additional rulesets.
 
 ## Manual release validation and protected publication
 
@@ -294,7 +302,9 @@ for each publish run; single-maintainer approval is not independent dual
 control. The legacy `.github/workflows/release.yml` workflow is disabled in
 repository settings, the `release-tag-immutability` ruleset protects existing tags
 from deletion/update/non-fast-forward with no bypass while tag creation remains
-intentionally unrestricted, and immutable releases are not enabled.
+intentionally unrestricted, and native immutable releases are enabled with
+`v0.6.1` immutable and verified with release and asset attestations while
+historical releases remain mutable.
 
 - **Request gating.** `workflow_dispatch` only, on `refs/heads/main`, exact
   repository/workflow path, current main commit/tree, and `run_attempt=1`.
@@ -306,14 +316,16 @@ intentionally unrestricted, and immutable releases are not enabled.
   exact-commit CI/CodeQL evidence is reused. Null CodeQL warning/error/notice
   counters are unavailable metadata, not numeric zero.
 - **Build once and immutable handoff.** The build job checks out the exact clean
-  commit, uses stable Go with `GOTOOLCHAIN=local`, pins GoReleaser OSS
-  `v2.20.6`, creates an ephemeral local-only tag at the exact commit (never
-  pushed; no remote or publication credentials), and runs `goreleaser check`
-  and `goreleaser release --clean --skip=publish`. It captures the six archives,
-  `checksums.txt`, `CHANGELOG.md`, GoReleaser metadata/artifacts/config and a
-  non-circular build manifest. The `release-build` artifact is retained 7 days;
-  its artifact ID, digest, manifest SHA-256, source/tree/version and run/attempt
-  are bound to validation.
+  commit with full Git history and tags, uses stable Go with `GOTOOLCHAIN=local`,
+  pins GoReleaser OSS `v2.20.6`, creates an ephemeral local-only tag at the exact
+  commit (never pushed; no remote or publication credentials), and runs
+  `goreleaser check` and
+  `goreleaser release --clean --skip=publish --release-footer-tmpl .github/release-footer.md.tmpl`.
+  It captures the six archives,
+  `checksums.txt`, structured grouped `CHANGELOG.md`, GoReleaser
+  metadata/artifacts/config and a non-circular build manifest. The `release-build`
+  artifact is retained 7 days; its artifact ID, digest, manifest SHA-256,
+  source/tree/version and run/attempt are bound to validation.
 - **Validation.** The validation job downloads the exact artifact by ID and
   verifies API metadata/digest/size/repository/run/head/expiration and manifest
   binding. Outer artifact ZIP and inner release archives are validated with
@@ -425,8 +437,10 @@ intentionally unrestricted, and immutable releases are not enabled.
   Windows binaries, require replacement through a new validated release. Tag
   creation remains intentionally unrestricted; the existing
   `release-tag-immutability` ruleset protects existing tags from deletion,
-  update and non-fast-forward, and immutable releases are not enabled. No
-  additional rulesets are added by activation. Single-maintainer approval of the
+  update and non-fast-forward, and native immutable releases are enabled with
+  `v0.6.1` immutable and verified with release and asset attestations while
+  historical releases remain mutable. No additional rulesets are added by
+  activation. Single-maintainer approval of the
   `release-publish` environment is a single-person approval, not independent
   dual control; environment protection drift is not automatically fail-closed and
   maintainers must verify settings manually before dispatch/approval. Repository
@@ -437,7 +451,8 @@ intentionally unrestricted, and immutable releases are not enabled.
   and state machine are covered by offline regression tests. Existing
   `deployment: false` plus branch-policy behavior, destructive tag-ruleset
   enforcement and historical-ref workflow suppression have not been exercised
-  destructively. Do not configure immutable releases or additional rulesets as
+  destructively. Native immutable releases are enabled for future releases; do
+  not change immutable-release settings or configure additional rulesets as
   part of routine release operation without separate maintainer authorization.
 
 Local release security regression tests are offline and deterministic:
@@ -521,7 +536,9 @@ regression tests. Existing `v0.6.0` Windows binaries and other published
 artifacts are not remediated by this workflow and require replacement through a
 new validated release. Tag creation remains intentionally unrestricted; only
 updates, deletion and non-fast-forward changes to existing tags are blocked by
-the tag ruleset. Immutable releases are not enabled.
+the tag ruleset. Native immutable releases are enabled with `v0.6.1` immutable
+and verified with release and asset attestations while historical releases
+remain mutable.
 
 ## Validate locally without publishing
 

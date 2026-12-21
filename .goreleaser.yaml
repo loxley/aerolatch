@@ -40,6 +40,30 @@ checksum:
 changelog:
   use: git
   sort: asc
+  groups:
+    - title: Breaking changes
+      regexp: '^(?i)([a-z]+(\([^)]+\))?!:|BREAKING[ -]CHANGE:)'
+      order: 0
+    - title: Security
+      regexp: '(?i)^(security(\([^)]+\))?!?:|(feat|fix|perf|refactor|chore|ci|build|test)(\([^)]+\))?!?:.*\b(security|vulnerabilit(y|ies)|CVE-[0-9]{4}-[0-9]+)\b)'
+      order: 1
+    - title: Features
+      regexp: '^feat(\([^)]+\))?!?:'
+      order: 2
+    - title: Bug fixes
+      regexp: '^fix(\([^)]+\))?!?:'
+      order: 3
+    - title: Performance
+      regexp: '^perf(\([^)]+\))?!?:'
+      order: 4
+    - title: Dependencies
+      regexp: '(?i)^(chore\(deps\)!?:|build\(deps\)!?:|bump\b.*\bdependenc|update\b.*\bdependenc)'
+      order: 5
+    - title: Documentation
+      regexp: '^docs(\([^)]+\))?!?:'
+      order: 6
+    - title: Maintenance
+      order: 9
   filters:
     exclude:
       - '^Merge pull request'

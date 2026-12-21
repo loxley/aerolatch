@@ -308,6 +308,7 @@ ORIGINAL_PROTECTED_PATHS = (
     "scripts/test_go_version_gate.py",
 )
 NEW_PROTECTED_PATHS = (
+    ".github/release-footer.md.tmpl",
     ".github/workflows/release-publish.yml",
     ".github/workflows/release.yml",
     ".goreleaser.yaml",
@@ -774,7 +775,7 @@ class GoVersionGateTests(unittest.TestCase):
             gate.PROTECTED_PATHS,
             frozenset((*ORIGINAL_PROTECTED_PATHS, *NEW_PROTECTED_PATHS)),
         )
-        self.assertEqual(len(gate.PROTECTED_PATHS), 9)
+        self.assertEqual(len(gate.PROTECTED_PATHS), 10)
         self.assertTrue(
             frozenset(ORIGINAL_PROTECTED_PATHS).issubset(gate.PROTECTED_PATHS)
         )
