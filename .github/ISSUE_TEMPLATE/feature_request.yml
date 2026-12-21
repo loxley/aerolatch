@@ -1,0 +1,43 @@
+name: Feature request
+description: Propose a focused improvement to Aerolatch
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > [!IMPORTANT]
+        > Report undisclosed security vulnerabilities privately through
+        > [GitHub Private Vulnerability Reporting](https://github.com/loxley/aerolatch/security/advisories/new);
+        > do not open a public issue for a vulnerability. Do not include credentials,
+        > tokens, or sensitive third-party data.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-submission check
+      options:
+        - label: I searched existing issues and this does not appear to be requested already.
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What limitation, workflow, or use case should be addressed?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: What behavior or interface would you like to see?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional. Other approaches or workarounds you have considered.
