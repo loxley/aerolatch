@@ -407,7 +407,9 @@ historical releases remain mutable.
   before mutation if protection is empty/unprotected or drifted.
   Environment/approval and mutable eligibility are rechecked after approval,
   before mutation and immediately before final publication. Write-capable hosted
-  publication remains unobserved until the first separately authorized release.
+  publication completed for the protected v0.6.1 release in workflow run
+  `50801603851`; failure and recovery paths remain covered by offline regression
+  tests rather than destructive hosted exercises.
 - **Publication state machine and conservative recovery.** After read-only
   eligibility verification, the exact sequence is: create lightweight tag at
   exact source SHA; verify tag target; create draft release with validated
@@ -450,14 +452,15 @@ historical releases remain mutable.
   maintainers must verify settings manually before dispatch/approval. Repository
   administrators retain settings-level control over workflows, environments and
   rulesets. Write-capable hosted publication (tag creation, draft/asset upload
-  and final PATCH) remains unobserved until the first separately authorized
-  release; read-only token access was verified in E.5C and the runtime guards
-  and state machine are covered by offline regression tests. Existing
-  `deployment: false` plus branch-policy behavior, destructive tag-ruleset
-  enforcement and historical-ref workflow suppression have not been exercised
-  destructively. Native immutable releases are enabled for future releases; do
-  not change immutable-release settings or configure additional rulesets as
-  part of routine release operation without separate maintainer authorization.
+  and final PATCH) completed for the protected v0.6.1 release in workflow run
+  `50801603851`; read-only token access was verified in E.5C, and failure/
+  recovery paths plus the runtime guards and state machine remain covered by
+  offline regression tests. Existing `deployment: false` plus branch-policy
+  behavior, destructive tag-ruleset enforcement and historical-ref workflow
+  suppression have not been exercised destructively. Native immutable releases
+  are enabled for future releases; do not change immutable-release settings or
+  configure additional rulesets as part of routine release operation without
+  separate maintainer authorization.
 
 Local release security regression tests are offline and deterministic:
 
@@ -534,9 +537,10 @@ settings and must not be used for new publication.
    deletion or destructive recovery exists; cleanup or another publication
    attempt requires separate explicit authorization.
 
-Write-capable hosted publication remains unobserved until the first separately
-authorized release; its runtime guards and state machine are covered by offline
-regression tests. Existing `v0.6.0` Windows binaries and other published
+Write-capable hosted publication completed for the protected v0.6.1 release in
+workflow run `50801603851`; failure/recovery paths and the runtime guards and
+state machine remain covered by offline regression tests. Existing `v0.6.0`
+Windows binaries and other published
 artifacts are not remediated by this workflow and require replacement through a
 new validated release. Tag creation remains intentionally unrestricted; only
 updates, deletion and non-fast-forward changes to existing tags are blocked by

@@ -389,8 +389,9 @@ require replacement through a new validated release.
   workflow `GITHUB_TOKEN` with read-only `actions: read`, `contents: read` and
   `security-events: read` can GET the environment metadata, branch-policy and
   run-approval endpoints (all HTTP 200); the temporary probe was removed during
-  E.6 activation. Write-capable hosted publication remains unobserved until the
-  first separately authorized release. It rechecks environment/approval,
+  E.6 activation. Write-capable hosted publication completed for the protected
+  v0.6.1 release in workflow run `50801603851`; failure/recovery paths remain
+  covered by offline regression tests. It rechecks environment/approval,
   current main/tree, production CI/CodeQL, version/tag/release conflicts,
   validation age `<=24h`, database age `<=7 days`, artifact non-expiration and
   binding digest after approval and before mutation/final publication. Publication uses only the exact validated asset bytes: explicit
@@ -443,10 +444,12 @@ visible in the Security tab.
 - CODEOWNERS lists the repository maintainer for `.github/workflows`
   (including protected release workflows), `.github/release-footer.md.tmpl`,
   `.goreleaser.yaml`, `.github/coverage-baseline.json`, `.github/zizmor.yml`,
-  `.github/CODEOWNERS`, `scripts/coverage_gate.py`,
+  `.github/CODEOWNERS`, `SECURITY.md`, `AGENTS.md`, `CONTRIBUTING.md`,
+  `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `scripts/coverage_gate.py`,
   `scripts/test_coverage_gate.py`, `scripts/go_version_gate.py`,
   `scripts/test_go_version_gate.py`, `scripts/release_security.py`, and
-  `scripts/test_release_security.py`.
+  `scripts/test_release_security.py`. CODEOWNERS entries are advisory review
+  routing and do not require code-owner approval.
 - GitHub does not allow an author to approve their own pull request; because
   this repository currently has a single maintainer, required code-owner review
   is intentionally not enabled to avoid blocking legitimate maintainer merges.
