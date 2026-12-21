@@ -170,10 +170,11 @@ CLI/output compatibility rules and limitations are in
   together. Non-PR events validate the current commit's `go.mod` and select its
   exact minimum without environment approval.
 - Any version change or change to a protected enforcement path
-  (`.github/workflows/ci.yml`, `.github/workflows/codeql.yml`,
-  `.github/workflows/release.yml`, `.github/workflows/release-publish.yml`,
-  `.goreleaser.yaml`, `scripts/go_version_gate.py`,
-  `scripts/release_security.py`, `scripts/test_go_version_gate.py`, and
+  (`.github/release-footer.md.tmpl`, `.github/workflows/ci.yml`,
+  `.github/workflows/codeql.yml`, `.github/workflows/release.yml`,
+  `.github/workflows/release-publish.yml`, `.goreleaser.yaml`,
+  `scripts/go_version_gate.py`, `scripts/release_security.py`,
+  `scripts/test_go_version_gate.py`, and
   `scripts/test_release_security.py`) requires explicit maintainer environment
   authorization through `go-policy-change`. Protected release workflow, release
   configuration, and future release security script/test paths require
@@ -200,18 +201,19 @@ CLI/output compatibility rules and limitations are in
   workflow consumer, test and document together (see `releases.md`).
 - PR-controlled workflow logic is not independently trusted or tamper-proof;
   maintainer review and explicit merge authorization remain required.
-  The QA-GO-01E.2 expansion adds the release policy surfaces to the original four
-  protected paths, for nine protected paths total. The pull request that
-  implements this expansion is evaluated by the original trusted base policy on
-  `main`, which recognizes only the original four paths; expanded workflow
-  allowlists remain compatible with valid outputs from that original policy.
-  The expanded nine-path policy became authoritative after that pull request
-  merged. The QA-GO-01E.3B validation workflow, QA-GO-01E.3C publication
-  scaffold and QA-GO-01E.6 protected manual activation are implemented under
-  this policy. Publication is manual-dispatch only from `main` with
-  `release-publish` environment approval and committed activation and
-  environment-identity guards; the legacy `release.yml` workflow is disabled in
-  repository settings, the `release-tag-immutability` ruleset is active, and
+  The QA-GO-01E.2 expansion added the release policy surfaces to the original
+  four protected paths, and QA-REL-01B adds the release footer template, for ten
+  protected paths total. The pull request that implements this expansion is
+  evaluated by the original trusted base policy on `main`, which recognizes
+  only the original four paths; expanded workflow allowlists remain compatible
+  with valid outputs from that original policy. The expanded ten-path policy
+  became authoritative after that pull request merged. The QA-GO-01E.3B
+  validation workflow, QA-GO-01E.3C publication scaffold and QA-GO-01E.6
+  protected manual activation are implemented under this policy. Publication is
+  manual-dispatch only from `main` with `release-publish` environment approval
+  and committed activation and environment-identity guards; the legacy
+  `release.yml` workflow is disabled in repository settings, the
+  `release-tag-immutability` ruleset is active, and
   historical release eligibility remains a documented limitation.
 
 Run the policy gate unit tests locally (offline fixtures using the local Go
@@ -273,10 +275,11 @@ action, not independent dual control. The existing
 `release-tag-immutability` tag ruleset (all tags, deletion/update/non-fast-forward
 restrictions, no bypass; creation intentionally unrestricted) is active. The
 legacy `.github/workflows/release.yml` file remains in the repository but the
-legacy `Release` workflow is disabled (`disabled_manually`). Immutable releases
-are not enabled. Existing published artifacts, including the `v0.6.0` Windows
-binaries, are not remediated and require replacement through a new validated
-release.
+legacy `Release` workflow is disabled (`disabled_manually`). Native immutable
+releases are enabled; `v0.6.1` is immutable with verified release and asset
+attestations, while historical releases remain mutable. Existing published
+artifacts, including the `v0.6.0` Windows binaries, are not remediated and
+require replacement through a new validated release.
 
 - **Request and evidence gating.** Only `workflow_dispatch` from
   `refs/heads/main` for the exact repository/workflow path, current `main`
@@ -295,8 +298,9 @@ release.
   full Git history and tags, uses stable Go with `GOTOOLCHAIN=local`, pins
   GoReleaser OSS `v2.20.6`, and creates an ephemeral local-only tag at the exact
   commit (never pushed; no remotes or publication tokens). It runs
-  `goreleaser check` and `goreleaser release --clean --skip=publish` with the
-  templated release-integrity footer, capturing the six archives,
+  `goreleaser check` and
+  `goreleaser release --clean --skip=publish --release-footer-tmpl .github/release-footer.md.tmpl`,
+  capturing the six archives,
   `checksums.txt`, structured grouped `CHANGELOG.md`, GoReleaser
   metadata/artifacts/config and a non-circular build manifest. The immutable
   `release-build` artifact is retained for 7 days and bound by artifact ID,
@@ -437,11 +441,12 @@ visible in the Security tab.
   workflow alone is not treated as proof of zero findings; SARIF results are
   evaluated by the ruleset and remain visible in the Security tab.
 - CODEOWNERS lists the repository maintainer for `.github/workflows`
-  (including protected release workflows), `.goreleaser.yaml`,
-  `.github/coverage-baseline.json`, `.github/zizmor.yml`, `.github/CODEOWNERS`,
-  `scripts/coverage_gate.py`, `scripts/test_coverage_gate.py`,
-  `scripts/go_version_gate.py`, `scripts/test_go_version_gate.py`,
-  `scripts/release_security.py`, and `scripts/test_release_security.py`.
+  (including protected release workflows), `.github/release-footer.md.tmpl`,
+  `.goreleaser.yaml`, `.github/coverage-baseline.json`, `.github/zizmor.yml`,
+  `.github/CODEOWNERS`, `scripts/coverage_gate.py`,
+  `scripts/test_coverage_gate.py`, `scripts/go_version_gate.py`,
+  `scripts/test_go_version_gate.py`, `scripts/release_security.py`, and
+  `scripts/test_release_security.py`.
 - GitHub does not allow an author to approve their own pull request; because
   this repository currently has a single maintainer, required code-owner review
   is intentionally not enabled to avoid blocking legitimate maintainer merges.

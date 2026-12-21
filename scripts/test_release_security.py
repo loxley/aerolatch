@@ -1879,6 +1879,15 @@ class BuildManifestAndValidationTests(unittest.TestCase):
         self.assertEqual(len(fixture["manifest_result"]["manifest"]["archives"]), 6)
         self.assertNotIn("id", fixture["manifest_result"]["manifest"])
         self.assertNotIn("digest", fixture["manifest_result"]["manifest"])
+        self.assertEqual(
+            fixture["manifest_result"]["manifest"]["build"],
+            {
+                "command": "goreleaser release --clean --skip=publish "
+                "--release-footer-tmpl .github/release-footer.md.tmpl",
+                "local_tag_created": True,
+                "local_tag_pushed": False,
+            },
+        )
         output = self.root / "validation-output"
         with patch_build_info(fixture), mock.patch.dict(os.environ, {"FAKE_SCANNER_MODE": "clean"}, clear=False):
             code, manifest = rs.validate_release_artifact(
@@ -1920,6 +1929,29 @@ class BuildManifestAndValidationTests(unittest.TestCase):
         self.assertIn("PASS", report)
         self.assertIn("does not create tags or releases", report)
         self.assertIn("no terminal record", report)
+        verify_kwargs = {
+            "semver": rs.parse_semver(fixture["version"]),
+            "source_commit": fixture["commit"],
+            "source_tree": fixture["tree"],
+            "source_assets": rs.source_asset_hashes(
+                fixture["root"], fixture["commit"], fixture["tree"]
+            ),
+            "outer_files": fixture["stage"],
+            "expected_run_id": 123456,
+        }
+        valid_build_manifest = fixture["manifest_result"]["manifest"]
+        rs._verify_build_manifest(valid_build_manifest, **verify_kwargs)
+        for legacy_command in (
+            "goreleaser release --clean --skip=publish",
+            "goreleaser release --clean --skip=publish --release-footer-tmpl .github/other.md.tmpl",
+        ):
+            with self.subTest(legacy_command=legacy_command):
+                mutated_manifest = copy.deepcopy(valid_build_manifest)
+                mutated_manifest["build"]["command"] = legacy_command
+                with self.assertRaisesRegex(
+                    rs.ArtifactError, "build manifest build provenance mismatch"
+                ):
+                    rs._verify_build_manifest(mutated_manifest, **verify_kwargs)
 
     def test_validator_exit_zero_findings_all_levels_block_and_retain_evidence(self):
         for level in ("symbol", "package", "module", "mixed"):
@@ -2385,6 +2417,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
         self.assertNotIn("environment_probe", text)
         self.assertNotIn("environment_verification", text)
         self.assertNotIn("goreleaser release --clean --skip=publish", text.split("jobs:")[0])
+        self.assertIn(rs.GORELEASER_BUILD_COMMAND, re.sub(r"[ \t]*\\\n[ \t]*", " ", text))
         self.assertIn("cancel-in-progress: false", text)
         self.assertIn("retention-days: 7", text)
         self.assertIn("retention-days: 90", text)

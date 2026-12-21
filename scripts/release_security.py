@@ -53,6 +53,10 @@ CODEQL_WORKFLOW_NAME = "CodeQL"
 CODEQL_ANALYSIS_KEY = ".github/workflows/codeql.yml:analyze"
 CODEQL_CATEGORY = "/language:go"
 GORELEASER_VERSION = "v2.20.6"
+GORELEASER_BUILD_COMMAND = (
+    "goreleaser release --clean --skip=publish "
+    "--release-footer-tmpl .github/release-footer.md.tmpl"
+)
 GOVULNCHECK_VERSION = "v1.11.0"
 GOVULNCHECK_PROTOCOL_VERSION = "v1.0.0"
 CANONICAL_DATABASE = "https://vuln.go.dev"
@@ -2761,7 +2765,7 @@ def create_build_manifest(
             "cgo_enabled": "0",
         },
         "build": {
-            "command": "goreleaser release --clean --skip=publish",
+            "command": GORELEASER_BUILD_COMMAND,
             "local_tag_created": True,
             "local_tag_pushed": False,
         },
@@ -3792,7 +3796,7 @@ def _verify_build_manifest(
         raise ArtifactError("build manifest toolchain metadata mismatch")
     build = manifest.get("build")
     if build != {
-        "command": "goreleaser release --clean --skip=publish",
+        "command": GORELEASER_BUILD_COMMAND,
         "local_tag_created": True,
         "local_tag_pushed": False,
     }:
