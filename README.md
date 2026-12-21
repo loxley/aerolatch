@@ -835,8 +835,12 @@ artifacts for seven days.
 
 CI runs on pull requests, pushes to `main`, a weekly schedule, and manually from
 the [Actions tab](https://github.com/loxley/aerolatch/actions/workflows/ci.yml).
-The stable **CI passed** check aggregates the required CI jobs, and the
-`protect-main` ruleset requires it (plus CodeQL analysis) for `main`.
+Eligible documentation-only pull requests that modify existing flat Markdown
+files use a lightweight CI path that retains policy, whitespace, and secret
+checks while skipping heavy test and packaging jobs; main pushes and all other
+changes receive full validation. The stable **CI passed** check aggregates the
+required CI jobs, and the `protect-main` ruleset requires it (plus CodeQL
+analysis) for `main`.
 Dependabot proposes weekly updates for Go dependencies and SHA-pinned Actions;
 Pullfrog reviews human pull requests.
 
