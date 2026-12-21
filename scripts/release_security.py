@@ -4189,7 +4189,7 @@ def write_publication_binding_step_summary(binding: Mapping[str, Any], binding_s
         f"- Build artifact: {md_code(build.get('artifact_id', 'unknown'))}; digest={md_code(build.get('artifact_digest', 'unknown'))}; manifest={md_code(build.get('manifest_sha256', 'unknown'))}",
         f"- Validation artifact: {md_code(validation.get('artifact_id', 'unknown'))}; digest={md_code(validation.get('artifact_digest', 'unknown'))}; manifest={md_code(validation.get('manifest_sha256', 'unknown'))}",
         f"- Validation completion / expiry: {md_code(validation.get('completion_timestamp', 'unknown'))} / {md_code(validation.get('evidence_expires_at', 'unknown'))}",
-        f"- Publication activation: {md_code('disabled in committed source')}",
+        f"- Publication activation: {md_code('enabled for manual dispatch with release-publish approval')}",
         "- Read-only preparation only; this does not authorize publication.",
     ]
     _append_github_summary("\n".join(lines) + "\n")
@@ -6196,7 +6196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     prepare.add_argument("--output", default=None)
 
     publish = subparsers.add_parser(
-        "publish", help="publish a previously validated release (disabled in committed source)"
+        "publish", help="publish a previously validated release after release-publish approval"
     )
     _add_publication_common_args(publish)
     publish.add_argument("--authorization-binding-sha256", required=True)

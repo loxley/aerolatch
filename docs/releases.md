@@ -381,9 +381,9 @@ intentionally unrestricted, and immutable releases are not enabled.
   `publish` job verifies exact environment ID/name (`release-publish`,
   `31557730650`), reviewer `loxley`/`837283`, `prevent_self_review=false`,
   `can_admins_bypass=false`, exactly one required-reviewer rule, exact main-only
-  custom branch policy ID `71921454` with no tag/wildcard policy, and exact run
-  approval. QA-GO-01E.5C controlled hosted validation run `50791822479`
-  confirmed that the actual workflow `GITHUB_TOKEN` with read-only
+  custom branch policy with no tag/wildcard policy (`71921454` observed in
+  E.5C), and exact run approval. QA-GO-01E.5C controlled hosted validation run
+  `50791822479` confirmed that the actual workflow `GITHUB_TOKEN` with read-only
   `actions: read`, `contents: read` and `security-events: read` receives HTTP
   200 from the environment, deployment-branch-policy and run-approval GET
   endpoints; the temporary probe was removed during E.6 activation. Missing

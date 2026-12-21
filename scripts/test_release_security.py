@@ -2732,7 +2732,11 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("Evidence expires", summary)
         self.assertIn("## Publication authorization preparation", summary)
         self.assertIn(fixture["binding_sha"], summary)
-        self.assertIn("disabled in committed source", summary)
+        self.assertIn(
+            "Publication activation: <code>enabled for manual dispatch with release-publish approval</code>",
+            summary,
+        )
+        self.assertNotIn("disabled in committed source", summary)
         malicious = {
             "release": {"tag": "v1.0.0\n<script>alert(1)</script>", "prerelease": True},
             "source": {"commit_sha": "a" * 40, "tree_sha": "b" * 40},
