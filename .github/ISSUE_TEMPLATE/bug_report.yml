@@ -1,0 +1,76 @@
+name: Bug report
+description: Report a reproducible problem with Aerolatch
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > [!IMPORTANT]
+        > Do not include API keys, tokens, credentials, personal data, or sensitive
+        > third-party data. Report undisclosed security vulnerabilities privately
+        > through [GitHub Private Vulnerability Reporting](https://github.com/loxley/aerolatch/security/advisories/new);
+        > do not open a public issue for a vulnerability.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: I searched existing issues and this does not appear to be reported already.
+          required: true
+        - label: This is not an undisclosed security vulnerability, and I have removed credentials and sensitive data from this report.
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Aerolatch version
+      description: Published release tag or commit SHA. For source builds, include the commit and `go version`.
+      placeholder: release tag or commit SHA
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform and architecture
+      description: Where did you run Aerolatch?
+      options:
+        - Linux (amd64)
+        - Linux (arm64)
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / amd64)
+        - Windows (amd64)
+        - Windows (arm64)
+        - Other / unknown
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior and what you expected instead.
+      placeholder: Include the command and flags you ran, and what output you expected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Provide a minimal reproduction using dummy or redacted input where needed.
+      placeholder: |
+        1. Run `./aerolatch ...`
+        2. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs or terminal output
+      description: Optional. Include relevant output, preferably with `--once --json` when applicable. Remove API keys, tokens, credentials, personal data, and sensitive third-party data.
+      placeholder: Paste sanitized logs or terminal output here.
+      render: shell
