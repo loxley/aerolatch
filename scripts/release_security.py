@@ -113,7 +113,14 @@ TARGETS: tuple[tuple[str, str], ...] = (
     ("windows", "arm64"),
 )
 
-EXPECTED_SOURCE_FILES = ("README.md", "aerolatch-nearby-tui.png", "aerolatch-tui.png")
+EXPECTED_SOURCE_FILES = (
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.md",
+    "aerolatch-nearby-tui.png",
+    "aerolatch-tui.png",
+)
 CI_REQUIRED_SUCCESS_JOBS = frozenset(
     {
         "Go version policy",

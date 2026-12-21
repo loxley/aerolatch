@@ -73,8 +73,8 @@ rewriting shared branch history, and never force-push the protected `main`
 branch. Squash-only merging into `main` does not prohibit merging upstream
 changes into a topic branch.
 
-Before significant external code contributions, confirm with the maintainer
-that contribution terms are acceptable. See the licensing note below.
+Before significant external code contributions, confirm scope with the
+maintainer and review the licensing and contribution terms below.
 
 Download modules with `go mod download`.
 
@@ -284,13 +284,15 @@ or unreviewed confidential material into prompts or commits.
 
 ## Licensing and contribution terms
 
-No project license has been selected. Public repository visibility does not by
-itself grant permission to reuse, modify, or redistribute the code, and no
-license terms should be assumed. License selection and contribution terms
-remain separate maintainer decisions.
+Aerolatch is licensed under the Apache License, Version 2.0 (SPDX:
+`Apache-2.0`); see [LICENSE](LICENSE). Copyright 2026 Johan Sandström. Third-party
+dependency notices are provided in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Do not treat this repository as accepting unrestricted external code
-contributions until those terms are clarified. For substantial external code
-contributions, confirm scope and contribution terms with the maintainer before
-investing significant work. This document does not grant any license or other
-rights to the repository contents.
+Unless you conspicuously mark a submission as "Not a Contribution", contributions
+intentionally submitted for inclusion in Aerolatch are accepted under the Apache
+License, Version 2.0, as described in Section 5 of the license. For significant
+external code contributions, confirm scope with the maintainer before investing
+significant work. External API and data service terms are separate from the
+software license; see the data sources and attribution section in
+[README.md](README.md#data-sources-and-attribution).

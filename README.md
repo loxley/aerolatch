@@ -5,6 +5,7 @@
 [![Coverage baseline](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Floxley%2Faerolatch%2Fmain%2F.github%2Fcoverage-baseline.json&query=$.measured_percent&label=coverage%20baseline&suffix=%25&color=brightgreen)](https://github.com/loxley/aerolatch/blob/main/.github/coverage-baseline.json)
 [![Release](https://img.shields.io/github/v/release/loxley/aerolatch)](https://github.com/loxley/aerolatch/releases)
 [![Go version](https://img.shields.io/github/go-mod/go-version/loxley/aerolatch)](https://github.com/loxley/aerolatch/blob/main/go.mod)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 A small Go CLI for tracking a live flight by passenger flight number, callsign,
 aircraft hex address, or registration. Uses
@@ -32,7 +33,8 @@ sha256sum --check --ignore-missing checksums.txt
 
 On macOS, use `shasum -a 256 ARCHIVE`; on Windows, use
 `Get-FileHash ARCHIVE -Algorithm SHA256` in PowerShell, and compare the hash with
-the matching entry in `checksums.txt`.
+the matching entry in `checksums.txt`. Each release archive also includes
+`LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md`.
 
 ## Build
 
@@ -651,6 +653,11 @@ Multiple aircraft with the same callsign are all returned with
 
 ## Coverage and scope
 
+Aerolatch is an informational flight-tracking tool. Do not rely on it for
+aviation navigation, flight planning, dispatch, air traffic control, emergency
+response, or operational aviation safety decisions. ADS-B and third-party data
+may be delayed, incomplete, inaccurate, or unavailable.
+
 The CLI tracks live observations and assesses possible/likely landings from a
 tracking session. Optional Swedavia data adds schedules and reported times/statuses
 for covered dated legs within its available window; it is not a global history
@@ -668,35 +675,73 @@ packages so a historical/arrival-status provider can be added later.
 
 ## Data sources and attribution
 
+Aerolatch queries external services at runtime and does not bundle their
+databases. The Apache-2.0 software license does not replace provider terms;
+attribution and redistribution obligations below are separate.
+
 - [adsbdb](https://www.adsbdb.com/): passenger flight-number/callsign mapping and
   airline/route reference data. Flight-route data is the work of David Taylor,
   Edinburgh, and Jim Mason, Glasgow. See the
-  [project and data notices](https://github.com/mrjackwills/adsbdb). This CLI queries
-  the public API on demand and does not bundle a route database.
-- [ADSB.lol](https://www.adsb.lol/docs/open-data/api/): live aircraft observations,
-  made available under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
-  Please retain appropriate attribution when sharing exported data.
-- [ADSB.fi](https://adsb.fi): alternative live aircraft observations. See its
-  [API documentation and terms](https://github.com/adsbfi/opendata) for personal,
-  non-commercial use, attribution requirements, and request limits. Retain the
-  source attribution and a link to https://adsb.fi when sharing its data.
+  [project and data notices](https://github.com/mrjackwills/adsbdb). The CLI
+  queries the public API on demand and does not bundle a route database.
+  Mandatory restriction: the upstream notices state that flight-route data may
+  not be copied, published, or incorporated into other databases without
+  explicit permission; review those notices before sharing exported route data.
+  Crediting the adsbdb project and its data contributors is appropriate when
+  referencing the service.
+- [ADSB.lol](https://www.adsb.lol/docs/open-data/api/): community-run live
+  aircraft observations made available under
+  [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Mandatory when
+  sharing derived databases or exports: retain attribution to ADSB.lol and its
+  contributors, a link to https://www.adsb.lol, and the ODbL 1.0 notice. Please
+  retain appropriate attribution when sharing exported data.
+- [ADSB.fi](https://adsb.fi): alternative live aircraft observations. Mandatory
+  terms: personal, non-commercial use only; you may not license, sell, rent, or
+  lease any part of the data or service; cite adsb.fi and include a link to
+  https://adsb.fi when sharing data. See its
+  [API documentation and terms](https://github.com/adsbfi/opendata) for request
+  limits and as-is/no-warranty terms.
 - [OurAirports](https://github.com/davidmegginson/ourairports-data): airport
-  metadata for destination overrides; public-domain airport data. Downloads use
-  the project's GitHub mirror and do not contain current flight status.
+  metadata for destination overrides. All data is released to the public domain
+  with no accuracy/fitness guarantee; credit to OurAirports is appreciated but
+  voluntary. Downloads use the project's GitHub mirror and do not contain
+  current flight status.
 - [Open-Meteo Geocoding](https://open-meteo.com/en/docs/geocoding-api), using
   [GeoNames](https://www.geonames.org) location data: city/postal-code reference
-  points for nearby searches. The free hosted API is for non-commercial use;
-  see [Open-Meteo's terms](https://open-meteo.com/en/terms).
-- Map links open [OpenStreetMap](https://www.openstreetmap.org/copyright).
+  points for nearby searches. Mandatory when using or sharing results: the free
+  hosted API is non-commercial and subject to CC-BY 4.0 license conditions and
+  rate limits; retain Open-Meteo and GeoNames attribution. See
+  [Open-Meteo's terms](https://open-meteo.com/en/terms) and GeoNames'
+  attribution license.
+- Map links open [OpenStreetMap](https://www.openstreetmap.org/copyright). No
+  OpenStreetMap tiles or database are bundled; if you reuse OpenStreetMap data
+  or derivative maps, credit OpenStreetMap contributors and follow ODbL 1.0.
 - [Swedavia](https://www.swedavia.se): optional dated flight boards, operational
-  assignments and reported airport statuses, subject to its API terms. Requires
-  a [developer subscription](https://apideveloper.swedavia.se/).
+  assignments and reported airport statuses, subject to Swedavia API terms. A
+  [developer subscription](https://apideveloper.swedavia.se/) is required. Keep
+  Swedavia attribution and API terms when sharing exported airport data.
 - The interactive dashboard is built with [Bubble Tea](https://github.com/charmbracelet/bubbletea)
-  and [Lip Gloss](https://github.com/charmbracelet/lipgloss), both MIT-licensed.
+  and [Lip Gloss](https://github.com/charmbracelet/lipgloss), both MIT-licensed;
+  see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party dependency
+  notices.
 
 These public community services can change availability and limits. The CLI uses
 targeted callsign/registration queries for acquisition and targeted hex queries
 for continued tracking, rather than downloading all aircraft.
+
+## License
+
+Aerolatch is licensed under the [Apache License, Version 2.0](LICENSE) (SPDX:
+`Apache-2.0`). Copyright 2026 Johan Sandström. See [NOTICE](NOTICE) and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for attribution and third-party
+dependency licenses.
+
+This software license applies only to Aerolatch. It does not grant rights to
+external APIs or data; those services remain subject to their own terms and
+attribution requirements described in
+[Data sources and attribution](#data-sources-and-attribution). The screenshots
+and documentation in this repository are included under the same license subject
+to applicable third-party rights.
 
 ## Quality and security
 

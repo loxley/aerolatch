@@ -32,9 +32,11 @@
   `PUBLICATION_ENVIRONMENT_ID = 31557730650`.
 - `.goreleaser.yaml`: builds and archives Linux, macOS, and Windows binaries for
   amd64 and arm64, with CGO disabled, SHA-256 checksums, grouped commit-based
-  changelog notes, and the templated release-integrity footer. The mandatory
-  security job validates this target matrix and build settings and runs
-  cross-target source vulnerability scanning for the same six targets.
+  changelog notes, and the templated release-integrity footer. Release archives
+  include `README.md`, screenshots, `docs/*.md`, `LICENSE`, `NOTICE`,
+  `THIRD_PARTY_NOTICES.md`, and the platform executable. The mandatory security
+  job validates this target matrix and build settings and runs cross-target
+  source vulnerability scanning for the same six targets.
 - `.github/release-footer.md.tmpl`: native GoReleaser footer template rendered
   into release notes for integrity statements, verification commands, and the
   dynamic changelog link; owned in CODEOWNERS and protected by the ten-path Go
@@ -330,11 +332,13 @@ historical releases remain mutable.
   verifies API metadata/digest/size/repository/run/head/expiration and manifest
   binding. Outer artifact ZIP and inner release archives are validated with
   bounded streaming, strict inventory, CRC/checksum/EOF checks, safe isolated
-  extraction and source-commit asset hashes; traversal/absolute/drive/UNC/
-  backslash paths, duplicate/case-colliding names, links, special files,
-  directories, unsupported compression, encryption, malformed/trailing/
-  truncated data and resource violations fail closed. No `extractall` and no
-  release-binary execution occur. Executable names/modes, ELF/Mach-O/PE format
+  extraction and source-commit asset hashes including README, screenshots,
+  documentation, `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md`;
+  traversal/absolute/drive/UNC/backslash paths, duplicate/case-colliding names,
+  links, special files, directories, unsupported compression, encryption,
+  malformed/trailing/truncated data and resource violations fail closed. No
+  `extractall` and no release-binary execution occur. Executable names/modes,
+  ELF/Mach-O/PE format
   and architecture, Go version, GOOS/GOARCH, `CGO_ENABLED=0`, trimpath,
   `vcs.revision` equal to source commit and `vcs.modified=false` are verified by
   non-executing build-info inspection. Version evidence is GoReleaser build
