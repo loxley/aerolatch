@@ -50,6 +50,10 @@ PROTECTED_PATHS = frozenset(
 ALLOWED_APPROVAL_REASONS = frozenset(
     {"protected_paths", "version_decrease", "version_increase"}
 )
+DOCS_ONLY_FILES = frozenset(
+    {"README.md", "CONTRIBUTING.md", "AGENTS.md", "SECURITY.md"}
+)
+DOCS_ONLY_FLAT_PATH = re.compile(r"^docs/[^/]+\.md$")
 POLICY_OUTPUT_KEYS = (
     "base_sha",
     "pr_head_sha",
@@ -60,6 +64,7 @@ POLICY_OUTPUT_KEYS = (
     "approval_required",
     "approval_reasons",
     "protected_paths_changed",
+    "docs_only",
 )
 APPROVAL_FIELD_KEYS = (
     "approval_base_sha",
@@ -102,6 +107,8 @@ AGGREGATE_FIELDS = (
     "approval_protected_paths_changed",
     "approval_run_id",
     "approval_run_attempt",
+    "docs_only",
+    "actor",
 )
 
 
@@ -150,6 +157,7 @@ class PolicyResult:
     approval_reasons: tuple[str, ...]
     protected_paths_changed: tuple[str, ...]
     version_change: str
+    docs_only: bool = False
 
     def outputs(self) -> dict[str, str]:
         return {
@@ -162,6 +170,7 @@ class PolicyResult:
             "approval_required": "true" if self.approval_required else "false",
             "approval_reasons": ",".join(self.approval_reasons),
             "protected_paths_changed": ",".join(self.protected_paths_changed),
+            "docs_only": "true" if self.docs_only else "false",
         }
 
 
@@ -407,12 +416,116 @@ def git_changed_paths(root: Path, base_revision: str, head_revision: str) -> set
     return paths
 
 
+def actor_allowed_for_docs_only(value: object) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    if any(
+        character.isspace() or ord(character) < 32 or ord(character) == 127
+        for character in value
+    ):
+        return False
+    lowered = value.lower()
+    return lowered != "dependabot" and not lowered.endswith("[bot]")
+
+
+def is_docs_only_path(path: str) -> bool:
+    if any(ord(character) < 32 or ord(character) == 127 for character in path):
+        return False
+    if path in PROTECTED_PATHS:
+        return False
+    if path in DOCS_ONLY_FILES:
+        return True
+    return DOCS_ONLY_FLAT_PATH.fullmatch(path) is not None
+
+
+def _git_is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
+    validate_sha(ancestor, "trusted base SHA")
+    validate_sha(descendant, "tested merge SHA")
+    try:
+        result = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+            cwd=str(root.resolve()),
+            capture_output=True,
+            check=False,
+        )
+    except OSError as error:
+        raise GateError(f"cannot run git ancestry check: {error}") from error
+    if result.returncode not in {0, 1}:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise GateError(f"git ancestry check failed: {detail}")
+    return result.returncode == 0
+
+
+def _git_regular_blob_sha(root: Path, revision: str, path: str) -> str | None:
+    validate_sha(revision, "Git revision")
+    result = _run_git(
+        root,
+        ["ls-tree", "-z", revision, "--", f":(literal){path}"],
+    )
+    raw = result.stdout
+    if raw == b"":
+        return None
+    if not raw.endswith(b"\0"):
+        raise GateError("malformed git ls-tree output: missing terminator")
+    tokens = raw[:-1].split(b"\0")
+    if len(tokens) != 1:
+        raise GateError("malformed git ls-tree output: unexpected entries")
+    try:
+        entry = tokens[0].decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise GateError("malformed git ls-tree output: invalid UTF-8 path") from error
+    metadata, separator, actual_path = entry.partition("\t")
+    fields = metadata.split(" ")
+    if not separator or actual_path != path or len(fields) != 3:
+        raise GateError("malformed git ls-tree output")
+    mode, object_type, object_sha = fields
+    if mode != "100644" or object_type != "blob":
+        return None
+    validate_sha(object_sha, "Git blob SHA")
+    return object_sha
+
+
+def classify_docs_only(
+    root: Path,
+    base_sha: str,
+    merge_sha: str,
+    actor: object,
+    changed_paths: set[str] | None = None,
+) -> bool:
+    if not actor_allowed_for_docs_only(actor):
+        return False
+    try:
+        base = validate_sha(base_sha, "trusted base SHA")
+        merge = validate_sha(merge_sha, "tested merge SHA")
+        if base == merge:
+            return False
+        if not _git_is_ancestor(root, base, merge):
+            return False
+        paths = (
+            git_changed_paths(root, base, merge)
+            if changed_paths is None
+            else changed_paths
+        )
+        if not paths or not all(is_docs_only_path(path) for path in paths):
+            return False
+        for path in paths:
+            old_sha = _git_regular_blob_sha(root, base, path)
+            new_sha = _git_regular_blob_sha(root, merge, path)
+            if old_sha is None or new_sha is None or old_sha == new_sha:
+                return False
+    except GateError:
+        return False
+    return True
+
+
 def evaluate_policy(
     root: Path,
     event_name: str,
     base_sha: str = "",
     pr_head_sha: str = "",
     merge_sha: str = "",
+    *,
+    actor: str | None = None,
 ) -> PolicyResult:
     root = root.resolve()
     event_name = validate_event_name(event_name)
@@ -436,6 +549,7 @@ def evaluate_policy(
             approval_reasons=(),
             protected_paths_changed=(),
             version_change="unchanged",
+            docs_only=False,
         )
 
     base = validate_sha(base_sha, "trusted base SHA")
@@ -468,6 +582,10 @@ def evaluate_policy(
     if protected_changed:
         reasons.append("protected_paths")
     reasons_tuple = tuple(sorted(reasons))
+    resolved_actor = os.environ.get("GITHUB_ACTOR", "") if actor is None else actor
+    docs_only = not reasons_tuple and classify_docs_only(
+        root, base, merge, resolved_actor, changed_paths
+    )
 
     return PolicyResult(
         base_sha=base,
@@ -480,6 +598,7 @@ def evaluate_policy(
         approval_reasons=reasons_tuple,
         protected_paths_changed=protected_changed,
         version_change=version_change,
+        docs_only=docs_only,
     )
 
 
@@ -506,13 +625,28 @@ def evaluate_aggregate(values: Mapping[str, object]) -> list[str]:
         candidate = values.get(name, "")
         return candidate if isinstance(candidate, str) else ""
 
-    def expect_success(name: str) -> None:
-        actual = value(name)
-        if actual != "success":
-            violations.append(f"required job {name!r} result is {actual!r}; expected 'success'")
+    docs_only_raw = value("docs_only")
+    if docs_only_raw not in {"true", "false"}:
+        violations.append(
+            f"docs_only is {docs_only_raw!r}; expected 'true' or 'false'"
+        )
+        return violations
+    docs_only = docs_only_raw == "true"
+    if docs_only and not actor_allowed_for_docs_only(value("actor")):
+        violations.append("docs-only fast path requires a valid non-bot actor")
 
-    for job in ("quality", "test", "vulnerabilities", "snapshot", "policy", "minimum"):
-        expect_success(job)
+    def expect_result(name: str, expected: str) -> None:
+        actual = value(name)
+        if actual != expected:
+            suffix = " for docs-only" if docs_only and expected == "skipped" else ""
+            violations.append(
+                f"required job {name!r} result is {actual!r}; expected {expected!r}{suffix}"
+            )
+
+    expect_result("policy", "success")
+    heavy_result = "skipped" if docs_only else "success"
+    for job in ("quality", "test", "vulnerabilities", "snapshot", "minimum"):
+        expect_result(job, heavy_result)
 
     event_name = value("event_name")
     try:
@@ -520,6 +654,8 @@ def evaluate_aggregate(values: Mapping[str, object]) -> list[str]:
     except GateError as error:
         violations.append(str(error))
         return violations
+    if docs_only and event_name != "pull_request":
+        violations.append("docs-only fast path is only allowed for pull_request events")
     approval_required = value("policy_approval_required")
     if approval_required not in {"true", "false"}:
         violations.append(
@@ -568,6 +704,15 @@ def evaluate_aggregate(values: Mapping[str, object]) -> list[str]:
         violations.append(
             f"policy approval_required {approval_required!r} does not match "
             f"computed {expected_approval_required!r}"
+        )
+    if docs_only and (
+        base_version != proposed_version
+        or reasons
+        or protected_paths
+        or approval_required != "false"
+    ):
+        violations.append(
+            "docs-only policy must be unchanged and require no approval"
         )
 
     if event_name == "pull_request":
@@ -717,6 +862,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"approval_required={str(result.approval_required).lower()} "
                 f"reasons={','.join(result.approval_reasons) or 'none'} "
                 f"protected_paths={','.join(result.protected_paths_changed) or 'none'} "
+                f"docs_only={str(result.docs_only).lower()} "
                 f"base_sha={result.base_sha} pr_head_sha={result.pr_head_sha} "
                 f"merge_sha={result.merge_sha}"
             )
@@ -737,8 +883,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"- {violation}", file=sys.stderr)
                 return 1
             print(
-                "CI aggregate passed: all required jobs successful and authorization "
+                "CI aggregate passed: required job results validated and authorization "
                 f"state={values['policy_approval_required']} "
+                f"docs_only={values['docs_only']} "
                 f"run_id={values['current_run_id']} "
                 f"run_attempt={values['current_run_attempt']}"
             )

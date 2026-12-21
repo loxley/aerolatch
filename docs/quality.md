@@ -16,6 +16,20 @@ failed, cancelled or unexpectedly skipped required job, missing or malformed
 policy outputs, or authorization binding mismatch. Pullfrog and Dependabot are
 separate existing integrations and are not changed by the quality gate.
 
+Eligible documentation-only pull requests use a narrow CI fast path. The
+trusted-base `scripts/go_version_gate.py` classifier sets `docs_only=true` only
+for a non-bot actor with exact PR base/merge ancestry and plain `100644`
+content modifications of existing `README.md`, `CONTRIBUTING.md`, `AGENTS.md`,
+`SECURITY.md`, or flat `docs/*.md` files. Additions, deletions, renames, copies,
+mode/type changes, mixed or protected paths, empty diffs, and ambiguous or
+missing history keep full CI. On the fast path `go-policy` still verifies
+policy, runs `git diff --check`, and runs the pinned Gitleaks checks; the five
+heavy jobs are skipped and `CI passed` requires those exact skipped results.
+Scheduled, manual, reusable, bot, and main push runs remain full; main pushes do
+so because release preflight requires all ten CI jobs successful. Old-base
+outputs without `docs_only` remain full-only, and the new aggregate fails
+closed on missing or malformed `docs_only`.
+
 ## Coverage baseline and ratchet
 
 The measured cross-package baseline on `main` was **86.68%** statements
@@ -195,7 +209,10 @@ CLI/output compatibility rules and limitations are in
   gate implementation before tests and CLI build smoke checks. `CI passed`
   preserves its required-check name and fails closed on missing/malformed
   outputs, unexpected skips, failed/cancelled jobs, unexpected approval states
-  and binding mismatches.
+  and binding mismatches. Eligible pull requests emit trusted `docs_only`; the
+  classifier and aggregator enforce the allowed event, non-bot actor, exact
+  base/merge bindings, and exact expected job results. Missing or malformed
+  `docs_only` never authorizes a skip; old-base compatibility ends after merge.
 - The gate script's CLI commands, flags, output keys, allowlists and binding
   fields are CI interfaces; future changes must preserve them or update every
   workflow consumer, test and document together (see `releases.md`).
@@ -237,7 +254,8 @@ The `Security and static analysis` job runs in parallel with tests and remains m
 - **Gitleaks v8.30.1** CLI, pinned by release URL and SHA-256 checksum, for
   working-tree and full git-history secret scanning (`gitleaks dir` and
   `gitleaks git` with full checkout history, so a secret added and then removed
-  in later PR commits is still detected).
+  in later PR commits is still detected). The docs-only path runs the same
+  pinned download, checksum, and scans when heavy jobs are skipped.
 
 The `quality` job also runs:
 
