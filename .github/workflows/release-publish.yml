@@ -89,7 +89,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.preflight.outputs.source_commit }}
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
       - name: Set up stable Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -126,7 +126,8 @@ jobs:
           grep -Eq '^GitVersion:[[:space:]]+2\.20\.6$' <<< "$goreleaser_version"
           env -u GITHUB_TOKEN -u GH_TOKEN goreleaser check
           env -u GITHUB_TOKEN -u GH_TOKEN GOTOOLCHAIN=local \
-            goreleaser release --clean --skip=publish
+            goreleaser release --clean --skip=publish \
+              --release-footer-tmpl .github/release-footer.md.tmpl
           test -z "$(git status --porcelain --untracked-files=all)"
       - name: Create non-circular build manifest and stage artifact
         id: manifest

@@ -291,15 +291,16 @@ release.
   results; missing, failed, conflicting, stale or ambiguous evidence fails
   closed. Null CodeQL warning/error/notice counters are unavailable metadata,
   not numeric zero.
-- **Build once.** The build job checks out the exact clean source commit,
-  uses stable Go with `GOTOOLCHAIN=local`, pins GoReleaser OSS `v2.20.6`, and
-  creates an ephemeral local-only tag at the exact commit (never pushed; no
-  remotes or publication tokens). It runs `goreleaser check` and
-  `goreleaser release --clean --skip=publish`, capturing the six archives,
-  `checksums.txt`, `CHANGELOG.md`, GoReleaser metadata/artifacts/config and a
-  non-circular build manifest. The immutable `release-build` artifact is
-  retained for 7 days and bound by artifact ID, digest, manifest SHA-256,
-  source commit/tree, version, run ID and attempt.
+- **Build once.** The build job checks out the exact clean source commit with
+  full Git history and tags, uses stable Go with `GOTOOLCHAIN=local`, pins
+  GoReleaser OSS `v2.20.6`, and creates an ephemeral local-only tag at the exact
+  commit (never pushed; no remotes or publication tokens). It runs
+  `goreleaser check` and `goreleaser release --clean --skip=publish` with the
+  templated release-integrity footer, capturing the six archives,
+  `checksums.txt`, structured grouped `CHANGELOG.md`, GoReleaser
+  metadata/artifacts/config and a non-circular build manifest. The immutable
+  `release-build` artifact is retained for 7 days and bound by artifact ID,
+  digest, manifest SHA-256, source commit/tree, version, run ID and attempt.
 - **Artifact, archive and executable validation.** The validation job downloads
   the exact artifact by ID and checks API metadata, digest, size, repository/run/
   head identity, expiration and manifest binding. It validates the outer GitHub

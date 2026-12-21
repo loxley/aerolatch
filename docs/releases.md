@@ -306,14 +306,15 @@ intentionally unrestricted, and immutable releases are not enabled.
   exact-commit CI/CodeQL evidence is reused. Null CodeQL warning/error/notice
   counters are unavailable metadata, not numeric zero.
 - **Build once and immutable handoff.** The build job checks out the exact clean
-  commit, uses stable Go with `GOTOOLCHAIN=local`, pins GoReleaser OSS
-  `v2.20.6`, creates an ephemeral local-only tag at the exact commit (never
-  pushed; no remote or publication credentials), and runs `goreleaser check`
-  and `goreleaser release --clean --skip=publish`. It captures the six archives,
-  `checksums.txt`, `CHANGELOG.md`, GoReleaser metadata/artifacts/config and a
-  non-circular build manifest. The `release-build` artifact is retained 7 days;
-  its artifact ID, digest, manifest SHA-256, source/tree/version and run/attempt
-  are bound to validation.
+  commit with full Git history and tags, uses stable Go with `GOTOOLCHAIN=local`,
+  pins GoReleaser OSS `v2.20.6`, creates an ephemeral local-only tag at the exact
+  commit (never pushed; no remote or publication credentials), and runs
+  `goreleaser check` and `goreleaser release --clean --skip=publish` with the
+  templated release-integrity footer. It captures the six archives,
+  `checksums.txt`, structured grouped `CHANGELOG.md`, GoReleaser
+  metadata/artifacts/config and a non-circular build manifest. The `release-build`
+  artifact is retained 7 days; its artifact ID, digest, manifest SHA-256,
+  source/tree/version and run/attempt are bound to validation.
 - **Validation.** The validation job downloads the exact artifact by ID and
   verifies API metadata/digest/size/repository/run/head/expiration and manifest
   binding. Outer artifact ZIP and inner release archives are validated with
