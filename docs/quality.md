@@ -60,13 +60,14 @@ The baseline is a ratchet:
 - `--write-baseline` admits new packages only if they already meet the 80%
   new-package minimum, updates the measured percentage and package list, and
   refuses to lower the floor or thresholds.
-- CI never commits baseline changes automatically and workflows have no write
-  permissions. Baseline updates are normal reviewed commits.
+- CI never commits baseline changes automatically and CI workflows are
+  read-only; the activation-disabled release-publication scaffold is described
+  separately below. Baseline updates are normal reviewed commits.
 
-There is one documented narrow zizmor ignore in `.github/zizmor.yml`: `release.yml`
-keeps `./.github/workflows/ci.yml` instead of GitHub's newer `$/...`
-self-repository syntax because the pinned actionlint v1.7.12 does not parse
-`$/` yet.
+There is one documented narrow zizmor rule ignore in `.github/zizmor.yml`:
+`release.yml` keeps `./.github/workflows/ci.yml` instead of GitHub's newer
+`$/...` self-repository syntax because the pinned actionlint v1.7.12 does not
+parse `$/` yet.
 
 ## Changed-line coverage
 
@@ -205,10 +206,11 @@ CLI/output compatibility rules and limitations are in
   `main`, which recognizes only the original four paths; expanded workflow
   allowlists remain compatible with valid outputs from that original policy.
   The expanded nine-path policy became authoritative after that pull request
-  merged. The QA-GO-01E.3B validation-only release workflow and release security
-  scripts/tests are implemented under this policy; publication, tag rulesets,
-  protected release environment integration, legacy workflow retirement, and
-  historical release eligibility remain separate later work.
+  merged. The QA-GO-01E.3B validation workflow and QA-GO-01E.3C
+  activation-disabled publication scaffold/security scripts/tests are
+  implemented under this policy; active publication, tag rulesets, protected
+  release environment integration, legacy workflow retirement, and historical
+  release eligibility remain separate later work.
 
 Run the policy gate unit tests locally (offline fixtures using the local Go
 parser and isolated shell fixtures for trusted extraction, no-fallback rejection
@@ -247,15 +249,26 @@ The `quality` job also runs:
 - mandatory unit tests, race detection, and cross-package coverage
 - the PTY smoke suite
 
-## Release binary security validation (validation-only)
+## Release validation and activation-disabled publication scaffold
 
-`.github/workflows/release-publish.yml` is a manual, validation-only
-`workflow_dispatch` workflow with a required `version` input. It has no publish
-job, no `contents: write` permission, no publication credentials, no environment
-approval, no activation variable, and no tag or release write capability.
-`.github/workflows/release.yml` remains the active legacy release workflow; it is
-not retired or modified by this stage, and the validation-only workflow does not
-publish binaries or replace legacy historical-tag behavior.
+`.github/workflows/release-publish.yml` is a manual `workflow_dispatch`-only
+workflow with a required `version` input and five jobs: `preflight`, `build`,
+`validate`, `prepare`, and `publish`. The first four executable jobs are
+read-only. The dormant `publish` job is the only job allowed to declare
+`contents: write`; it directly references the protected `release-publish`
+environment with `deployment: false` and has the exact condition
+`if: ${{ github.event_name == 'release' }}`. That condition and the exact
+`workflow_dispatch`-only trigger set are mutually exclusive, so publication
+cannot execute under any supported dispatch, ref or input. In addition, the
+Python implementation independently requires
+`PUBLICATION_ACTIVATION_ENABLED = False` and an unconfigured placeholder
+`PUBLICATION_ENVIRONMENT_ID = None`; publication rejects before constructing a
+mutation-capable API client or making requests. No dispatch input, repository
+variable, secret, environment variable, CLI flag or runtime parameter can
+activate publication; activation requires a committed protected workflow change
+plus the independent Python and environment-identity activation changes in a
+separate protected PR. No production publication capability is active, and the
+legacy `.github/workflows/release.yml` remains active and unchanged.
 
 - **Request and evidence gating.** Only `workflow_dispatch` from
   `refs/heads/main` for the exact repository/workflow path, current `main`
@@ -324,20 +337,67 @@ publish binaries or replace legacy historical-tag behavior.
   all six scans, not future-dated and no older than 7 days at validation
   completion. The scanner JSON stream has no terminal record, so valid-prefix
   truncation remains a documented residual limitation.
-- **Evidence and freshness.** The validation job records a versioned validation
-  manifest binding artifact identity, build manifest, source/version/run,
-  archive/member/executable hashes, seven prospective asset hashes, scanner
-  metadata and six target results, completion time and a 24-hour maximum future
-  publication evidence age. Raw JSON, stderr, per-target summaries, sanitized
-  `report.md` and the manifest are uploaded as `release-validation` with
-  `if: always()` and `if-no-files-found: error`, retention 90 days; missing
-  mandatory evidence or upload failure fails validation. Exact main and
-  CI/CodeQL eligibility are rechecked before successful completion. No
-  publication, tag creation, remote write, environment or repository setting is
-  performed. Legacy historical tags, tag ruleset configuration, protected
-  release environment design and future publication integration remain
-  unresolved and outside this validation-only stage. Existing published v0.6.0
-  binaries are not remediated by this workflow.
+- **Evidence, preflight retention and freshness.** The preflight job uploads
+  exact `release-preflight.json` as the 7-day `release-preflight` artifact. The
+  validation job downloads that exact artifact by ID/digest, verifies its
+  manifest hash, retains exact bytes as `release-preflight.json` inside the
+  90-day `release-validation` artifact, and binds it in the validation manifest;
+  publication rejects older manifests lacking mandatory retained preflight
+  evidence. The validation manifest binds artifact identity, build manifest,
+  source/version/run, archive/member/executable hashes, seven prospective asset
+  hashes, scanner metadata and six target results, completion time and a
+  24-hour maximum future publication evidence age. Raw JSON, stderr, per-target
+  summaries, sanitized `report.md`, retained preflight evidence and manifest are
+  uploaded with `if: always()`/`if-no-files-found: error`, retention 90 days;
+  missing mandatory evidence or upload failure fails validation. The validation
+  job also writes a bounded sanitized `GITHUB_STEP_SUMMARY` with overall result,
+  source identity, artifact/manifest identities, six-target results, database
+  freshness and evidence expiration; untrusted scanner output, changelog text
+  and remote API messages are not rendered unsanitized. Exact main and
+  CI/CodeQL eligibility are rechecked before successful completion.
+- **Prepare binding (read-only).** The `prepare` job downloads and independently
+  verifies exact preflight/build/validation artifacts and manifests, then
+  computes a canonical sorted-JSON SHA-256 publication authorization binding.
+  The binding includes repository, workflow identity/run/attempt 1, source
+  commit/tree, release tag/version/title/prerelease/latest semantics, production
+  CI and CodeQL run/analysis IDs, preflight/build/validation artifact IDs,
+  digests, sizes and manifest hashes, validated release-notes hash, validation
+  completion/expiration, canonical vulnerability database identity and
+  modification timestamp, and exact seven prospective asset names/sizes/hashes.
+  `prepare` writes the binding digest into a sanitized maintainer summary and
+  job output; it performs no mutation and has no environment reference.
+- **Dormant publication state machine.** If separately activated by a protected
+  PR, the privileged `publish` job must verify exact environment identity
+  (`release-publish`, committed numeric ID), reviewer `loxley` (User ID
+  `837283`), `prevent_self_review=false`, `can_admins_bypass=false`, exactly one
+  required-reviewer rule, exact main-only custom deployment branch policy with
+  no tag/wildcard policy, and the exact run approval record. It rechecks
+  environment/approval, current main/tree, production CI/CodeQL, version/tag/
+  release conflicts, validation age `<=24h`, database age `<=7 days`, artifact
+  non-expiration and binding digest after approval and before mutation/final
+  publication. Publication uses only the exact validated asset bytes: explicit
+  lightweight tag at exact source SHA, draft release with validated title/body/
+  prerelease/`make_latest`, sequential seven-asset upload with exact size/state/
+  `sha256:` digest verification, complete draft inventory verification, final
+  PATCH publication, and read-only verification of published state/tag/assets/
+  latest semantics. No rebuild, recompression, rescan, checksum regeneration or
+  binary execution occurs under write permissions. Upload URLs must be exact
+  trusted `https://uploads.github.com/repos/loxley/aerolatch/releases/{id}/assets`
+  endpoints; unexpected hosts/schemes/userinfo/paths/queries/fragments and
+  redirects fail closed without forwarding credentials. Bounded strict JSON
+  responses are required. No tag force-update, asset overwrite/clobber, DELETE
+  request, blind retry or automatic destructive recovery exists.
+- **Interruption and failure classification.** Ambiguous tag, draft or asset
+  mutation performs bounded read-only reconciliation, records actual observed
+  remote state, and stops without adopting matching objects or continuing.
+  Ambiguous final publication PATCH reconciles read-only: exact published state
+  with correct tag/metadata/assets/latest semantics records
+  `PUBLISHED_AND_VERIFIED`; otherwise observed state is reported. Distinct
+  states distinguish failure before remote publication, partial remote state,
+  unknown outcome, published-but-verification-failed, and published-and-verified.
+  A later verification failure never claims a release was not published. All
+  cleanup, deletion, recovery mutation or subsequent publication attempt requires
+  separate explicit authorization.
 
 ## CodeQL
 
@@ -390,9 +450,9 @@ installs the validated exact minimum and asserts `GOTOOLCHAIN=local` and actual
 symbol findings while preserving non-reachable package/module findings in
 reports and artifacts. Source scanning is not native execution or
 release-binary vulnerability validation. Manual release binary validation is
-implemented separately as a validation-only workflow; it does not publish or
-resolve legacy historical-tag eligibility. Historical release eligibility
-remains separate later QA-GO-01E work.
+implemented separately; its publication scaffold remains activation-disabled and
+does not publish or resolve legacy historical-tag eligibility. Historical
+release eligibility remains separate later QA-GO-01E work.
 See [docs/releases.md](releases.md#go-version-policy-enforcement) for the
 authoritative toolchain, authorization and limitation policy.
 

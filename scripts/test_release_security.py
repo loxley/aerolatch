@@ -22,6 +22,7 @@ import tempfile
 import time
 import types
 import unittest
+import urllib.request
 import zipfile
 import zlib
 from pathlib import Path
@@ -37,6 +38,64 @@ SOURCE_COMMIT = "5dc506f4c6ee5f89bd3f228055ee8d2cb0d650e5"
 SOURCE_TREE = "8506b350845b9d80ce54ddf512ec3950002be8ac"
 DEFAULT_DB_MODIFIED = "2026-12-16T21:59:06Z"
 ARTIFACT_EXPIRES = "2026-12-27T20:52:31Z"
+
+APPROVED_PUBLISH_CONDITION = "    if: ${{ github.event_name == 'release' }}"
+APPROVED_DORMANT_COMMENT = "    # Dormant until a separately authorized protected activation PR."
+
+
+def activation_contract_violations(workflow_text: str, script_text: str) -> list[str]:
+    """Return deterministic E.3C activation-contract violations for workflow/script source."""
+    errors: list[str] = []
+    on_match = re.search(
+        r"(?ms)^on:\n(.*?)^[A-Za-z_][A-Za-z0-9_-]*:\s*$",
+        workflow_text,
+    )
+    if on_match is None:
+        errors.append("workflow on: block is missing or malformed")
+    else:
+        events = [
+            line.strip()
+            for line in on_match.group(1).splitlines()
+            if line.startswith("  ") and not line.startswith("   ") and line.strip() and not line.lstrip().startswith("#")
+        ]
+        if events != ["workflow_dispatch:"]:
+            errors.append(f"workflow trigger set must be exactly workflow_dispatch, got {events!r}")
+    publish_marker = "\n  publish:\n"
+    if workflow_text.count(publish_marker) != 1:
+        errors.append("publish job marker must occur exactly once")
+    else:
+        publish_index = workflow_text.index(publish_marker) + 1
+        before_publish = workflow_text[:publish_index]
+        publish_block = workflow_text[publish_index:]
+        write_lines = [
+            line.strip()
+            for line in workflow_text.splitlines()
+            if re.match(r"^\s+[A-Za-z0-9_-]+:\s*write\s*$", line)
+        ]
+        if write_lines != ["contents: write"]:
+            errors.append(f"only publish may declare write permission, got {write_lines!r}")
+        if re.search(r"(?m)^\s+(?:contents|actions|security-events):\s*write\s*$", before_publish):
+            errors.append("an executable job before publish declares write permission")
+        if "environment:" in before_publish:
+            errors.append("only publish may reference an environment")
+        if publish_block.count("environment:") != 1:
+            errors.append("publish must directly reference exactly one environment")
+        if "    environment:\n      name: release-publish\n      deployment: false" not in publish_block:
+            errors.append("publish must directly reference release-publish with deployment: false")
+        condition_lines = [line for line in publish_block.splitlines() if line.startswith("    if:")]
+        if condition_lines != [APPROVED_PUBLISH_CONDITION]:
+            errors.append(f"publish condition must be exactly {APPROVED_PUBLISH_CONDITION!r}, got {condition_lines!r}")
+        if APPROVED_DORMANT_COMMENT not in publish_block:
+            errors.append("publish dormant-activation comment is missing")
+    activation_assignments = re.findall(r"(?m)^PUBLICATION_ACTIVATION_ENABLED\s*=.*$", script_text)
+    if activation_assignments != ["PUBLICATION_ACTIVATION_ENABLED = False"]:
+        errors.append(f"publication activation guard must remain committed false, got {activation_assignments!r}")
+    env_assignments = re.findall(
+        r"(?m)^PUBLICATION_ENVIRONMENT_ID(?:\s*:[^=\n]+)?\s*=.*$", script_text
+    )
+    if env_assignments != ["PUBLICATION_ENVIRONMENT_ID: int | None = None"]:
+        errors.append(f"publication environment ID must remain deliberately unconfigured, got {env_assignments!r}")
+    return errors
 
 
 def write(path: Path, data: str | bytes) -> None:
@@ -463,9 +522,16 @@ def fake_build_info(source_commit: str, target_obj: rs.Target, go_version: str =
 
 
 class FakeGitHubClient:
-    def __init__(self, routes: dict[str, object], artifact_data: bytes | None = None):
+    def __init__(
+        self,
+        routes: dict[str, object],
+        artifact_data: bytes | None = None,
+        *,
+        artifacts: dict[int, bytes] | None = None,
+    ):
         self.routes = routes
         self.artifact_data = artifact_data
+        self.artifacts = artifacts
         self.calls: list[tuple[str, object]] = []
 
     def get_json(self, path: str, params=None, *, allow_not_found: bool = False):
@@ -478,12 +544,17 @@ class FakeGitHubClient:
         raise AssertionError(f"unexpected API path in test: {path} {params}")
 
     def download_artifact(self, artifact_id: int, destination: Path, *, max_bytes: int) -> tuple[int, str]:
-        if self.artifact_data is None:
-            raise AssertionError("no artifact data configured")
-        if len(self.artifact_data) > max_bytes:
+        data = None
+        if self.artifacts is not None and artifact_id in self.artifacts:
+            data = self.artifacts[artifact_id]
+        elif self.artifact_data is not None:
+            data = self.artifact_data
+        if data is None:
+            raise AssertionError(f"no artifact data configured for {artifact_id}")
+        if len(data) > max_bytes:
             raise rs.ArtifactError("artifact exceeds test limit")
-        destination.write_bytes(self.artifact_data)
-        return len(self.artifact_data), hashlib.sha256(self.artifact_data).hexdigest()
+        destination.write_bytes(data)
+        return len(data), hashlib.sha256(data).hexdigest()
 
 
 def base_routes(source_commit: str, source_tree: str) -> dict[str, object]:
@@ -678,6 +749,385 @@ def patch_build_info(fixture):
         "read_go_build_info",
         side_effect=lambda executable, target_obj: fake_build_info(commit, target_obj),
     )
+
+
+class PublicationFakeClient(FakeGitHubClient):
+    """Test double for publication GET/mutation boundaries; never performs network I/O."""
+
+    def __init__(self, routes: dict[str, object], artifacts: dict[int, bytes]):
+        super().__init__(routes, artifacts=artifacts)
+        self.mutations: list[tuple[str, object]] = []
+        self.tag_create_mode = "create"
+        self.tag_read_mode = "read"
+        self.draft_create_mode = "create"
+        self.asset_upload_mode = "upload"
+        self.asset_upload_fail_after: int | None = None
+        self.publish_mode = "publish"
+        self.next_release_id = 9001
+        self.next_asset_id = 7001
+        self.draft_release: dict[str, object] | None = None
+        self.assets: list[dict[str, object]] = []
+        self.tag_ref: dict[str, object] | None = None
+
+    def get_json(self, path: str, params=None, *, allow_not_found: bool = False):
+        if path == "/repos/loxley/aerolatch/releases" and isinstance(self.routes.get(path), list):
+            self.calls.append((path, params))
+            return copy.deepcopy(self.routes[path])
+        if (
+            self.tag_read_mode == "fail_after_create"
+            and path.startswith("/repos/loxley/aerolatch/git/ref/tags/")
+            and any(name == "create_tag_ref" for name, _ in self.mutations)
+        ):
+            self.calls.append((path, params))
+            raise rs.ApiError("simulated tag read failure", status_code=502)
+        return super().get_json(path, params, allow_not_found=allow_not_found)
+
+    def create_tag_ref(self, tag: str, sha: str) -> dict[str, object]:
+        self.mutations.append(("create_tag_ref", {"tag": tag, "sha": sha}))
+        if self.tag_create_mode == "ambiguous_present":
+            self.tag_ref = {"ref": f"refs/tags/{tag}", "object": {"sha": sha, "type": "commit"}}
+            self.routes[f"/repos/loxley/aerolatch/git/ref/tags/{tag}"] = self.tag_ref
+            raise rs.AmbiguousMutationError("simulated ambiguous tag creation")
+        if self.tag_create_mode == "ambiguous_absent":
+            raise rs.AmbiguousMutationError("simulated ambiguous tag creation")
+        if self.tag_create_mode == "fail":
+            raise rs.ApiError("simulated tag creation failure", status_code=422)
+        if self.tag_create_mode == "wrong_sha":
+            self.tag_ref = {"ref": f"refs/tags/{tag}", "object": {"sha": "0" * 40, "type": "commit"}}
+            self.routes[f"/repos/loxley/aerolatch/git/ref/tags/{tag}"] = self.tag_ref
+            return copy.deepcopy(self.tag_ref)
+        self.tag_ref = {"ref": f"refs/tags/{tag}", "object": {"sha": sha, "type": "commit"}}
+        self.routes[f"/repos/loxley/aerolatch/git/ref/tags/{tag}"] = self.tag_ref
+        return copy.deepcopy(self.tag_ref)
+
+    def create_release(self, payload) -> dict[str, object]:
+        self.mutations.append(("create_release", copy.deepcopy(dict(payload))))
+        if self.draft_create_mode == "ambiguous_present":
+            self._make_draft(payload)
+            raise rs.AmbiguousMutationError("simulated ambiguous draft creation")
+        if self.draft_create_mode == "ambiguous_absent":
+            raise rs.AmbiguousMutationError("simulated ambiguous draft creation")
+        if self.draft_create_mode == "fail":
+            raise rs.ApiError("simulated draft creation failure", status_code=422)
+        if self.draft_create_mode == "bad_metadata":
+            release = self._make_draft(payload)
+            release["body"] = "tampered body"
+            self.routes[f"/repos/loxley/aerolatch/releases/{release['id']}"] = release
+            return copy.deepcopy(release)
+        if self.draft_create_mode == "bad_title":
+            release = self._make_draft(payload)
+            release["name"] = "tampered title"
+            self.routes[f"/repos/loxley/aerolatch/releases/{release['id']}"] = release
+            return copy.deepcopy(release)
+        if self.draft_create_mode == "bad_upload_url":
+            release = self._make_draft(payload)
+            release["upload_url"] = "https://evil.example/repos/loxley/aerolatch/releases/9001/assets{?name,label}"
+            return copy.deepcopy(release)
+        release = self._make_draft(payload)
+        return copy.deepcopy(release)
+
+    def _make_draft(self, payload) -> dict[str, object]:
+        release_id = self.next_release_id
+        release: dict[str, object] = {
+            "id": release_id,
+            "tag_name": payload["tag_name"],
+            "target_commitish": payload.get("target_commitish", "main"),
+            "name": payload["name"],
+            "body": payload["body"],
+            "draft": True,
+            "prerelease": bool(payload.get("prerelease", False)),
+            "published_at": None,
+            "upload_url": f"https://uploads.github.com/repos/loxley/aerolatch/releases/{release_id}/assets{{?name,label}}",
+            "assets": [],
+        }
+        self.draft_release = release
+        self.assets = []
+        self.routes[f"/repos/loxley/aerolatch/releases/{release_id}"] = release
+        self.routes[f"/repos/loxley/aerolatch/releases/{release_id}/assets"] = self.assets
+        releases = copy.deepcopy(self.routes["/repos/loxley/aerolatch/releases"])
+        releases.append(copy.deepcopy(release))
+        self.routes["/repos/loxley/aerolatch/releases"] = releases
+        return release
+
+    def upload_release_asset(self, upload_url: str, release_id: int, name: str, data: bytes, content_type: str):
+        rs.validate_release_upload_url(upload_url, release_id)
+        self.mutations.append(("upload_release_asset", {"release_id": release_id, "name": name, "size": len(data), "content_type": content_type}))
+        if self.asset_upload_fail_after is not None:
+            prior_uploads = sum(1 for item_name, _ in self.mutations if item_name == "upload_release_asset")
+            if prior_uploads > self.asset_upload_fail_after:
+                raise rs.ApiError("simulated partial asset upload failure", status_code=502)
+        if self.asset_upload_mode == "ambiguous_present":
+            self._add_asset(name, data)
+            raise rs.AmbiguousMutationError("simulated ambiguous asset upload")
+        if self.asset_upload_mode == "ambiguous_absent":
+            raise rs.AmbiguousMutationError("simulated ambiguous asset upload")
+        if self.asset_upload_mode == "fail":
+            raise rs.ApiError("simulated asset upload failure", status_code=502)
+        if self.asset_upload_mode == "digest_null":
+            asset = self._add_asset(name, data, digest=None)
+            return copy.deepcopy(asset)
+        if self.asset_upload_mode == "digest_bad":
+            asset = self._add_asset(name, data, digest="sha256:" + "0" * 64)
+            return copy.deepcopy(asset)
+        if self.asset_upload_mode == "state_open":
+            asset = self._add_asset(name, data, state="open")
+            return copy.deepcopy(asset)
+        if self.asset_upload_mode == "unexpected_asset":
+            self._add_asset("unexpected.bin", b"unexpected")
+            raise rs.ApiError("simulated asset upload failure", status_code=500)
+        asset = self._add_asset(name, data)
+        return copy.deepcopy(asset)
+
+    def _add_asset(self, name: str, data: bytes, *, digest: str | None = "computed", state: str = "uploaded"):
+        asset_id = self.next_asset_id
+        self.next_asset_id += 1
+        if digest == "computed":
+            digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        asset = {
+            "id": asset_id,
+            "name": name,
+            "state": state,
+            "size": len(data),
+            "digest": digest,
+            "content_type": "application/octet-stream",
+        }
+        self.assets.append(asset)
+        # refresh release view assets copy
+        if self.draft_release is not None:
+            self.draft_release["assets"] = copy.deepcopy(self.assets)
+        return asset
+
+    def update_release(self, release_id: int, payload) -> dict[str, object]:
+        self.mutations.append(("update_release", {"release_id": release_id, "payload": copy.deepcopy(dict(payload))}))
+        if self.publish_mode == "ambiguous_not_published":
+            raise rs.AmbiguousMutationError("simulated ambiguous final publication")
+        if self.publish_mode == "ambiguous_published":
+            self._apply_publish(release_id, payload)
+            raise rs.AmbiguousMutationError("simulated ambiguous final publication")
+        if self.publish_mode == "fail":
+            raise rs.ApiError("simulated final publication failure", status_code=422)
+        if self.publish_mode == "still_draft":
+            if self.draft_release is not None:
+                return copy.deepcopy(self.draft_release)
+            raise rs.ApiError("missing draft", status_code=404)
+        release = self._apply_publish(release_id, payload)
+        if self.publish_mode == "bad_verification":
+            self.assets[0]["digest"] = "sha256:" + "f" * 64
+            self.routes[f"/repos/loxley/aerolatch/releases/{release_id}/assets"] = self.assets
+            release["assets"] = copy.deepcopy(self.assets)
+        return copy.deepcopy(release)
+
+    def _apply_publish(self, release_id: int, payload) -> dict[str, object]:
+        release = self.routes.get(f"/repos/loxley/aerolatch/releases/{release_id}")
+        if not isinstance(release, dict):
+            raise rs.ApiError("missing draft", status_code=404)
+        release["draft"] = bool(payload.get("draft", False))
+        release["prerelease"] = bool(payload.get("prerelease", release.get("prerelease", False)))
+        release["published_at"] = "2026-12-20T23:30:00Z" if release["draft"] is False else None
+        release["assets"] = copy.deepcopy(self.assets)
+        self.routes[f"/repos/loxley/aerolatch/releases/{release_id}"] = release
+        releases = []
+        for item in self.routes["/repos/loxley/aerolatch/releases"]:
+            if isinstance(item, dict) and item.get("id") == release_id:
+                releases.append(copy.deepcopy(release))
+            else:
+                releases.append(copy.deepcopy(item))
+        self.routes["/repos/loxley/aerolatch/releases"] = releases
+        if release["draft"] is False and not release["prerelease"] and str(payload.get("make_latest", "")).lower() == "true":
+            self.routes["/repos/loxley/aerolatch/releases/latest"] = copy.deepcopy(release)
+        return release
+
+
+def build_publication_fixture(tmp: Path, *, version: str = "v0.7.0"):
+    validation_fixture = build_validation_fixture(tmp, version=version)
+    root = validation_fixture["root"]
+    commit = validation_fixture["commit"]
+    tree = validation_fixture["tree"]
+    routes = validation_fixture["client"].routes
+    env = {
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_REPOSITORY": "loxley/aerolatch",
+        "GITHUB_WORKFLOW_REF": "loxley/aerolatch/.github/workflows/release-publish.yml@refs/heads/main",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": "123456",
+        "GITHUB_SHA": commit,
+    }
+    pre_client = FakeGitHubClient(routes, artifacts={555: validation_fixture["outer_data"]})
+    preflight = rs.run_preflight(
+        client=pre_client,
+        version=version,
+        env=env,
+        source_root=root,
+        now_fn=lambda: NOW,
+    )
+    preflight_bytes = (json.dumps(preflight, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    preflight_sha = hashlib.sha256(preflight_bytes).hexdigest()
+    preflight_zip = make_zip(
+        {rs.PREFLIGHT_EVIDENCE_FILENAME: preflight_bytes},
+        {rs.PREFLIGHT_EVIDENCE_FILENAME: 0o644},
+        method=zipfile.ZIP_DEFLATED,
+    )
+    preflight_digest = "sha256:" + hashlib.sha256(preflight_zip).hexdigest()
+    routes["/repos/loxley/aerolatch/actions/artifacts/444"] = {
+        "id": 444,
+        "name": "release-preflight",
+        "size_in_bytes": len(preflight_zip),
+        "digest": preflight_digest,
+        "expired": False,
+        "expires_at": "2026-12-27T23:12:00Z",
+        "workflow_run": {
+            "id": 123456,
+            "repository_id": 1431515352,
+            "head_repository_id": 1431515352,
+            "head_sha": commit,
+            "head_branch": "main",
+        },
+    }
+    validate_client = FakeGitHubClient(
+        routes,
+        artifacts={444: preflight_zip, 555: validation_fixture["outer_data"]},
+    )
+    output = tmp / "validation-output"
+    with patch_build_info(validation_fixture), mock.patch.dict(
+        os.environ, {"FAKE_SCANNER_MODE": "clean"}, clear=False
+    ):
+        code, validation_manifest = rs.validate_release_artifact(
+            client=validate_client,
+            source_root=root,
+            output_dir=output,
+            version=version,
+            source_commit=commit,
+            source_tree=tree,
+            build_artifact_id=555,
+            build_artifact_digest=validation_fixture["outer_digest"],
+            build_manifest_sha256=validation_fixture["manifest_sha"],
+            expected_ci_run_id=50678407170,
+            expected_ci_run_attempt=1,
+            expected_codeql_run_id=50678407154,
+            expected_codeql_analysis_id=2448411699,
+            run_id=123456,
+            run_attempt=1,
+            preflight_artifact_id=444,
+            preflight_artifact_digest=preflight_digest,
+            preflight_manifest_sha256=preflight_sha,
+            scanner=str(validation_fixture["scanner"]),
+            now_fn=lambda: NOW,
+        )
+    assert code == 0, validation_manifest["validation"]
+    validation_manifest_path = output / "validation-manifest.json"
+    validation_manifest_bytes = validation_manifest_path.read_bytes()
+    validation_manifest_sha = hashlib.sha256(validation_manifest_bytes).hexdigest()
+    validation_manifest_size = len(validation_manifest_bytes)
+    validation_zip = make_outer_zip_from_stage(output)
+    validation_digest = "sha256:" + hashlib.sha256(validation_zip).hexdigest()
+    routes["/repos/loxley/aerolatch/actions/artifacts/666"] = {
+        "id": 666,
+        "name": "release-validation",
+        "size_in_bytes": len(validation_zip),
+        "digest": validation_digest,
+        "expired": False,
+        "expires_at": "2027-03-20T23:13:00Z",
+        "workflow_run": {
+            "id": 123456,
+            "repository_id": 1431515352,
+            "head_repository_id": 1431515352,
+            "head_sha": commit,
+            "head_branch": "main",
+        },
+    }
+    routes["/repos/loxley/aerolatch/releases/latest"] = {
+        "id": 489286980,
+        "tag_name": "v0.6.0",
+        "draft": False,
+        "prerelease": False,
+    }
+    env_id = 777001
+    routes["/repos/loxley/aerolatch/environments/release-publish"] = {
+        "id": env_id,
+        "name": "release-publish",
+        "can_admins_bypass": False,
+        "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+        "protection_rules": [
+            {
+                "id": 10,
+                "node_id": "node",
+                "type": "required_reviewers",
+                "prevent_self_review": False,
+                "reviewers": [
+                    {
+                        "type": "User",
+                        "reviewer": {
+                            "id": 837283,
+                            "login": "loxley",
+                        },
+                    }
+                ],
+            }
+        ],
+        "updated_at": "2026-12-20T22:00:00Z",
+    }
+    routes["/repos/loxley/aerolatch/environments/release-publish/deployment-branch-policies"] = {
+        "total_count": 1,
+        "branch_policies": [{"id": 11, "node_id": "bp", "name": "main", "type": "branch"}],
+    }
+    routes["/repos/loxley/aerolatch/actions/runs/123456/approvals"] = [
+        {
+            "state": "approved",
+            "user": {"id": 837283, "login": "loxley"},
+            "comment": "test approval",
+            "environments": [
+                {
+                    "id": env_id,
+                    "name": "release-publish",
+                    "can_admins_bypass": False,
+                }
+            ],
+        }
+    ]
+    client = PublicationFakeClient(
+        routes,
+        artifacts={444: preflight_zip, 555: validation_fixture["outer_data"], 666: validation_zip},
+    )
+    common = dict(
+        client=client,
+        source_root=root,
+        version=version,
+        source_commit=commit,
+        source_tree=tree,
+        run_id=123456,
+        run_attempt=1,
+        preflight_artifact_id=444,
+        preflight_artifact_digest=preflight_digest,
+        preflight_manifest_sha256=preflight_sha,
+        build_artifact_id=555,
+        build_artifact_digest=validation_fixture["outer_digest"],
+        build_manifest_sha256=validation_fixture["manifest_sha"],
+        validation_artifact_id=666,
+        validation_artifact_digest=validation_digest,
+        validation_manifest_sha256=validation_manifest_sha,
+        expected_ci_run_id=50678407170,
+        expected_ci_run_attempt=1,
+        expected_codeql_run_id=50678407154,
+        expected_codeql_analysis_id=2448411699,
+    )
+    binding_bundle = rs.prepare_publication_binding(**common, now_fn=lambda: NOW)
+    return {
+        **validation_fixture,
+        **common,
+        "validation_fixture": validation_fixture,
+        "preflight_zip": preflight_zip,
+        "preflight_digest": preflight_digest,
+        "preflight_sha": preflight_sha,
+        "validation_zip": validation_zip,
+        "validation_digest": validation_digest,
+        "validation_manifest_sha": validation_manifest_sha,
+        "validation_manifest_size": validation_manifest_size,
+        "validation_manifest": validation_manifest,
+        "binding_bundle": binding_bundle,
+        "binding_sha": binding_bundle["binding_sha256"],
+        "environment_id": env_id,
+    }
 
 
 class SemVerTests(unittest.TestCase):
@@ -1905,28 +2355,974 @@ class BuildManifestAndValidationTests(unittest.TestCase):
     def test_workflow_contract_validation_only_read_only_and_pinned(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertRegex(text, r"(?m)^on:\n  workflow_dispatch:")
-        for forbidden in ("push:", "pull_request:", "schedule:", "repository_dispatch:"):
+        for forbidden in (
+            "  release:",
+            "  workflow_call:",
+            "  push:",
+            "  pull_request:",
+            "  schedule:",
+            "  repository_dispatch:",
+        ):
             self.assertNotIn(forbidden, text)
-        self.assertNotIn("contents: write", text)
-        self.assertNotIn("environment:", text)
         self.assertNotIn("RELEASE_PUBLICATION_ENABLED", text)
         self.assertNotIn("continue-on-error", text)
         self.assertNotIn("gh release", text)
+        self.assertNotIn("vars.", text)
+        self.assertNotIn("secrets.", text)
         self.assertNotIn("goreleaser release --clean --skip=publish", text.split("jobs:")[0])
         self.assertIn("cancel-in-progress: false", text)
         self.assertIn("retention-days: 7", text)
         self.assertIn("retention-days: 90", text)
         self.assertIn("if: always()", text)
-        self.assertEqual(text.count("  preflight:"), 1)
-        self.assertEqual(text.count("  build:"), 1)
-        self.assertEqual(text.count("  validate:"), 1)
-        self.assertNotIn("  publish:", text)
+        for job_name in ("preflight", "build", "validate", "prepare", "publish"):
+            self.assertEqual(text.count(f"  {job_name}:\n"), 1, job_name)
+        publish_index = text.index("\n  publish:\n")
+        before_publish = text[:publish_index]
+        publish_block = text[publish_index:]
+        self.assertNotIn("contents: write", before_publish)
+        self.assertNotIn("environment:", before_publish)
+        self.assertEqual(text.count("contents: write"), 1)
+        self.assertIn("contents: write", publish_block)
+        self.assertIn(APPROVED_DORMANT_COMMENT, publish_block)
+        self.assertRegex(publish_block, r"(?m)^    if: \$\{\{ github\.event_name == 'release' \}\}$")
+        self.assertIn("    environment:\n      name: release-publish\n      deployment: false", publish_block)
+        self.assertEqual(text.count("environment:"), 1)
+        # All executable jobs are read-only; only the dormant publish job has write.
+        for job_name in ("preflight", "build", "validate", "prepare"):
+            start = text.index(f"\n  {job_name}:\n")
+            next_marker = min(
+                [pos for pos in (text.find(f"\n  {other}:\n", start + 1) for other in ("preflight", "build", "validate", "prepare", "publish")) if pos != -1]
+                or [len(text)]
+            )
+            block = text[start:next_marker]
+            self.assertNotIn("contents: write", block, job_name)
+            self.assertNotIn("environment:", block, job_name)
         uses = re.findall(r"uses:\s+([^\s#]+)", text)
         self.assertTrue(uses)
         for action in uses:
             self.assertRegex(action, r"@[0-9a-f]{40}$")
         self.assertNotIn("actions/download-artifact", text)
         self.assertNotIn("pullfrog", text.lower())
+        # Independent committed Python activation and environment identity guards.
+        script_text = (REPO_ROOT / "scripts" / "release_security.py").read_text(encoding="utf-8")
+        self.assertEqual(activation_contract_violations(text, script_text), [])
+        self.assertFalse(rs.PUBLICATION_ACTIVATION_ENABLED)
+        self.assertIsNone(rs.PUBLICATION_ENVIRONMENT_ID)
+
+    def test_workflow_contract_rejects_activation_scope_mutations(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        script_text = (REPO_ROOT / "scripts" / "release_security.py").read_text(encoding="utf-8")
+        self.assertEqual(activation_contract_violations(text, script_text), [])
+        condition_line = APPROVED_PUBLISH_CONDITION + "\n"
+        self.assertIn(condition_line, text)
+        trigger_mutations = {
+            "release_trigger": "  release:\n    types: [published]\n",
+            "workflow_call_trigger": "  workflow_call:\n",
+            "push_trigger": "  push:\n",
+            "pull_request_trigger": "  pull_request:\n",
+            "schedule_trigger": "  schedule:\n    - cron: '0 0 * * *'\n",
+            "repository_dispatch_trigger": "  repository_dispatch:\n",
+        }
+        for label, trigger in trigger_mutations.items():
+            with self.subTest(label=label):
+                mutated = text.replace("\npermissions:\n", "\n" + trigger + "\npermissions:\n", 1)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(activation_contract_violations(mutated, script_text))
+        condition_mutations = {
+            "condition_removed": "",
+            "condition_replaced": "    if: ${{ github.repository == 'loxley/aerolatch' }}\n",
+            "condition_literal_false": "    if: ${{ false }}\n",
+            "condition_inputs": "    if: ${{ github.event_name == 'release' && inputs.version != '' }}\n",
+            "condition_vars": "    if: ${{ github.event_name == 'release' && vars.PUBLISH_ENABLED == 'true' }}\n",
+            "condition_secrets": "    if: ${{ github.event_name == 'release' && secrets.PUBLISH_ENABLED == 'true' }}\n",
+            "condition_env": "    if: ${{ github.event_name == 'release' && env.PUBLISH_ENABLED == 'true' }}\n",
+            "condition_trailing_comment": "    if: ${{ github.event_name == 'release' }} # extra\n",
+        }
+        for label, replacement in condition_mutations.items():
+            with self.subTest(label=label):
+                mutated = text.replace(condition_line, replacement, 1)
+                self.assertNotEqual(mutated, text)
+                self.assertTrue(activation_contract_violations(mutated, script_text))
+        prepare_block = (
+            "  prepare:\n"
+            "    name: Prepare publication authorization binding\n"
+            "    needs:\n"
+            "      - preflight\n"
+            "      - build\n"
+            "      - validate\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 10\n"
+            "    permissions:\n"
+            "      contents: read\n"
+            "      actions: read\n"
+        )
+        self.assertIn(prepare_block, text)
+        mutated_prepare = text.replace(prepare_block, prepare_block + "      contents: write\n", 1)
+        self.assertTrue(activation_contract_violations(mutated_prepare, script_text))
+        self.assertTrue(
+            activation_contract_violations(
+                text, script_text.replace("PUBLICATION_ACTIVATION_ENABLED = False", "PUBLICATION_ACTIVATION_ENABLED = True", 1)
+            )
+        )
+        self.assertTrue(
+            activation_contract_violations(
+                text, script_text.replace("PUBLICATION_ENVIRONMENT_ID: int | None = None", "PUBLICATION_ENVIRONMENT_ID: int | None = 777001", 1)
+            )
+        )
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fresh_client(self, fixture) -> PublicationFakeClient:
+        return PublicationFakeClient(
+            copy.deepcopy(fixture["client"].routes),
+            dict(fixture["client"].artifacts or {}),
+        )
+
+    def _publish_kwargs(self, fixture, client, **overrides):
+        keys = (
+            "source_root",
+            "version",
+            "source_commit",
+            "source_tree",
+            "run_id",
+            "run_attempt",
+            "preflight_artifact_id",
+            "preflight_artifact_digest",
+            "preflight_manifest_sha256",
+            "build_artifact_id",
+            "build_artifact_digest",
+            "build_manifest_sha256",
+            "validation_artifact_id",
+            "validation_artifact_digest",
+            "validation_manifest_sha256",
+            "expected_ci_run_id",
+            "expected_ci_run_attempt",
+            "expected_codeql_run_id",
+            "expected_codeql_analysis_id",
+        )
+        kwargs = {key: fixture[key] for key in keys}
+        kwargs["client"] = client
+        kwargs.update(overrides)
+        return kwargs
+
+    def _run_publish(self, fixture, client=None, *, binding=None, now_fn=None, **overrides):
+        client = client or self._fresh_client(fixture)
+        kwargs = self._publish_kwargs(fixture, client, **overrides)
+        with mock.patch.object(rs, "PUBLICATION_ACTIVATION_ENABLED", True), mock.patch.object(
+            rs, "PUBLICATION_ENVIRONMENT_ID", fixture["environment_id"]
+        ):
+            return rs.publish_release_artifact(
+                **kwargs,
+                authorization_binding_sha256=binding or fixture["binding_sha"],
+                now_fn=now_fn or (lambda: NOW),
+            )
+
+    def _rewrite_validation_zip(self, fixture, mutate):
+        raw = fixture["validation_zip"]
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            members = {info.filename: zf.read(info.filename) for info in zf.infolist()}
+        manifest = json.loads(members["validation-manifest.json"].decode("utf-8"))
+        mutate(manifest)
+        new_manifest_bytes = (
+            json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        ).encode("utf-8")
+        members["validation-manifest.json"] = new_manifest_bytes
+        new_zip = make_zip(members, {name: 0o644 for name in members}, method=zipfile.ZIP_DEFLATED)
+        new_digest = "sha256:" + hashlib.sha256(new_zip).hexdigest()
+        new_manifest_sha = hashlib.sha256(new_manifest_bytes).hexdigest()
+        metadata = fixture["client"].routes["/repos/loxley/aerolatch/actions/artifacts/666"]
+        metadata["size_in_bytes"] = len(new_zip)
+        metadata["digest"] = new_digest
+        fixture["client"].artifacts[666] = new_zip
+        fixture["validation_zip"] = new_zip
+        fixture["validation_digest"] = new_digest
+        fixture["validation_manifest_sha"] = new_manifest_sha
+        fixture["validation_manifest_size"] = len(new_manifest_bytes)
+        return {
+            "validation_artifact_digest": new_digest,
+            "validation_manifest_sha256": new_manifest_sha,
+        }
+
+    def _prepare_kwargs(self, fixture, client, **overrides):
+        keys = (
+            "source_root",
+            "version",
+            "source_commit",
+            "source_tree",
+            "run_id",
+            "run_attempt",
+            "preflight_artifact_id",
+            "preflight_artifact_digest",
+            "preflight_manifest_sha256",
+            "build_artifact_id",
+            "build_artifact_digest",
+            "build_manifest_sha256",
+            "validation_artifact_id",
+            "validation_artifact_digest",
+            "validation_manifest_sha256",
+            "expected_ci_run_id",
+            "expected_ci_run_attempt",
+            "expected_codeql_run_id",
+            "expected_codeql_analysis_id",
+        )
+        kwargs = {key: fixture[key] for key in keys}
+        kwargs["client"] = client
+        kwargs.update(overrides)
+        return kwargs
+
+    def test_activation_guards_reject_before_client_or_requests(self):
+        client = mock.Mock()
+        with self.assertRaises(rs.ActivationError):
+            rs.require_publication_activation()
+        with mock.patch.object(rs, "PUBLICATION_ACTIVATION_ENABLED", True), mock.patch.object(
+            rs, "PUBLICATION_ENVIRONMENT_ID", None
+        ):
+            with self.assertRaises(rs.ActivationError):
+                rs.require_publication_activation()
+        for bad_id in (0, -1, True, "123"):
+            with mock.patch.object(rs, "PUBLICATION_ACTIVATION_ENABLED", True), mock.patch.object(
+                rs, "PUBLICATION_ENVIRONMENT_ID", bad_id
+            ):
+                with self.assertRaises(rs.ActivationError):
+                    rs.require_publication_activation()
+        argv = [
+            "publish",
+            "--version",
+            "v0.7.0",
+            "--source-commit",
+            "a" * 40,
+            "--source-tree",
+            "b" * 40,
+            "--run-id",
+            "123456",
+            "--run-attempt",
+            "1",
+            "--preflight-artifact-id",
+            "444",
+            "--preflight-artifact-digest",
+            "sha256:" + "1" * 64,
+            "--preflight-manifest-sha256",
+            "2" * 64,
+            "--build-artifact-id",
+            "555",
+            "--build-artifact-digest",
+            "sha256:" + "3" * 64,
+            "--build-manifest-sha256",
+            "4" * 64,
+            "--validation-artifact-id",
+            "666",
+            "--validation-artifact-digest",
+            "sha256:" + "5" * 64,
+            "--validation-manifest-sha256",
+            "6" * 64,
+            "--authorization-binding-sha256",
+            "7" * 64,
+            "--expected-ci-run-id",
+            "50678407170",
+            "--expected-ci-run-attempt",
+            "1",
+            "--expected-codeql-run-id",
+            "50678407154",
+            "--expected-codeql-analysis-id",
+            "2448411699",
+            "--source-root",
+            str(self.root),
+        ]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(rs, "_build_client_from_env", side_effect=AssertionError("client constructed")), mock.patch.object(
+            sys, "stdout", stdout
+        ), mock.patch.object(sys, "stderr", stderr):
+            code = rs.main(argv)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL_ACTIVATION", stderr.getvalue())
+        with self.assertRaises(rs.ActivationError):
+            rs.publish_release_artifact(
+                client=client,
+                source_root=self.root,
+                version="v0.7.0",
+                source_commit="a" * 40,
+                source_tree="b" * 40,
+                run_id=1,
+                run_attempt=1,
+                preflight_artifact_id=1,
+                preflight_artifact_digest="sha256:" + "1" * 64,
+                preflight_manifest_sha256="2" * 64,
+                build_artifact_id=1,
+                build_artifact_digest="sha256:" + "3" * 64,
+                build_manifest_sha256="4" * 64,
+                validation_artifact_id=1,
+                validation_artifact_digest="sha256:" + "5" * 64,
+                validation_manifest_sha256="6" * 64,
+                authorization_binding_sha256="7" * 64,
+                expected_ci_run_id=1,
+                expected_ci_run_attempt=1,
+                expected_codeql_run_id=1,
+                expected_codeql_analysis_id=1,
+            )
+        client.get_json.assert_not_called()
+        client.create_tag_ref.assert_not_called()
+
+    def test_preflight_retention_binding_and_sanitized_summaries(self):
+        summary_path = self.root / "summary.md"
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary_path)}, clear=False):
+            fixture = build_publication_fixture(self.root)
+        validation_manifest = fixture["validation_manifest"]
+        self.assertIsInstance(validation_manifest["preflight_evidence"], dict)
+        self.assertEqual(
+            validation_manifest["preflight_evidence"]["manifest_sha256"], fixture["preflight_sha"]
+        )
+        with zipfile.ZipFile(io.BytesIO(fixture["validation_zip"])) as zf:
+            self.assertIn(rs.PREFLIGHT_EVIDENCE_FILENAME, zf.namelist())
+            self.assertEqual(
+                hashlib.sha256(zf.read(rs.PREFLIGHT_EVIDENCE_FILENAME)).hexdigest(),
+                fixture["preflight_sha"],
+            )
+        binding = fixture["binding_bundle"]["binding"]
+        self.assertEqual(binding["kind"], rs.PUBLICATION_BINDING_KIND)
+        self.assertEqual(binding["release"]["tag"], fixture["version"])
+        self.assertEqual(binding["release_notes"]["name"], "CHANGELOG.md")
+        self.assertEqual(len(binding["assets"]), 7)
+        self.assertEqual(binding["preflight"]["manifest_sha256"], fixture["preflight_sha"])
+        self.assertEqual(binding["build"]["manifest_sha256"], fixture["manifest_sha"])
+        self.assertEqual(binding["validation"]["manifest_sha256"], fixture["validation_manifest_sha"])
+        self.assertEqual(
+            rs.publication_binding_sha256(binding),
+            fixture["binding_sha"],
+        )
+        summary = summary_path.read_text(encoding="utf-8")
+        self.assertIn("## Release validation summary", summary)
+        self.assertIn("Overall status: **PASS**", summary)
+        self.assertIn("Source commit", summary)
+        self.assertIn("Build artifact", summary)
+        self.assertIn("Preflight artifact", summary)
+        self.assertIn("Binary scanner targets", summary)
+        self.assertIn("Database modified", summary)
+        self.assertIn("Evidence expires", summary)
+        self.assertIn("## Publication authorization preparation", summary)
+        self.assertIn(fixture["binding_sha"], summary)
+        self.assertIn("disabled in committed source", summary)
+        malicious = {
+            "release": {"tag": "v1.0.0\n<script>alert(1)</script>", "prerelease": True},
+            "source": {"commit_sha": "a" * 40, "tree_sha": "b" * 40},
+            "workflow": {"run_id": 1, "run_attempt": 1},
+            "build_artifact": {"id": 1, "digest": "sha256:" + "c" * 64},
+            "build_manifest": {"sha256": "d" * 64},
+            "preflight_evidence": {"artifact_id": 2, "artifact_digest": "sha256:" + "e" * 64, "manifest_sha256": "f" * 64},
+            "validation": {
+                "status": "FAIL",
+                "completion_timestamp": NOW.isoformat(),
+                "evidence_expires_at": NOW.isoformat(),
+                "failure_codes": ["FAIL_X"],
+                "errors": ["bad <script>\nline2 | `x`"],
+            },
+            "binary_scan": {
+                "database": "https://vuln.go.dev",
+                "database_last_modified": "2026-12-16T21:59:06Z",
+                "database_validation": {"status": "FAIL", "errors": ["bad\nmessage"]},
+                "targets": [
+                    {
+                        "target": "linux/amd64\nmalicious",
+                        "status": "FAIL",
+                        "exit_code": 1,
+                        "timed_out": False,
+                        "duration_ms": 1,
+                        "findings": {"symbol": 1, "package": 0, "module": 0, "total": 1, "unique_osv_ids": ["GO-2026-9999\nbad"]},
+                    }
+                ],
+            },
+        }
+        markdown = rs.validation_summary_markdown(malicious)
+        self.assertNotIn("<script>", markdown)
+        self.assertNotIn("\nline2", markdown)
+        self.assertIn("&#92;n", markdown)
+        self.assertIn("GO-2026-9999", markdown)
+
+    def test_validation_preflight_expiry_uses_injected_clock(self):
+        fixture = build_publication_fixture(self.root)
+        client = self._fresh_client(fixture)
+        later = NOW + dt.timedelta(days=30)
+        # Keep the build artifact valid under the injected clock so only the
+        # preflight artifact's fixed-calendar expiry rejects validation.
+        client.routes["/repos/loxley/aerolatch/actions/artifacts/555"]["expires_at"] = "2030-01-01T00:00:00Z"
+        output = self.root / "expired-preflight-validation"
+        with patch_build_info(fixture), mock.patch.dict(os.environ, {"FAKE_SCANNER_MODE": "clean"}, clear=False):
+            code, manifest = rs.validate_release_artifact(
+                client=client,
+                source_root=fixture["root"],
+                output_dir=output,
+                version=fixture["version"],
+                source_commit=fixture["commit"],
+                source_tree=fixture["tree"],
+                build_artifact_id=555,
+                build_artifact_digest=fixture["outer_digest"],
+                build_manifest_sha256=fixture["manifest_sha"],
+                expected_ci_run_id=50678407170,
+                expected_ci_run_attempt=1,
+                expected_codeql_run_id=50678407154,
+                expected_codeql_analysis_id=2448411699,
+                run_id=123456,
+                run_attempt=1,
+                preflight_artifact_id=444,
+                preflight_artifact_digest=fixture["preflight_digest"],
+                preflight_manifest_sha256=fixture["preflight_sha"],
+                scanner=str(fixture["scanner"]),
+                now_fn=lambda: later,
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(manifest["validation"]["status"], "FAIL")
+        self.assertIn("FAIL_ARTIFACT", manifest["validation"]["failure_codes"])
+        self.assertTrue(any("preflight artifact is expired" in error for error in manifest["validation"]["errors"]))
+
+    def test_prepare_binding_tampering_and_legacy_manifest_rejection(self):
+        cases = [
+            ("missing_preflight", lambda m: m.pop("preflight_evidence", None)),
+            (
+                "ci_identity",
+                lambda m: m["expected_evidence"].__setitem__("ci_run_id", 999),
+            ),
+            (
+                "ci_eligibility",
+                lambda m: m["eligibility"]["ci"].__setitem__("id", 999),
+            ),
+            (
+                "codeql_identity",
+                lambda m: m["expected_evidence"].__setitem__("codeql_analysis_id", 999),
+            ),
+            (
+                "release_title",
+                lambda m: m["release"].__setitem__("title", "tampered title"),
+            ),
+            (
+                "validation_status",
+                lambda m: m["validation"].__setitem__("status", "FAIL"),
+            ),
+            (
+                "finding",
+                lambda m: m["binary_scan"]["targets"][0]["findings"].__setitem__("total", 1),
+            ),
+            (
+                "asset_hash",
+                lambda m: m["validated_assets"][0].__setitem__("sha256", "0" * 64),
+            ),
+            (
+                "build_artifact_digest",
+                lambda m: m["build_artifact"].__setitem__("digest", "sha256:" + "0" * 64),
+            ),
+            (
+                "source_tree",
+                lambda m: m["source"].__setitem__("tree_sha", "0" * 40),
+            ),
+        ]
+        for label, mutate in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_publication_fixture(Path(tmp_text))
+                updated = self._rewrite_validation_zip(fixture, mutate)
+                client = self._fresh_client(fixture)
+                with self.assertRaises(rs.ReleaseSecurityError):
+                    rs.prepare_publication_binding(
+                        **self._prepare_kwargs(fixture, client, **updated),
+                        now_fn=lambda: NOW,
+                    )
+
+    def test_publication_environment_guard_rejects_missing_autocreated_and_drifted(self):
+        fixture = build_publication_fixture(self.root)
+        base_routes = copy.deepcopy(fixture["client"].routes)
+        env_path = "/repos/loxley/aerolatch/environments/release-publish"
+        policies_path = f"{env_path}/deployment-branch-policies"
+        approvals_path = "/repos/loxley/aerolatch/actions/runs/123456/approvals"
+
+        def drop(path):
+            return lambda r: r.pop(path, None)
+
+        mutations = [
+            ("missing_env", drop(env_path)),
+            ("wrong_id", lambda r: r[env_path].__setitem__("id", 1)),
+            ("wrong_name", lambda r: r[env_path].__setitem__("name", "other")),
+            ("admin_bypass", lambda r: r[env_path].__setitem__("can_admins_bypass", True)),
+            ("missing_bypass", lambda r: r[env_path].pop("can_admins_bypass", None)),
+            ("policy_null", lambda r: r[env_path].__setitem__("deployment_branch_policy", None)),
+            (
+                "protected_branch_policy",
+                lambda r: r[env_path].__setitem__(
+                    "deployment_branch_policy", {"protected_branches": True, "custom_branch_policies": False}
+                ),
+            ),
+            ("no_rules", lambda r: r[env_path].__setitem__("protection_rules", [])),
+            (
+                "wait_timer",
+                lambda r: r[env_path]["protection_rules"].append({"id": 2, "type": "wait_timer", "wait_timer": 1}),
+            ),
+            ("wrong_rule_type", lambda r: r[env_path]["protection_rules"][0].__setitem__("type", "wait_timer")),
+            (
+                "unexpected_rule_field",
+                lambda r: r[env_path]["protection_rules"][0].__setitem__("wait_timer", 5),
+            ),
+            (
+                "self_review",
+                lambda r: r[env_path]["protection_rules"][0].__setitem__("prevent_self_review", True),
+            ),
+            (
+                "reviewer_missing",
+                lambda r: r[env_path]["protection_rules"][0].__setitem__("reviewers", []),
+            ),
+            (
+                "reviewer_wrong_id",
+                lambda r: r[env_path]["protection_rules"][0]["reviewers"][0]["reviewer"].__setitem__("id", 1),
+            ),
+            (
+                "reviewer_wrong_login",
+                lambda r: r[env_path]["protection_rules"][0]["reviewers"][0]["reviewer"].__setitem__("login", "other"),
+            ),
+            (
+                "reviewer_team",
+                lambda r: r[env_path]["protection_rules"][0]["reviewers"][0].__setitem__("type", "Team"),
+            ),
+            ("policies_missing", drop(policies_path)),
+            ("policies_zero", lambda r: r[policies_path].__setitem__("total_count", 0)),
+            (
+                "branch_wildcard",
+                lambda r: r[policies_path]["branch_policies"][0].__setitem__("name", "*"),
+            ),
+            (
+                "branch_tag",
+                lambda r: r[policies_path]["branch_policies"][0].__setitem__("type", "tag"),
+            ),
+            (
+                "extra_policy",
+                lambda r: r[policies_path]["branch_policies"].append({"id": 12, "type": "branch", "name": "dev"}),
+            ),
+            ("approvals_missing", drop(approvals_path)),
+            ("approvals_empty", lambda r: r.__setitem__(approvals_path, [])),
+            ("approval_rejected", lambda r: r[approvals_path][0].__setitem__("state", "rejected")),
+            ("approval_wrong_user", lambda r: r[approvals_path][0]["user"].__setitem__("id", 1)),
+            ("approval_wrong_env", lambda r: r[approvals_path][0]["environments"][0].__setitem__("id", 1)),
+            (
+                "approval_env_bypass",
+                lambda r: r[approvals_path][0]["environments"][0].__setitem__("can_admins_bypass", True),
+            ),
+            (
+                "approval_duplicate",
+                lambda r: r[approvals_path].append(copy.deepcopy(r[approvals_path][0])),
+            ),
+        ]
+        for label, mutate in mutations:
+            with self.subTest(label=label):
+                routes = copy.deepcopy(base_routes)
+                mutate(routes)
+                client = FakeGitHubClient(routes)
+                with self.assertRaises(rs.EnvironmentGateError):
+                    rs.verify_publication_environment(
+                        client,
+                        run_id=123456,
+                        expected_environment_id=fixture["environment_id"],
+                        now_fn=lambda: NOW,
+                    )
+        valid = rs.verify_publication_environment(
+            FakeGitHubClient(copy.deepcopy(base_routes)),
+            run_id=123456,
+            expected_environment_id=fixture["environment_id"],
+            now_fn=lambda: NOW,
+        )
+        self.assertEqual(valid["environment"]["id"], fixture["environment_id"])
+        self.assertEqual(valid["approval"]["state"], "approved")
+
+    def test_freshness_boundaries_and_expired_artifacts(self):
+        fixture = build_publication_fixture(self.root)
+        binding = fixture["binding_bundle"]["binding"]
+        valid = rs.verify_validation_publication_freshness(binding, now_fn=lambda: NOW)
+        self.assertEqual(valid["validation_age_seconds"], 0.0)
+        self.assertEqual(valid["database_age_seconds"], (NOW - dt.datetime(2026, 12, 16, 21, 59, 6, tzinfo=dt.timezone.utc)).total_seconds())
+        bad_bindings = []
+        future = copy.deepcopy(binding)
+        future["validation"]["completion_timestamp"] = rs.format_timestamp(NOW + dt.timedelta(seconds=1))
+        future["validation"]["evidence_expires_at"] = rs.format_timestamp(NOW + dt.timedelta(hours=24, seconds=1))
+        bad_bindings.append(("future_completion", future, NOW))
+        expired = copy.deepcopy(binding)
+        expired["validation"]["completion_timestamp"] = rs.format_timestamp(NOW - dt.timedelta(hours=25))
+        expired["validation"]["evidence_expires_at"] = rs.format_timestamp(NOW - dt.timedelta(hours=1))
+        bad_bindings.append(("expired_evidence", expired, NOW))
+        old_db = copy.deepcopy(binding)
+        old_db["validation"]["database_last_modified"] = rs.format_timestamp(NOW - dt.timedelta(days=8))
+        bad_bindings.append(("old_db", old_db, NOW))
+        future_db = copy.deepcopy(binding)
+        future_db["validation"]["database_last_modified"] = rs.format_timestamp(NOW + dt.timedelta(seconds=1))
+        bad_bindings.append(("future_db", future_db, NOW))
+        for label, candidate, when in bad_bindings:
+            with self.subTest(label=label), self.assertRaises(rs.PublicationEligibilityError):
+                rs.verify_validation_publication_freshness(candidate, now_fn=lambda when=when: when)
+        # Artifact metadata expiration fails before any mutation.
+        routes = copy.deepcopy(fixture["client"].routes)
+        routes["/repos/loxley/aerolatch/actions/artifacts/555"]["expired"] = True
+        client = PublicationFakeClient(routes, dict(fixture["client"].artifacts))
+        code, result = self._run_publish(fixture, client=client)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["state"], rs.PUBLICATION_STATE_FAILED_BEFORE_REMOTE)
+        self.assertEqual(client.mutations, [])
+
+    def test_publication_happy_path_stable_and_prerelease(self):
+        for version, prerelease, expected_latest in (
+            ("v0.7.0", False, 9001),
+            ("v0.7.0-rc.1", True, 489286980),
+        ):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_publication_fixture(Path(tmp_text), version=version)
+                client = self._fresh_client(fixture)
+                code, result = self._run_publish(fixture, client=client)
+                self.assertEqual(code, 0, result)
+                self.assertEqual(result["state"], rs.PUBLICATION_STATE_PUBLISHED_VERIFIED)
+                self.assertTrue(result["published"])
+                self.assertFalse(result["reconciled"])
+                self.assertIsNone(result["failure_code"])
+                self.assertEqual(result["release"]["prerelease"], prerelease)
+                self.assertEqual(result["release"]["make_latest"], not prerelease)
+                mutation_names = [name for name, _ in client.mutations]
+                self.assertEqual(
+                    mutation_names,
+                    ["create_tag_ref", "create_release"] + ["upload_release_asset"] * 7 + ["update_release"],
+                )
+                tag_mutation = client.mutations[0][1]
+                self.assertEqual(tag_mutation["tag"], version)
+                self.assertEqual(tag_mutation["sha"], fixture["source_commit"])
+                release_payload = client.mutations[1][1]
+                self.assertTrue(release_payload["draft"])
+                self.assertEqual(release_payload["target_commitish"], fixture["source_commit"])
+                self.assertEqual(release_payload["prerelease"], prerelease)
+                self.assertEqual(release_payload["make_latest"], "false" if prerelease else "true")
+                uploads = [payload for name, payload in client.mutations if name == "upload_release_asset"]
+                self.assertEqual([item["name"] for item in uploads], sorted(item["name"] for item in fixture["binding_bundle"]["binding"]["assets"]))
+                self.assertTrue(all(item["size"] > 0 for item in uploads))
+                publish_payload = client.mutations[-1][1]["payload"]
+                self.assertEqual(
+                    publish_payload,
+                    {"draft": False, "prerelease": prerelease, "make_latest": "false" if prerelease else "true"},
+                )
+                latest = client.routes["/repos/loxley/aerolatch/releases/latest"]
+                self.assertEqual(latest["id"], expected_latest)
+                self.assertEqual(client.routes["/repos/loxley/aerolatch/releases/9001"]["tag_name"], version)
+        destructive_names = {
+            name for name in dir(rs.GitHubClient) if any(word in name.lower() for word in ("delete", "remove", "overwrite"))
+        }
+        self.assertEqual(destructive_names, set())
+
+    def test_publication_rejects_before_mutation_on_all_mandatory_gates(self):
+        fixture = build_publication_fixture(self.root)
+        base_routes = copy.deepcopy(fixture["client"].routes)
+        base_artifacts = dict(fixture["client"].artifacts or {})
+        cases = []
+        cases.append(("binding_mismatch", copy.deepcopy(base_routes), "0" * 64, lambda: NOW))
+        routes = copy.deepcopy(base_routes)
+        routes["/repos/loxley/aerolatch/git/ref/heads/main"]["object"]["sha"] = "0" * 40
+        cases.append(("main_advanced", routes, None, lambda: NOW))
+        routes = copy.deepcopy(base_routes)
+        routes["/repos/loxley/aerolatch/git/ref/tags/v0.7.0"] = {
+            "ref": "refs/tags/v0.7.0",
+            "object": {"sha": fixture["source_commit"], "type": "commit"},
+        }
+        cases.append(("tag_conflict", routes, None, lambda: NOW))
+        routes = copy.deepcopy(base_routes)
+        routes["/repos/loxley/aerolatch/releases"].append(
+            {"id": 1, "tag_name": fixture["version"], "draft": True, "prerelease": False}
+        )
+        cases.append(("release_conflict", routes, None, lambda: NOW))
+        routes = copy.deepcopy(base_routes)
+        routes["/repos/loxley/aerolatch/actions/workflows/404639306/runs"]["workflow_runs"][0]["conclusion"] = "failure"
+        cases.append(("ci_failed", routes, None, lambda: NOW))
+        routes = copy.deepcopy(base_routes)
+        routes["/repos/loxley/aerolatch/code-scanning/analyses"][0]["results_count"] = 1
+        cases.append(("codeql_results", routes, None, lambda: NOW))
+        routes = copy.deepcopy(base_routes)
+        routes["/repos/loxley/aerolatch/releases"].append(
+            {"id": 9002, "tag_name": "v0.8.0", "draft": False, "prerelease": False}
+        )
+        cases.append(("semver_not_forward", routes, None, lambda: NOW))
+        cases.append(("stale_evidence", copy.deepcopy(base_routes), None, lambda: NOW + dt.timedelta(hours=24, seconds=1)))
+        routes = copy.deepcopy(base_routes)
+        routes["/repos/loxley/aerolatch/environments/release-publish"]["can_admins_bypass"] = True
+        cases.append(("environment_drift", routes, None, lambda: NOW))
+        routes = copy.deepcopy(base_routes)
+        routes["/repos/loxley/aerolatch/actions/artifacts/555"]["digest"] = "sha256:" + "0" * 64
+        cases.append(("artifact_metadata_tamper", routes, None, lambda: NOW))
+        for label, routes, binding_digest, now_fn in cases:
+            with self.subTest(label=label):
+                client = PublicationFakeClient(routes, dict(base_artifacts))
+                code, result = self._run_publish(
+                    fixture,
+                    client=client,
+                    binding=binding_digest,
+                    now_fn=now_fn,
+                )
+                self.assertEqual(code, 1)
+                self.assertFalse(result["published"])
+                self.assertIn(
+                    result["state"],
+                    (rs.PUBLICATION_STATE_FAILED_BEFORE_REMOTE, rs.PUBLICATION_STATE_OUTCOME_UNKNOWN),
+                )
+                self.assertEqual(client.mutations, [])
+
+    def test_publication_upload_url_redirect_and_credential_safety(self):
+        release_id = 9001
+        valid_urls = (
+            "https://uploads.github.com/repos/loxley/aerolatch/releases/9001/assets{?name,label}",
+            "https://uploads.github.com/repos/loxley/aerolatch/releases/9001/assets{?name}",
+            "https://uploads.github.com/repos/loxley/aerolatch/releases/9001/assets",
+        )
+        for value in valid_urls:
+            self.assertEqual(
+                rs.validate_release_upload_url(value, release_id),
+                "https://uploads.github.com/repos/loxley/aerolatch/releases/9001/assets",
+            )
+        bad_urls = (
+            "http://uploads.github.com/repos/loxley/aerolatch/releases/9001/assets{?name,label}",
+            "https://evil.example/repos/loxley/aerolatch/releases/9001/assets{?name,label}",
+            "https://api.github.com/repos/loxley/aerolatch/releases/9001/assets",
+            "https://user:supersecret@uploads.github.com/repos/loxley/aerolatch/releases/9001/assets",
+            "https://uploads.github.com/repos/loxley/other/releases/9001/assets",
+            "https://uploads.github.com/repos/loxley/aerolatch/releases/9002/assets",
+            "https://uploads.github.com/repos/loxley/aerolatch/releases/9001/assets/extra",
+            "https://uploads.github.com/repos/loxley/aerolatch/releases/9001/assets?name=x",
+            "https://uploads.github.com/repos/loxley/aerolatch/releases/9001/assets#frag",
+            "https://uploads.github.com/repos/loxley/aerolatch/releases/9001/assets{?name,other}",
+        )
+        for value in bad_urls:
+            with self.subTest(url=value), self.assertRaises(rs.PublicationStateError) as caught:
+                rs.validate_release_upload_url(value, release_id)
+            self.assertNotIn("supersecret", str(caught.exception))
+        client = rs.GitHubClient(token="TOP_SECRET_TOKEN", api_url="https://evil.example")
+        with self.assertRaises(rs.ApiError) as caught:
+            client._trusted_api_url("/repos/loxley/aerolatch/git/refs")
+        self.assertNotIn("TOP_SECRET_TOKEN", str(caught.exception))
+        valid_client = rs.GitHubClient(token="TOP_SECRET_TOKEN")
+        self.assertEqual(
+            valid_client._trusted_api_url("/repos/loxley/aerolatch/releases"),
+            "https://api.github.com/repos/loxley/aerolatch/releases",
+        )
+        with self.assertRaises(rs.ApiError):
+            rs._RejectRedirectHandler().redirect_request(
+                None, None, 302, "Found", {}, "https://evil.example/steal"
+            )
+        handler = rs._StripAuthOnCrossHostRedirect()
+        req = urllib.request.Request(
+            "https://api.github.com/repos/loxley/aerolatch/releases",
+            headers={"Authorization": "Bearer TOP_SECRET_TOKEN"},
+        )
+        redirected = handler.redirect_request(
+            req, None, 302, "Found", {}, "https://pipelines.actions.githubusercontent.com/download"
+        )
+        self.assertNotIn("Authorization", redirected.headers)
+        self.assertNotIn("TOP_SECRET_TOKEN", str(redirected.header_items()))
+        with self.assertRaises(rs.PublicationStateError):
+            valid_client.upload_release_asset(
+                "https://evil.example/repos/loxley/aerolatch/releases/9001/assets",
+                release_id,
+                "checksums.txt",
+                b"data",
+                "text/plain",
+            )
+        # Untrusted API-provided upload URL is rejected before any upload mutation.
+        fixture = build_publication_fixture(self.root)
+        client = self._fresh_client(fixture)
+        client.draft_create_mode = "bad_upload_url"
+        code, result = self._run_publish(fixture, client=client)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["state"], rs.PUBLICATION_STATE_PARTIAL_REMOTE)
+        self.assertFalse(result["published"])
+        self.assertEqual([name for name, _ in client.mutations], ["create_tag_ref", "create_release"])
+
+    def test_publication_bad_draft_metadata_stops_before_upload(self):
+        for mode, expected_fragment in (("bad_metadata", "body"), ("bad_title", "title")):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_publication_fixture(Path(tmp_text))
+                client = self._fresh_client(fixture)
+                client.draft_create_mode = mode
+                code, result = self._run_publish(fixture, client=client)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["state"], rs.PUBLICATION_STATE_PARTIAL_REMOTE)
+                self.assertFalse(result["published"])
+                self.assertEqual([name for name, _ in client.mutations], ["create_tag_ref", "create_release"])
+                self.assertIn(expected_fragment, result["error"])
+
+    def test_known_tag_failure_distinguishes_absent_from_unreadable_observation(self):
+        cases = (
+            ("known_absent", "read", rs.PUBLICATION_STATE_FAILED_BEFORE_REMOTE, True, False),
+            ("unreadable_after_failed_mutation", "fail_after_create", rs.PUBLICATION_STATE_OUTCOME_UNKNOWN, False, None),
+        )
+        for label, read_mode, expected_state, expected_known, expected_present in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_publication_fixture(Path(tmp_text))
+                client = self._fresh_client(fixture)
+                client.tag_create_mode = "fail"
+                client.tag_read_mode = read_mode
+                code, result = self._run_publish(fixture, client=client)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["state"], expected_state)
+                self.assertFalse(result["published"])
+                self.assertEqual([name for name, _ in client.mutations], ["create_tag_ref"])
+                observed = result["observed_remote_state"]["tag"]
+                self.assertIs(observed.get("known"), expected_known)
+                if expected_present is not None:
+                    self.assertIs(observed.get("present"), expected_present)
+
+    def test_ambiguous_early_mutations_reconcile_and_never_adopt_or_continue(self):
+        cases = [
+            ("tag_present", "tag_create_mode", "ambiguous_present", ["create_tag_ref"], rs.PUBLICATION_STATE_PARTIAL_REMOTE, False),
+            ("tag_absent", "tag_create_mode", "ambiguous_absent", ["create_tag_ref"], rs.PUBLICATION_STATE_OUTCOME_UNKNOWN, False),
+            ("draft_present", "draft_create_mode", "ambiguous_present", ["create_tag_ref", "create_release"], rs.PUBLICATION_STATE_PARTIAL_REMOTE, False),
+            ("draft_absent", "draft_create_mode", "ambiguous_absent", ["create_tag_ref", "create_release"], rs.PUBLICATION_STATE_OUTCOME_UNKNOWN, False),
+            (
+                "asset_present",
+                "asset_upload_mode",
+                "ambiguous_present",
+                ["create_tag_ref", "create_release", "upload_release_asset"],
+                rs.PUBLICATION_STATE_PARTIAL_REMOTE,
+                False,
+            ),
+            (
+                "asset_absent",
+                "asset_upload_mode",
+                "ambiguous_absent",
+                ["create_tag_ref", "create_release", "upload_release_asset"],
+                rs.PUBLICATION_STATE_PARTIAL_REMOTE,
+                False,
+            ),
+        ]
+        for label, attribute, mode, expected_mutations, expected_state, published in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_publication_fixture(Path(tmp_text))
+                client = self._fresh_client(fixture)
+                setattr(client, attribute, mode)
+                code, result = self._run_publish(fixture, client=client)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["state"], expected_state)
+                self.assertIs(result["published"], published)
+                self.assertEqual([name for name, _ in client.mutations], expected_mutations)
+                self.assertNotIn("update_release", [name for name, _ in client.mutations])
+                self.assertIn("observed_remote_state", result)
+
+    def test_ambiguous_final_patch_reconciliation_and_published_verification_failure(self):
+        cases = [
+            (
+                "ambiguous_published",
+                "ambiguous_published",
+                0,
+                rs.PUBLICATION_STATE_PUBLISHED_VERIFIED,
+                True,
+                True,
+            ),
+            (
+                "ambiguous_not_published",
+                "ambiguous_not_published",
+                1,
+                rs.PUBLICATION_STATE_PARTIAL_REMOTE,
+                False,
+                False,
+            ),
+            (
+                "published_bad_verification",
+                "bad_verification",
+                1,
+                rs.PUBLICATION_STATE_PUBLISHED_VERIFICATION_FAILED,
+                True,
+                False,
+            ),
+            (
+                "publish_failure",
+                "fail",
+                1,
+                rs.PUBLICATION_STATE_PARTIAL_REMOTE,
+                False,
+                False,
+            ),
+            (
+                "still_draft_response",
+                "still_draft",
+                1,
+                rs.PUBLICATION_STATE_PARTIAL_REMOTE,
+                False,
+                False,
+            ),
+        ]
+        for label, mode, expected_code, expected_state, published, reconciled in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_publication_fixture(Path(tmp_text))
+                client = self._fresh_client(fixture)
+                client.publish_mode = mode
+                code, result = self._run_publish(fixture, client=client)
+                self.assertEqual(code, expected_code)
+                self.assertEqual(result["state"], expected_state)
+                self.assertIs(result["published"], published)
+                self.assertEqual(result["reconciled"], reconciled)
+                self.assertEqual([name for name, _ in client.mutations].count("update_release"), 1)
+
+    def test_publication_asset_response_and_inventory_failures(self):
+        for mode in ("digest_null", "digest_bad", "state_open", "fail", "unexpected_asset"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_publication_fixture(Path(tmp_text))
+                client = self._fresh_client(fixture)
+                client.asset_upload_mode = mode
+                code, result = self._run_publish(fixture, client=client)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["state"], rs.PUBLICATION_STATE_PARTIAL_REMOTE)
+                self.assertFalse(result["published"])
+                self.assertEqual([name for name, _ in client.mutations].count("upload_release_asset"), 1)
+                self.assertNotIn("update_release", [name for name, _ in client.mutations])
+
+    def test_publication_partial_asset_upload_failure_stops_without_retry(self):
+        fixture = build_publication_fixture(self.root)
+        client = self._fresh_client(fixture)
+        client.asset_upload_fail_after = 2
+        code, result = self._run_publish(fixture, client=client)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["state"], rs.PUBLICATION_STATE_PARTIAL_REMOTE)
+        self.assertFalse(result["published"])
+        mutation_names = [name for name, _ in client.mutations]
+        self.assertEqual(mutation_names.count("upload_release_asset"), 3)
+        self.assertEqual(mutation_names[:2], ["create_tag_ref", "create_release"])
+        self.assertNotIn("update_release", mutation_names)
+        observed_assets = result["observed_remote_state"]["assets"]["assets"]
+        self.assertEqual(len(observed_assets), 2)
+        self.assertTrue(all(asset["state"] == "uploaded" for asset in observed_assets))
+
+    def test_publication_tampered_binding_and_asset_bytes_rejected_without_mutation(self):
+        fixture = build_publication_fixture(self.root)
+        client = PublicationFakeClient(
+            copy.deepcopy(fixture["client"].routes), dict(fixture["client"].artifacts or {})
+        )
+        # Tamper build artifact bytes while API digest/size metadata stays old: fail before mutation.
+        client.artifacts[555] = fixture["outer_data"] + b"tampered"
+        code, result = self._run_publish(fixture, client=client)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["state"], rs.PUBLICATION_STATE_FAILED_BEFORE_REMOTE)
+        self.assertFalse(result["published"])
+        self.assertEqual(client.mutations, [])
+        # Tamper preflight evidence bytes inside validation artifact while metadata is unchanged.
+        client = PublicationFakeClient(
+            copy.deepcopy(fixture["client"].routes), dict(fixture["client"].artifacts or {})
+        )
+        with zipfile.ZipFile(io.BytesIO(fixture["validation_zip"])) as zf:
+            members = {info.filename: zf.read(info.filename) for info in zf.infolist()}
+        members[rs.PREFLIGHT_EVIDENCE_FILENAME] = members[rs.PREFLIGHT_EVIDENCE_FILENAME].replace(b"v0.7.0", b"v0.7.1")
+        client.artifacts[666] = make_zip(
+            members, {name: 0o644 for name in members}, method=zipfile.ZIP_DEFLATED
+        )
+        code, result = self._run_publish(fixture, client=client)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["state"], rs.PUBLICATION_STATE_FAILED_BEFORE_REMOTE)
+        self.assertEqual(client.mutations, [])
+        # Preflight artifact metadata tampering is rejected before any mutation.
+        fixture2 = build_publication_fixture(self.root / "preflight-tamper")
+        client2 = self._fresh_client(fixture2)
+        client2.routes["/repos/loxley/aerolatch/actions/artifacts/444"]["digest"] = "sha256:" + "0" * 64
+        code, result = self._run_publish(fixture2, client=client2)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["state"], rs.PUBLICATION_STATE_FAILED_BEFORE_REMOTE)
+        self.assertEqual(client2.mutations, [])
 
 
 class EvidenceReportTests(unittest.TestCase):

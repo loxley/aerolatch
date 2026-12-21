@@ -42,6 +42,9 @@ jobs:
       codeql_run_id: ${{ steps.preflight.outputs.codeql_run_id }}
       codeql_run_attempt: ${{ steps.preflight.outputs.codeql_run_attempt }}
       codeql_analysis_id: ${{ steps.preflight.outputs.codeql_analysis_id }}
+      preflight_artifact_id: ${{ steps.upload_preflight.outputs['artifact-id'] }}
+      preflight_artifact_digest: ${{ steps.upload_preflight.outputs['artifact-digest'] }}
+      preflight_manifest_sha256: ${{ steps.preflight.outputs.preflight_manifest_sha256 }}
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,6 +63,15 @@ jobs:
             --version "$RELEASE_VERSION" \
             --source-root "$GITHUB_WORKSPACE" \
             --output "$RUNNER_TEMP/release-preflight.json"
+      - name: Upload immutable preflight evidence
+        id: upload_preflight
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-preflight
+          path: ${{ runner.temp }}/release-preflight.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: false
 
   build:
     name: Build release artifacts once
@@ -158,6 +170,11 @@ jobs:
       contents: read
       actions: read
       security-events: read
+    outputs:
+      validation_artifact_id: ${{ steps.upload_validation.outputs['artifact-id'] }}
+      validation_artifact_digest: ${{ steps.upload_validation.outputs['artifact-digest'] }}
+      validation_manifest_sha256: ${{ steps.validate.outputs.validation_manifest_sha256 }}
+      validation_manifest_size: ${{ steps.validate.outputs.validation_manifest_size }}
     steps:
       - name: Checkout exact source for source-asset verification
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -173,11 +190,15 @@ jobs:
       - name: Install govulncheck v1.11.0
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - name: Download, verify, extract, and scan exact release binaries
+        id: validate
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
           SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
           SOURCE_TREE: ${{ needs.preflight.outputs.source_tree }}
+          PREFLIGHT_ARTIFACT_ID: ${{ needs.preflight.outputs.preflight_artifact_id }}
+          PREFLIGHT_ARTIFACT_DIGEST: ${{ needs.preflight.outputs.preflight_artifact_digest }}
+          PREFLIGHT_MANIFEST_SHA256: ${{ needs.preflight.outputs.preflight_manifest_sha256 }}
           BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
           BUILD_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
           BUILD_MANIFEST_SHA256: ${{ needs.build.outputs.manifest_sha256 }}
@@ -193,6 +214,9 @@ jobs:
             --version "$RELEASE_TAG" \
             --source-commit "$SOURCE_COMMIT" \
             --source-tree "$SOURCE_TREE" \
+            --preflight-artifact-id "$PREFLIGHT_ARTIFACT_ID" \
+            --preflight-artifact-digest "$PREFLIGHT_ARTIFACT_DIGEST" \
+            --preflight-manifest-sha256 "$PREFLIGHT_MANIFEST_SHA256" \
             --build-artifact-id "$BUILD_ARTIFACT_ID" \
             --build-artifact-digest "$BUILD_ARTIFACT_DIGEST" \
             --build-manifest-sha256 "$BUILD_MANIFEST_SHA256" \
@@ -206,6 +230,7 @@ jobs:
             --output-dir "$VALIDATION_OUTPUT_DIR" \
             --scanner govulncheck
       - name: Upload release validation evidence
+        id: upload_validation
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -214,3 +239,137 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: false
+
+  prepare:
+    name: Prepare publication authorization binding
+    needs:
+      - preflight
+      - build
+      - validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      binding_sha256: ${{ steps.binding.outputs.binding_sha256 }}
+    steps:
+      - name: Checkout exact source for binding verification
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.source_commit }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Compute canonical publication authorization binding
+        id: binding
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.preflight.outputs.source_tree }}
+          PREFLIGHT_ARTIFACT_ID: ${{ needs.preflight.outputs.preflight_artifact_id }}
+          PREFLIGHT_ARTIFACT_DIGEST: ${{ needs.preflight.outputs.preflight_artifact_digest }}
+          PREFLIGHT_MANIFEST_SHA256: ${{ needs.preflight.outputs.preflight_manifest_sha256 }}
+          BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          BUILD_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+          BUILD_MANIFEST_SHA256: ${{ needs.build.outputs.manifest_sha256 }}
+          VALIDATION_ARTIFACT_ID: ${{ needs.validate.outputs.validation_artifact_id }}
+          VALIDATION_ARTIFACT_DIGEST: ${{ needs.validate.outputs.validation_artifact_digest }}
+          VALIDATION_MANIFEST_SHA256: ${{ needs.validate.outputs.validation_manifest_sha256 }}
+          EXPECTED_CI_RUN_ID: ${{ needs.preflight.outputs.ci_run_id }}
+          EXPECTED_CI_RUN_ATTEMPT: ${{ needs.preflight.outputs.ci_run_attempt }}
+          EXPECTED_CODEQL_RUN_ID: ${{ needs.preflight.outputs.codeql_run_id }}
+          EXPECTED_CODEQL_ANALYSIS_ID: ${{ needs.preflight.outputs.codeql_analysis_id }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          python3 -I -B scripts/release_security.py prepare-publication \
+            --version "$RELEASE_TAG" \
+            --source-commit "$SOURCE_COMMIT" \
+            --source-tree "$SOURCE_TREE" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --preflight-artifact-id "$PREFLIGHT_ARTIFACT_ID" \
+            --preflight-artifact-digest "$PREFLIGHT_ARTIFACT_DIGEST" \
+            --preflight-manifest-sha256 "$PREFLIGHT_MANIFEST_SHA256" \
+            --build-artifact-id "$BUILD_ARTIFACT_ID" \
+            --build-artifact-digest "$BUILD_ARTIFACT_DIGEST" \
+            --build-manifest-sha256 "$BUILD_MANIFEST_SHA256" \
+            --validation-artifact-id "$VALIDATION_ARTIFACT_ID" \
+            --validation-artifact-digest "$VALIDATION_ARTIFACT_DIGEST" \
+            --validation-manifest-sha256 "$VALIDATION_MANIFEST_SHA256" \
+            --expected-ci-run-id "$EXPECTED_CI_RUN_ID" \
+            --expected-ci-run-attempt "$EXPECTED_CI_RUN_ATTEMPT" \
+            --expected-codeql-run-id "$EXPECTED_CODEQL_RUN_ID" \
+            --expected-codeql-analysis-id "$EXPECTED_CODEQL_ANALYSIS_ID" \
+            --source-root "$GITHUB_WORKSPACE"
+
+  publish:
+    # Dormant until a separately authorized protected activation PR.
+    name: Publish validated release (disabled until activation)
+    needs:
+      - preflight
+      - build
+      - validate
+      - prepare
+    if: ${{ github.event_name == 'release' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release-publish
+      deployment: false
+    permissions:
+      contents: write
+      actions: read
+      security-events: read
+    steps:
+      - name: Checkout exact validated source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.source_commit }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Publish validated release assets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.preflight.outputs.source_tree }}
+          PREFLIGHT_ARTIFACT_ID: ${{ needs.preflight.outputs.preflight_artifact_id }}
+          PREFLIGHT_ARTIFACT_DIGEST: ${{ needs.preflight.outputs.preflight_artifact_digest }}
+          PREFLIGHT_MANIFEST_SHA256: ${{ needs.preflight.outputs.preflight_manifest_sha256 }}
+          BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          BUILD_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+          BUILD_MANIFEST_SHA256: ${{ needs.build.outputs.manifest_sha256 }}
+          VALIDATION_ARTIFACT_ID: ${{ needs.validate.outputs.validation_artifact_id }}
+          VALIDATION_ARTIFACT_DIGEST: ${{ needs.validate.outputs.validation_artifact_digest }}
+          VALIDATION_MANIFEST_SHA256: ${{ needs.validate.outputs.validation_manifest_sha256 }}
+          EXPECTED_CI_RUN_ID: ${{ needs.preflight.outputs.ci_run_id }}
+          EXPECTED_CI_RUN_ATTEMPT: ${{ needs.preflight.outputs.ci_run_attempt }}
+          EXPECTED_CODEQL_RUN_ID: ${{ needs.preflight.outputs.codeql_run_id }}
+          EXPECTED_CODEQL_ANALYSIS_ID: ${{ needs.preflight.outputs.codeql_analysis_id }}
+          AUTHORIZATION_BINDING_SHA256: ${{ needs.prepare.outputs.binding_sha256 }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          python3 -I -B scripts/release_security.py publish \
+            --version "$RELEASE_TAG" \
+            --source-commit "$SOURCE_COMMIT" \
+            --source-tree "$SOURCE_TREE" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --preflight-artifact-id "$PREFLIGHT_ARTIFACT_ID" \
+            --preflight-artifact-digest "$PREFLIGHT_ARTIFACT_DIGEST" \
+            --preflight-manifest-sha256 "$PREFLIGHT_MANIFEST_SHA256" \
+            --build-artifact-id "$BUILD_ARTIFACT_ID" \
+            --build-artifact-digest "$BUILD_ARTIFACT_DIGEST" \
+            --build-manifest-sha256 "$BUILD_MANIFEST_SHA256" \
+            --validation-artifact-id "$VALIDATION_ARTIFACT_ID" \
+            --validation-artifact-digest "$VALIDATION_ARTIFACT_DIGEST" \
+            --validation-manifest-sha256 "$VALIDATION_MANIFEST_SHA256" \
+            --authorization-binding-sha256 "$AUTHORIZATION_BINDING_SHA256" \
+            --expected-ci-run-id "$EXPECTED_CI_RUN_ID" \
+            --expected-ci-run-attempt "$EXPECTED_CI_RUN_ATTEMPT" \
+            --expected-codeql-run-id "$EXPECTED_CODEQL_RUN_ID" \
+            --expected-codeql-analysis-id "$EXPECTED_CODEQL_ANALYSIS_ID" \
+            --source-root "$GITHUB_WORKSPACE"
