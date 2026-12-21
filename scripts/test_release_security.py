@@ -2911,11 +2911,15 @@ class PublicationTests(unittest.TestCase):
             ),
             (
                 "duplicate_branch_policy",
-                lambda r: r[env_path]["protection_rules"].append(copy.deepcopy(r[env_path]["protection_rules"][0])),
+                lambda r: r[env_path]["protection_rules"][1].__setitem__("type", "branch_policy"),
             ),
             (
                 "duplicate_required_reviewers",
-                lambda r: r[env_path]["protection_rules"].append(copy.deepcopy(r[env_path]["protection_rules"][1])),
+                lambda r: r[env_path]["protection_rules"][0].__setitem__("type", "required_reviewers"),
+            ),
+            (
+                "branch_policy_unhashable_type",
+                lambda r: r[env_path]["protection_rules"][0].__setitem__("type", []),
             ),
             (
                 "wait_timer",

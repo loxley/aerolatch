@@ -4915,15 +4915,13 @@ def verify_publication_environment(
     for item in rules:
         rule = _require_mapping(item, "publication environment protection rule", EnvironmentGateError)
         rule_type = rule.get("type")
-        if rule_type not in {"branch_policy", "required_reviewers"}:
+        if not isinstance(rule_type, str) or rule_type not in {"branch_policy", "required_reviewers"}:
             raise EnvironmentGateError("publication environment has unexpected protection rule type")
         if rule_type in rules_by_type:
             raise EnvironmentGateError("publication environment has duplicate protection rules")
         if not set(rule) <= {"id", "node_id", "type", "prevent_self_review", "reviewers"}:
             raise EnvironmentGateError("publication environment has unexpected protection rule fields")
         rules_by_type[rule_type] = rule
-    if set(rules_by_type) != {"branch_policy", "required_reviewers"}:
-        raise EnvironmentGateError("publication environment must have branch_policy and required_reviewers rules")
     rule = rules_by_type["required_reviewers"]
     _require_bool_field(rule, "prevent_self_review", False, "publication environment protection rule", EnvironmentGateError)
     reviewers = rule.get("reviewers")
