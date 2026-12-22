@@ -114,6 +114,7 @@ Alternatively, run directly with `go run . track D85373` or install with
 ./aerolatch replay flight.ndjson --summary
 ./aerolatch replay flight.ndjson --tui --speed 10
 ./aerolatch replay flight.ndjson --html flight.html
+./aerolatch replay flight.ndjson --html flight.html --basemap openfreemap
 ```
 
 Flight numbers are case-insensitive; whitespace is ignored (quote input such as
@@ -203,7 +204,10 @@ recorded values without recomputing ETA or arrival results.
 
 `replay` supports plain (default), `--json`, `--tui`, and `--summary` output for
 both formats, plus tracked-flight `--html OUTPUT` export to a self-contained
-offline HTML viewer. It performs no network access, never reads
+offline HTML viewer. `--html OUTPUT --basemap openfreemap` optionally embeds
+locally bundled MapLibre GL JS 5.24.2 assets and exposes an opt-in OpenFreeMap
+basemap that requests approved external tiles only after an explicit click; the
+default HTML export stays offline. It performs no network access, never reads
 `SWEDAVIA_API_KEY`, and recomputes the nearby GNSS monitor from recorded
 observations rather than trusting stored assessments. `--gnss-monitor` is
 nearby-only. Recordings refuse to overwrite existing files, and `--html` also

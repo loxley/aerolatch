@@ -3,8 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -761,6 +763,206 @@ func (f *htmlTestWriteCloser) Close() error {
 	return err
 }
 
+func TestReplayTrackHTMLBasemapFlagValidation(t *testing.T) {
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	path := writeHTMLTrackRecording(t, trackHTMLTestMeta(), []flight.Snapshot{
+		trackHTMLTestSnapshot(start, "abc001", 59.33, 18.07, start, nil, nil),
+	})
+	nearby := testRecording(t, []flight.NearbySnapshot{replayTestSnapshot(start, "abc001", "TEST123", 8)})
+	output := filepath.Join(t.TempDir(), "viewer.html")
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"basemap without html", []string{"replay", path, "--basemap", "openfreemap"}, "--basemap requires --html"},
+		{"unsupported basemap", []string{"replay", path, "--html", output, "--basemap", "other"}, `--basemap must be "openfreemap"`},
+		{"empty basemap", []string{"replay", path, "--html", output, "--basemap", ""}, `--basemap must be "openfreemap"`},
+		{"nearby html basemap", []string{"replay", nearby, "--html", output, "--basemap", "openfreemap"}, "tracked-flight recording"},
+		{"conflicting mode", []string{"replay", path, "--html", output, "--json", "--basemap", "openfreemap"}, "choose only one"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			err := Run(context.Background(), tc.args, &out, &stderr)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("args %v error=%v, want substring %q", tc.args, err, tc.want)
+			}
+			if _, statErr := os.Stat(output); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("invalid map export left output file: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestReplayTrackHTMLBasemapExportAndData(t *testing.T) {
+	start := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	snapshots := []flight.Snapshot{
+		trackHTMLTestSnapshot(start, "abc001", 59.30, 179.8, start, floatValue(1000), floatValue(140)),
+		trackHTMLTestSnapshot(start.Add(10*time.Second), "abc001", 59.32, -179.8, start.Add(10*time.Second), floatValue(1100), floatValue(141)),
+		trackHTMLTestSnapshot(start.Add(200*time.Second), "abc001", 59.40, -179.0, start.Add(200*time.Second), floatValue(1200), floatValue(142)),
+		trackHTMLTestSnapshot(start.Add(210*time.Second), "abc001", 59.42, -178.8, start.Add(210*time.Second), floatValue(1300), floatValue(143)),
+	}
+	path := writeHTMLTrackRecording(t, trackHTMLTestMeta(), snapshots)
+	output := filepath.Join(t.TempDir(), "map-viewer.html")
+	var stdout, stderr bytes.Buffer
+	if err := Run(context.Background(), []string{"replay", path, "--html", output, "--basemap", "openfreemap"}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("unexpected map export output: stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	for _, want := range []string{
+		"MapLibre GL JS 5.24.2", "BSD-3-Clause", "Copyright (c) 2023, MapLibre contributors",
+		"Copyright (c) 2020, Mapbox", "Contains code from glfx.js", "Contains a portion of d3-color",
+		`id="load-basemap"`, "Load OpenFreeMap basemap (external tile requests)",
+		"reveal your IP address and the map area you view", "https://tiles.openfreemap.org/styles/liberty",
+		"OpenFreeMap", "OpenMapTiles", "OpenStreetMap", "OpenFreeMap © OpenMapTiles Data from OpenStreetMap",
+		`id="basemap-map"`, `id="fix-details-values"`, `id="offline-plot"`, "offline plot remains usable",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("map HTML missing %q", want)
+		}
+	}
+	if !strings.Contains(html, ".maplibregl-map{") || !strings.Contains(html, "AttributionControl") {
+		t.Errorf("map HTML missing embedded MapLibre assets")
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("map HTML output mode = %o, want 600", info.Mode().Perm())
+		}
+	}
+
+	cspPattern := regexp.MustCompile(`<meta http-equiv="Content-Security-Policy" content="([^"]*)"`)
+	cspMatch := cspPattern.FindStringSubmatch(html)
+	if len(cspMatch) != 2 {
+		t.Fatal("map HTML missing Content-Security-Policy")
+	}
+	csp := cspMatch[1]
+	originPattern := regexp.MustCompile(`https?://[^\s;'"]+`)
+	origins := originPattern.FindAllString(csp, -1)
+	if len(origins) == 0 {
+		t.Fatal("map CSP does not permit the approved tile service")
+	}
+	for _, origin := range origins {
+		if origin != "https://tiles.openfreemap.org" {
+			t.Errorf("map CSP permits an unexpected external origin %q: %s", origin, csp)
+		}
+	}
+	for _, directive := range []string{"default-src 'none'", "script-src 'unsafe-inline' blob:", "style-src 'unsafe-inline'", "img-src data: blob: https://tiles.openfreemap.org", "font-src https://tiles.openfreemap.org", "connect-src https://tiles.openfreemap.org", "worker-src blob:"} {
+		if !strings.Contains(csp, directive) {
+			t.Errorf("map CSP missing %q: %s", directive, csp)
+		}
+	}
+
+	mapDataPattern := regexp.MustCompile(`(?s)<script type="application/json" id="track-map-data">(.*?)</script>`)
+	mapDataMatch := mapDataPattern.FindStringSubmatch(html)
+	if len(mapDataMatch) != 2 {
+		t.Fatal("map HTML missing embedded map data")
+	}
+	var mapData struct {
+		Points []struct {
+			ID        int     `json:"id"`
+			Time      string  `json:"time"`
+			Aircraft  string  `json:"aircraft"`
+			Position  string  `json:"position"`
+			Altitude  string  `json:"altitude"`
+			Speed     string  `json:"speed"`
+			Latitude  float64 `json:"lat"`
+			Longitude float64 `json:"lon"`
+			Title     string  `json:"title"`
+		} `json:"points"`
+		Segments [][][]float64 `json:"segments"`
+	}
+	if err := json.Unmarshal([]byte(mapDataMatch[1]), &mapData); err != nil {
+		t.Fatalf("invalid embedded map data: %v", err)
+	}
+	if len(mapData.Points) != 4 || len(mapData.Segments) != 3 {
+		t.Fatalf("map data points=%d segments=%d, want 4 points and 3 antimeridian/gap segments", len(mapData.Points), len(mapData.Segments))
+	}
+	if mapData.Points[0].ID != 1 || mapData.Points[0].Aircraft == "" || mapData.Points[0].Altitude != "1000 ft" || mapData.Points[0].Speed != "140 kt" {
+		t.Fatalf("map point details missing: %+v", mapData.Points[0])
+	}
+	if len(mapData.Segments[0]) != 2 || mapData.Segments[0][1][0] != 180 || len(mapData.Segments[1]) != 2 || mapData.Segments[1][0][0] != -180 || len(mapData.Segments[2]) != 2 {
+		t.Fatalf("map segments were not split at antimeridian/gap: %+v", mapData.Segments)
+	}
+	for index, segment := range mapData.Segments {
+		for pointIndex := 1; pointIndex < len(segment); pointIndex++ {
+			delta := math.Abs(segment[pointIndex][0] - segment[pointIndex-1][0])
+			if delta > 180 {
+				t.Errorf("map segment %d crosses the world: longitude delta %.2f", index, delta)
+			}
+		}
+	}
+
+	if strings.Contains(trackHTMLMapAppJS, "innerHTML") {
+		t.Error("map fix details script must use plain text, not innerHTML")
+	}
+	for _, want := range []string{"textContent", "selectFix", "track-route-points", "style.load", "offline plot remains usable", "Basemap unavailable; offline plot and fix details remain usable", "reportBasemapUnavailable", "catch (error)"} {
+		if !strings.Contains(trackHTMLMapAppJS, want) {
+			t.Errorf("map script missing %q", want)
+		}
+	}
+
+	defaultOutput := filepath.Join(t.TempDir(), "offline-viewer.html")
+	if _, _, err := runReplayHTML(t, context.Background(), path, defaultOutput); err != nil {
+		t.Fatal(err)
+	}
+	defaultData, err := os.ReadFile(defaultOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultHTML := string(defaultData)
+	for _, forbidden := range []string{"track-map-data", "basemap-map", "load-basemap", "maplibregl", "tiles.openfreemap.org", "<script"} {
+		if strings.Contains(defaultHTML, forbidden) {
+			t.Errorf("default HTML changed to include map feature %q", forbidden)
+		}
+	}
+}
+
+func TestReplayTrackHTMLBasemapEscaping(t *testing.T) {
+	start := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	meta := trackHTMLTestMeta()
+	meta.Query = `D85373<script>query_marker</script>`
+	meta.Callsign = `TEST<&>"'callsign_marker`
+	snapshot := trackHTMLTestSnapshot(start, `abc001`, 59.33, 18.07, start, floatValue(8000), floatValue(400))
+	snapshot.Aircraft[0].Callsign = `CALL<script>point_marker</script>`
+	snapshot.Aircraft[0].Registration = `SE-<b>registration_marker</b>`
+	path := writeHTMLTrackRecording(t, meta, []flight.Snapshot{snapshot})
+	output := filepath.Join(t.TempDir(), "map-viewer.html")
+	if err := Run(context.Background(), []string{"replay", path, "--html", output, "--basemap", "openfreemap"}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	for _, raw := range []string{
+		"<script>query_marker</script>", "<script>point_marker</script>",
+		"<b>registration_marker</b>", "<img src=x",
+	} {
+		if strings.Contains(html, raw) {
+			t.Errorf("map HTML contains unescaped recording-derived text %q", raw)
+		}
+	}
+	if !strings.Contains(html, `&lt;script&gt;query_marker&lt;/script&gt;`) {
+		t.Errorf("map HTML did not escape query detail text")
+	}
+	if !strings.Contains(html, `\u003cscript\u003e`) {
+		t.Errorf("map data JSON did not escape HTML-sensitive recording text")
+	}
+}
+
 func TestReplayTrackHTMLCLIValidation(t *testing.T) {
 	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	path := writeHTMLTrackRecording(t, trackHTMLTestMeta(), []flight.Snapshot{
@@ -771,16 +973,16 @@ func TestReplayTrackHTMLCLIValidation(t *testing.T) {
 		if err := Run(context.Background(), []string{"--help"}, &out, &stderr); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out.String(), "replay FILE [--plain|--json|--tui|--summary|--html OUTPUT]") || !strings.Contains(out.String(), "--html flight.html") {
-			t.Errorf("main help missing --html usage: %s", out.String())
+		if !strings.Contains(out.String(), "replay FILE [--plain|--json|--tui|--summary|--html OUTPUT] [--basemap openfreemap]") || !strings.Contains(out.String(), "--html flight.html") || !strings.Contains(out.String(), "--basemap openfreemap") {
+			t.Errorf("main help missing --html/--basemap usage: %s", out.String())
 		}
 		out.Reset()
 		stderr.Reset()
 		if err := Run(context.Background(), []string{"replay", "--help"}, &out, &stderr); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(stderr.String(), "Usage: aerolatch replay FILE [--plain|--json|--tui|--summary|--html OUTPUT]") || !strings.Contains(stderr.String(), "export a tracked-flight recording") {
-			t.Errorf("replay help missing --html usage: %s", stderr.String())
+		if !strings.Contains(stderr.String(), "Usage: aerolatch replay FILE [--plain|--json|--tui|--summary|--html OUTPUT] [--basemap openfreemap]") || !strings.Contains(stderr.String(), "export a tracked-flight recording") || !strings.Contains(stderr.String(), "optional basemap for tracked-flight HTML export") {
+			t.Errorf("replay help missing --html/--basemap usage: %s", stderr.String())
 		}
 	})
 	output := filepath.Join(t.TempDir(), "viewer.html")
