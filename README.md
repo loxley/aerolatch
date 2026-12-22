@@ -57,6 +57,7 @@ Alternatively, run directly with `go run . track D85373` or install with
 ```sh
 # Print the resolved CLI version as "aerolatch <version>".
 ./aerolatch version
+./aerolatch --version
 
 # Resolve the flight number and poll every 30 seconds; Ctrl+C stops tracking.
 ./aerolatch track D85373

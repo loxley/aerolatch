@@ -32,33 +32,30 @@ func TestVersionCommandOutput(t *testing.T) {
 	original := recording.Version
 	t.Cleanup(func() { recording.Version = original })
 
-	t.Run("injected version", func(t *testing.T) {
-		recording.Version = "v1.2.3-test"
-		var out, stderr bytes.Buffer
-		if err := Run(context.Background(), []string{"version"}, &out, &stderr); err != nil {
-			t.Fatal(err)
+	for _, tc := range []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{"injected version", "v1.2.3-test", "aerolatch v1.2.3-test\n"},
+		{"fallback version", "", "aerolatch devel\n"},
+	} {
+		for _, command := range []string{"version", "--version"} {
+			t.Run(tc.name+"/"+command, func(t *testing.T) {
+				recording.Version = tc.version
+				var out, stderr bytes.Buffer
+				if err := Run(context.Background(), []string{command}, &out, &stderr); err != nil {
+					t.Fatal(err)
+				}
+				if out.String() != tc.want {
+					t.Fatalf("version output = %q, want %q", out.String(), tc.want)
+				}
+				if stderr.Len() != 0 {
+					t.Fatalf("unexpected diagnostics: %s", &stderr)
+				}
+			})
 		}
-		if out.String() != "aerolatch v1.2.3-test\n" {
-			t.Fatalf("version output = %q", out.String())
-		}
-		if stderr.Len() != 0 {
-			t.Fatalf("unexpected diagnostics: %s", &stderr)
-		}
-	})
-
-	t.Run("fallback version", func(t *testing.T) {
-		recording.Version = ""
-		var out, stderr bytes.Buffer
-		if err := Run(context.Background(), []string{"version"}, &out, &stderr); err != nil {
-			t.Fatal(err)
-		}
-		if out.String() != "aerolatch devel\n" {
-			t.Fatalf("version output = %q, want %q", out.String(), "aerolatch devel\n")
-		}
-		if stderr.Len() != 0 {
-			t.Fatalf("unexpected diagnostics: %s", &stderr)
-		}
-	})
+	}
 }
 
 func TestVersionCommandRejectsArguments(t *testing.T) {
@@ -69,6 +66,9 @@ func TestVersionCommandRejectsArguments(t *testing.T) {
 		{"version", "extra"},
 		{"version", "--json"},
 		{"version", "extra", "more"},
+		{"--version", "extra"},
+		{"--version", "--json"},
+		{"--version", "extra", "more"},
 	} {
 		var out, stderr bytes.Buffer
 		err := Run(context.Background(), args, &out, &stderr)
@@ -89,24 +89,29 @@ func TestVersionCommandDoesNotTouchNetworkOrAPIKey(t *testing.T) {
 
 	originalTransport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = originalTransport })
-	requests := 0
-	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		requests++
-		return nil, fmt.Errorf("unexpected network request: %s", r.URL)
-	})
 
-	var out, stderr bytes.Buffer
-	if err := Run(context.Background(), []string{"version"}, &out, &stderr); err != nil {
-		t.Fatal(err)
-	}
-	if out.String() != "aerolatch v4.5.6-test\n" {
-		t.Fatalf("version output = %q", out.String())
-	}
-	if stderr.Len() != 0 {
-		t.Fatalf("unexpected diagnostics: %s", &stderr)
-	}
-	if requests != 0 {
-		t.Fatalf("version made %d network requests", requests)
+	for _, command := range []string{"version", "--version"} {
+		t.Run(command, func(t *testing.T) {
+			requests := 0
+			http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				return nil, fmt.Errorf("unexpected network request: %s", r.URL)
+			})
+
+			var out, stderr bytes.Buffer
+			if err := Run(context.Background(), []string{command}, &out, &stderr); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != "aerolatch v4.5.6-test\n" {
+				t.Fatalf("version output = %q", out.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("unexpected diagnostics: %s", &stderr)
+			}
+			if requests != 0 {
+				t.Fatalf("version made %d network requests", requests)
+			}
+		})
 	}
 }
 
@@ -116,8 +121,10 @@ func TestVersionCommandListedInUsage(t *testing.T) {
 		if err := Run(context.Background(), args, &out, &stderr); err != nil {
 			t.Fatalf("args %v: %v", args, err)
 		}
-		if !strings.Contains(out.String(), "  aerolatch version\n") {
-			t.Errorf("usage for %v missing version command:\n%s", args, &out)
+		for _, want := range []string{"  aerolatch version\n", "  aerolatch --version\n"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("usage for %v missing %q:\n%s", args, want, &out)
+			}
 		}
 		if stderr.Len() != 0 {
 			t.Errorf("usage for %v wrote stderr: %s", args, &stderr)

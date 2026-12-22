@@ -25,6 +25,7 @@ import (
 
 const usage = `Usage:
   aerolatch version
+  aerolatch --version
   aerolatch track FLIGHT [options]
   aerolatch track --callsign CALLSIGN [options]
   aerolatch track --hex ICAO24 [options]
@@ -69,7 +70,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		_, err := fmt.Fprint(out, usage)
 		return err
 	}
-	if args[0] == "version" {
+	if args[0] == "version" || args[0] == "--version" {
 		if len(args) > 1 {
 			return errors.New("version accepts no arguments")
 		}
