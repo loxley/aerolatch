@@ -824,6 +824,10 @@ func TestReplayTrackHTMLBasemapExportAndData(t *testing.T) {
 		"reveal your IP address and the map area you view", "https://tiles.openfreemap.org/styles/liberty",
 		"OpenFreeMap", "OpenMapTiles", "OpenStreetMap", "OpenFreeMap © OpenMapTiles Data from OpenStreetMap",
 		`id="basemap-map"`, `id="fix-details-values"`, `id="offline-plot"`, "offline plot remains usable",
+		"[hidden] { display: none !important; }",
+		".notice { background: #2b2110; border-left-color: #d29922; color: #f4e3ba; }",
+		".status { color: #b9c7d4; }",
+		"details pre { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; }",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("map HTML missing %q", want)
@@ -907,7 +911,7 @@ func TestReplayTrackHTMLBasemapExportAndData(t *testing.T) {
 	if strings.Contains(trackHTMLMapAppJS, "innerHTML") {
 		t.Error("map fix details script must use plain text, not innerHTML")
 	}
-	for _, want := range []string{"textContent", "selectFix", "track-route-points", "style.load", "offline plot remains usable", "Basemap unavailable; offline plot and fix details remain usable", "reportBasemapUnavailable", "catch (error)"} {
+	for _, want := range []string{"textContent", "selectFix", "track-route-points", "style.load", "offline plot above remains usable if requests fail.", "Basemap unavailable; offline plot and fix details remain usable", "reportBasemapUnavailable", "catch (error)", "Retry OpenFreeMap basemap", "Basemap tile request failed; loaded map remains usable and offline plot remains available", "if (state.mapReady)", "Array.isArray(data.segments)"} {
 		if !strings.Contains(trackHTMLMapAppJS, want) {
 			t.Errorf("map script missing %q", want)
 		}
@@ -926,6 +930,161 @@ func TestReplayTrackHTMLBasemapExportAndData(t *testing.T) {
 		if strings.Contains(defaultHTML, forbidden) {
 			t.Errorf("default HTML changed to include map feature %q", forbidden)
 		}
+	}
+}
+
+func TestReplayTrackHTMLBasemapDetailsHiddenUntilSelection(t *testing.T) {
+	start := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	path := writeHTMLTrackRecording(t, trackHTMLTestMeta(), []flight.Snapshot{
+		trackHTMLTestSnapshot(start, "abc001", 59.30, 18.00, start, floatValue(1000), floatValue(140)),
+	})
+	output := filepath.Join(t.TempDir(), "map-details.html")
+	if err := Run(context.Background(), []string{"replay", path, "--html", output, "--basemap", "openfreemap"}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	for _, want := range []string{
+		`id="fix-details-empty"`,
+		`<dl id="fix-details-values" hidden>`,
+		"[hidden] { display: none !important; }",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("map HTML missing hidden-until-selection markup or style %q", want)
+		}
+	}
+	if strings.Index(html, `id="fix-details-empty"`) > strings.Index(html, `<dl id="fix-details-values" hidden>`) {
+		t.Error("fix details placeholder must precede the hidden details values")
+	}
+	for _, want := range []string{
+		"detailsEmpty.hidden = true;",
+		"detailsValues.hidden = false;",
+		"fields.number.textContent = String(point.id);",
+	} {
+		if !strings.Contains(trackHTMLMapAppJS, want) {
+			t.Errorf("fix selection script missing reveal behavior %q", want)
+		}
+	}
+	if strings.Index(trackHTMLMapAppJS, "function selectFix") > strings.Index(trackHTMLMapAppJS, "detailsValues.hidden = false;") {
+		t.Error("details must only be revealed inside selectFix")
+	}
+	if strings.Count(trackHTMLMapAppJS, "detailsValues.hidden = false;") != 1 {
+		t.Error("details values must only be revealed by fix selection")
+	}
+}
+
+func TestReplayTrackHTMLBasemapDarkModeStyles(t *testing.T) {
+	start := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	path := writeHTMLTrackRecording(t, trackHTMLTestMeta(), []flight.Snapshot{
+		trackHTMLTestSnapshot(start, "abc001", 59.30, 18.00, start, floatValue(1000), floatValue(140)),
+	})
+	output := filepath.Join(t.TempDir(), "map-dark.html")
+	if err := Run(context.Background(), []string{"replay", path, "--html", output, "--basemap", "openfreemap"}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	darkStart := strings.Index(html, "@media (prefers-color-scheme: dark) {\n  .notice")
+	if darkStart < 0 {
+		t.Fatal("map HTML missing dark-mode basemap style block")
+	}
+	darkBlock := html[darkStart:]
+	if end := strings.Index(darkBlock, "\n}\n"); end >= 0 {
+		darkBlock = darkBlock[:end]
+	}
+	for _, want := range []string{
+		`.notice { background: #2b2110; border-left-color: #d29922; color: #f4e3ba; }`,
+		`.status { color: #b9c7d4; }`,
+		`details pre { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; }`,
+	} {
+		if !strings.Contains(darkBlock, want) {
+			t.Errorf("dark-mode basemap block missing %q", want)
+		}
+	}
+}
+
+func TestReplayTrackHTMLBasemapRetryAndTileFailureContracts(t *testing.T) {
+	script := trackHTMLMapAppJS
+	for _, want := range []string{
+		// Initial asynchronous failures discard the map and enable a retry.
+		"reportBasemapUnavailable(message);",
+		"state.mapInitialized = false;",
+		`loadButton.textContent = "Retry OpenFreeMap basemap (external tile requests)";`,
+		"Basemap unavailable; offline plot and fix details remain usable: ",
+		// Retry preserves/restores the selected fix and shared details panel.
+		"if (state.selectedFixID !== null) selectFix(state.selectedFixID);",
+		// A loaded map stays usable when an individual tile request fails.
+		"if (state.mapReady) {",
+		`offlineStatus.textContent = "Basemap tile request failed; loaded map remains usable and offline plot remains available: " + message;`,
+		// Stale removed-map events are ignored.
+		"if (state.map !== map) return;",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("map failure/retry script missing %q", want)
+		}
+	}
+	if strings.Count(script, "if (state.map !== map) return;") < 3 {
+		t.Error("map event handlers must ignore stale events after map replacement/removal")
+	}
+	readyAt := strings.Index(script, "if (state.mapReady) {")
+	statusAt := strings.Index(script, "Basemap tile request failed; loaded map remains usable and offline plot remains available: ")
+	fallbackAt := strings.Index(script, "reportBasemapUnavailable(message);")
+	if readyAt < 0 || statusAt < readyAt || fallbackAt < statusAt {
+		t.Error("loaded-map tile failure handling must return before unavailable fallback")
+	}
+	retryAt := strings.Index(script, "Retry OpenFreeMap basemap (external tile requests)")
+	reapplyAt := strings.Index(script, "if (state.selectedFixID !== null) selectFix(state.selectedFixID);")
+	if retryAt < 0 || reapplyAt < 0 {
+		t.Fatal("retry/reapply contract missing")
+	}
+	if strings.Contains(script, "state.selectedFixID = null") || strings.Contains(script, "detailsValues.hidden = true") {
+		t.Error("failure recovery must preserve the selected fix and rendered details")
+	}
+}
+
+func TestReplayTrackHTMLBasemapIsolatedFixes(t *testing.T) {
+	start := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	snapshots := []flight.Snapshot{
+		trackHTMLTestSnapshot(start, "abc001", 59.30, 18.00, start, floatValue(1000), floatValue(140)),
+		trackHTMLTestSnapshot(start.Add(100*time.Second), "abc001", 59.32, 18.05, start.Add(100*time.Second), floatValue(1100), floatValue(141)),
+		trackHTMLTestSnapshot(start.Add(200*time.Second), "abc001", 59.34, 18.10, start.Add(200*time.Second), floatValue(1200), floatValue(142)),
+	}
+	path := writeHTMLTrackRecording(t, trackHTMLTestMeta(), snapshots)
+	output := filepath.Join(t.TempDir(), "isolated-map.html")
+	if err := Run(context.Background(), []string{"replay", path, "--html", output, "--basemap", "openfreemap"}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	mapDataPattern := regexp.MustCompile(`(?s)<script type="application/json" id="track-map-data">(.*?)</script>`)
+	match := mapDataPattern.FindStringSubmatch(html)
+	if len(match) != 2 {
+		t.Fatal("isolated-fix map HTML missing embedded map data")
+	}
+	if !strings.Contains(match[1], `"segments":[]`) || strings.Contains(match[1], `"segments":null`) {
+		t.Errorf("isolated-fix map data must encode an empty segment array: %s", match[1])
+	}
+	var mapData struct {
+		Points   []trackHTMLMapPoint `json:"points"`
+		Segments [][][2]float64      `json:"segments"`
+	}
+	if err := json.Unmarshal([]byte(match[1]), &mapData); err != nil {
+		t.Fatal(err)
+	}
+	if len(mapData.Points) != 3 || len(mapData.Segments) != 0 {
+		t.Fatalf("isolated fixes points=%d segments=%d, want 3 points and 0 segments", len(mapData.Points), len(mapData.Segments))
+	}
+	if !strings.Contains(html, `id="offline-plot"`) || !strings.Contains(html, `id="fix-details-values" hidden`) {
+		t.Errorf("isolated-fix map HTML missing offline plot or hidden details panel")
 	}
 }
 

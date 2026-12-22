@@ -525,7 +525,7 @@ func buildTrackHTMLDocument(header recording.TrackHeader, interval time.Duration
 		}
 	}
 	if mapEnabled {
-		var mapSegments [][][2]float64
+		var mapSegments = make([][][2]float64, 0)
 		for _, segment := range segments {
 			mapSegments = append(mapSegments, splitTrackHTMLMapSegment(segment)...)
 		}
@@ -728,6 +728,7 @@ const trackHTMLMapAppJS = `(function () {
   "use strict";
   const dataNode = document.getElementById("track-map-data");
   const data = JSON.parse(dataNode.textContent);
+  data.segments = Array.isArray(data.segments) ? data.segments : [];
   const offlineStatus = document.getElementById("basemap-status");
   const loadButton = document.getElementById("load-basemap");
   const detailsEmpty = document.getElementById("fix-details-empty");
@@ -896,15 +897,29 @@ const trackHTMLMapAppJS = `(function () {
       map.addControl(new maplibregl.AttributionControl({ compact: false }), "bottom-right");
       map.addControl(new maplibregl.NavigationControl(), "top-right");
       map.on("style.load", function () {
-        addRouteLayers(map);
-        state.mapReady = true;
-        offlineStatus.textContent = "OpenFreeMap basemap loaded. Segmented route and attribution are visible; offline plot remains available.";
+        if (state.map !== map) return;
+        try {
+          addRouteLayers(map);
+          state.mapReady = true;
+          if (state.selectedFixID !== null) selectFix(state.selectedFixID);
+          offlineStatus.textContent = "OpenFreeMap basemap loaded. Segmented route and attribution are visible; offline plot remains available.";
+        } catch (error) {
+          reportBasemapUnavailable(error);
+        }
       });
-      map.on("idle", function () { state.mapIdle = true; });
+      map.on("idle", function () {
+        if (state.map !== map) return;
+        state.mapIdle = true;
+      });
       map.on("error", function (event) {
+        if (state.map !== map) return;
         const message = event && event.error && event.error.message ? event.error.message : String(event && event.error || event);
         state.lastMapError = message;
-        offlineStatus.textContent = "Basemap request failed; offline plot remains usable: " + message;
+        if (state.mapReady) {
+          offlineStatus.textContent = "Basemap tile request failed; loaded map remains usable and offline plot remains available: " + message;
+          return;
+        }
+        reportBasemapUnavailable(message);
       });
     } catch (error) {
       reportBasemapUnavailable(error);
@@ -967,14 +982,20 @@ tr.end td:first-child { border-left: 4px solid #c92a2a; }
 }
 </style>
 {{if .MapEnabled}}<style>
+[hidden] { display: none !important; }
 .point.selected { stroke: #111111; stroke-width: 3; }
-.notice { border-left: 4px solid #c57a00; background: #fff8e6; padding: .65rem .8rem; border-radius: 4px; margin: .5rem 0 .75rem; }
+.notice { border-left: 4px solid #c57a00; background: #fff8e6; padding: .65rem .8rem; border-radius: 4px; margin: .5rem 0 .75rem; color: #17212b; }
 #load-basemap { border: 1px solid #145a86; background: #176da3; color: #ffffff; border-radius: 6px; padding: .55rem .8rem; font: inherit; font-weight: 600; cursor: pointer; }
 #load-basemap:disabled { opacity: .65; cursor: default; }
 #basemap-map { height: 420px; margin-top: .85rem; border: 1px solid #d7e1ec; border-radius: 6px; background: #eef3f8; overflow: hidden; }
 #basemap-map:empty::before { content: "Basemap not loaded"; display: grid; place-items: center; height: 100%; color: #647789; font-size: .95rem; }
 .status { margin: .6rem 0 0; color: #31495c; font-size: .92rem; }
-details pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .78rem; background: #f6f8fb; padding: .75rem; border-radius: 4px; }
+details pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .78rem; background: #f6f8fb; color: #17212b; padding: .75rem; border-radius: 4px; }
+@media (prefers-color-scheme: dark) {
+  .notice { background: #2b2110; border-left-color: #d29922; color: #f4e3ba; }
+  .status { color: #b9c7d4; }
+  details pre { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; }
+}
 </style>{{end}}
 </head>
 <body>
