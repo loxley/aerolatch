@@ -164,6 +164,7 @@ aerolatch replay stockholm.ndjson --gnss-monitor
 aerolatch replay stockholm.ndjson --tui --speed 10
 aerolatch replay flight.ndjson --tui --speed 10
 aerolatch replay flight.ndjson --html flight.html
+aerolatch replay flight.ndjson --html flight.html --basemap openfreemap
 ```
 
 Replay detects the schema from the header and rejects unsupported versions.
@@ -194,6 +195,25 @@ on cancellation or read/write errors. It reports a clear error when the
 recording has no plottable fix. `--html` cannot be combined with `--plain`,
 `--json`, `--tui`, `--summary`, `--speed` or `--gnss-monitor`.
 
+Default `--html` exports remain completely offline: they contain no scripts,
+external styles, fonts, images or network requests. `--basemap openfreemap` is
+accepted only with tracked-flight `--html` exports and adds an optional
+opt-in basemap view. The pinned MapLibre GL JS 5.24.2 assets (BSD-3-Clause) are
+embedded locally in the generated HTML; no external renderer assets are
+fetched. The map is not initialized until the user clicks the explicit load
+control. The notice and control disclose that loading the basemap makes
+external requests to `https://tiles.openfreemap.org` for the OpenFreeMap style,
+vector tiles, glyphs and sprites, revealing the user's IP address and viewed
+map area to OpenFreeMap and its infrastructure. Map attribution shows
+OpenFreeMap, OpenMapTiles and OpenStreetMap. The offline SVG plot remains
+visible and usable if basemap loading or tile requests fail. Fix markers in both
+the offline plot and the map select the same local fix details panel, and
+recording-derived details are rendered as plain text. The map-enabled export's
+Content-Security-Policy restricts external resources to
+`https://tiles.openfreemap.org`; the default offline export keeps the stricter
+no-external-resources policy. `--basemap` requires `--html`, supports only
+`openfreemap`, and is rejected for nearby recordings and other replay modes.
+
 `--gnss-monitor` is only valid for nearby recordings and recomputes the monitor
 from recorded inputs. It is optional for nearby plain, JSON, and TUI modes.
 Nearby `--summary` always runs the monitor internally so it can report state
@@ -204,8 +224,10 @@ zero; zero, negative, NaN, and infinite values are rejected. The default is `1`
 (real time); `10` plays gaps ten times faster. Recorded gaps are not capped in
 this version, so a long pause in the recording waits at the selected speed.
 
-Replay never constructs a provider, calls the geocoder, reads
-`SWEDAVIA_API_KEY`, or performs any network request.
+Replay itself never constructs a provider, calls the geocoder, reads
+`SWEDAVIA_API_KEY`, or performs any network request. Default HTML exports make
+no browser network requests; map-enabled exports make external requests only
+after the user explicitly opts in to the approved OpenFreeMap tile service.
 
 ## Time behaviour
 
@@ -283,7 +305,12 @@ and rotation are not part of this version.
 `replay --html` exports are self-contained local files, but they contain the
 recorded flight identity, positions, timestamps, altitude, speed, and route
 context; sharing an exported HTML file shares that location data. Retain the
-source attribution and applicable provider terms when sharing it.
+source attribution and applicable provider terms when sharing it. Map-enabled
+`--basemap openfreemap` exports disclose that opting in to the basemap reveals
+the user's IP address and viewed map area to OpenFreeMap and its infrastructure;
+before opt-in the HTML makes no external requests. The optional basemap depends
+on the external OpenFreeMap service and may fail offline; the local offline plot
+remains usable.
 
 ## Limitations
 
