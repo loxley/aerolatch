@@ -28,10 +28,11 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 	jsonOutput := fs.Bool("json", false, "emit replayed snapshots as newline-delimited JSON")
 	tui := fs.Bool("tui", false, "replay through the interactive nearby dashboard")
 	summary := fs.Bool("summary", false, "print aggregate statistics and monitor transitions")
+	htmlOutput := fs.String("html", "", "export a tracked-flight recording to a self-contained offline HTML viewer")
 	gnssMonitor := fs.Bool("gnss-monitor", false, "recompute the experimental navigation-degradation monitor")
 	speed := fs.Float64("speed", 1, "TUI playback speed multiplier; 1 is real time")
 	fs.Usage = func() {
-		fmt.Fprint(errOut, "Usage: aerolatch replay FILE [--plain|--json|--tui|--summary] [--gnss-monitor] [--speed N]\nReplays a nearby or tracked-flight recording without network access.\n")
+		fmt.Fprint(errOut, "Usage: aerolatch replay FILE [--plain|--json|--tui|--summary|--html OUTPUT] [--gnss-monitor] [--speed N]\nReplays a nearby or tracked-flight recording without network access.\n")
 		fs.PrintDefaults()
 	}
 	flags := append([]string(nil), args...)
@@ -49,21 +50,28 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 	if fs.NArg() != 1 {
 		return errors.New("supply exactly one recording file")
 	}
+	htmlSet := false
+	speedSet := false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "html":
+			htmlSet = true
+		case "speed":
+			speedSet = true
+		}
+	})
 	modes := 0
-	for _, enabled := range []bool{*plain, *jsonOutput, *tui, *summary} {
+	for _, enabled := range []bool{*plain, *jsonOutput, *tui, *summary, htmlSet} {
 		if enabled {
 			modes++
 		}
 	}
 	if modes > 1 {
-		return errors.New("choose only one of --plain, --json, --tui, or --summary")
+		return errors.New("choose only one of --plain, --json, --tui, --summary, or --html")
 	}
-	speedSet := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "speed" {
-			speedSet = true
-		}
-	})
+	if htmlSet && strings.TrimSpace(*htmlOutput) == "" {
+		return errors.New("--html requires a file path")
+	}
 	if !validSpeed(*speed) {
 		return errors.New("--speed must be a finite number greater than zero")
 	}
@@ -84,6 +92,9 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 	}
 	switch schema {
 	case recording.Schema:
+		if htmlSet {
+			return errors.New("--html requires a tracked-flight recording (aerolatch.track/v1); nearby recordings are not supported")
+		}
 		reader, err := recording.Open(path)
 		if err != nil {
 			return err
@@ -113,6 +124,8 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 		}
 		defer reader.Close()
 		switch {
+		case htmlSet:
+			err = replayTrackHTML(ctx, reader, *htmlOutput)
 		case *summary:
 			err = replayTrackSummary(reader, out)
 		case *tui:

@@ -32,7 +32,7 @@ const usage = `Usage:
   aerolatch arrivals AIRPORT [--date YYYY-MM-DD] [--json]
   aerolatch nearby --city CITY [--country CODE] [--radius NM] [--tui] [--gnss-monitor] [--record FILE]
   aerolatch nearby --lat LAT --lon LON [--radius NM] [--once] [--json] [--gnss-monitor] [--record FILE]
-  aerolatch replay FILE [--plain|--json|--tui|--summary] [--gnss-monitor] [--speed N]
+  aerolatch replay FILE [--plain|--json|--tui|--summary|--html OUTPUT] [--gnss-monitor] [--speed N]
 
 Examples:
   aerolatch track D85373
@@ -52,6 +52,7 @@ Examples:
   aerolatch nearby --city Stockholm --country SE --record stockholm.ndjson
   aerolatch replay stockholm.ndjson --summary
   aerolatch replay flight.ndjson --tui --speed 10
+  aerolatch replay flight.ndjson --html flight.html
 
 Free live data: adsbdb, ADSB.lol or ADSB.fi. Optional airport data: SWEDAVIA_API_KEY.
 Route mappings are reference data; codeshares and operational callsigns may differ.

@@ -163,6 +163,7 @@ aerolatch replay flight.ndjson --summary
 aerolatch replay stockholm.ndjson --gnss-monitor
 aerolatch replay stockholm.ndjson --tui --speed 10
 aerolatch replay flight.ndjson --tui --speed 10
+aerolatch replay flight.ndjson --html flight.html
 ```
 
 Replay detects the schema from the header and rejects unsupported versions.
@@ -173,6 +174,25 @@ Replay detects the schema from the header and rejects unsupported versions.
 | `--json` | Re-emits nearby snapshots as NDJSON. With `--gnss-monitor`, includes recomputed assessments. | Re-emits recorded `flight.Snapshot` objects unchanged as NDJSON. |
 | `--tui` | Existing nearby dashboard, with timestamps shifted so replay starts now and gaps paced at `--speed`. | Existing track dashboard, with all recorded timestamps shifted and gaps paced at `--speed`; exits cleanly after rendering the final snapshot. |
 | `--summary` | Nearby aggregate statistics and monitor state transitions. | Track session and displayed assessment counts. |
+| `--html OUTPUT` | Rejected; only tracked-flight recordings are supported. | Writes a self-contained offline HTML viewer for the recorded track. |
+
+`--html OUTPUT` writes a new file and refuses to overwrite an existing path. The
+HTML contains an inline SVG coordinate grid with an automatically fitted track,
+start and end markers, and inspectable fix time, altitude and speed values (when
+recorded) in SVG tooltips and a fix table. It derives points only from current
+`aircraft` observations with valid coordinates and a recorded
+`position_updated`, excludes retained `last_observed` rows, collapses repeated
+fixes, breaks the line at missing observations and fix-time jumps exceeding
+twice the recorded polling interval, and unwraps antimeridian crossings so no
+line spans the world. Recording-derived text is HTML-escaped. The output uses
+only inline local CSS and SVG, includes source attribution, and makes no
+external requests; sharing the HTML shares the recorded flight and location
+data. Export reads the existing track format without changing its schema,
+preserves original observation times and reader validation, prints
+incomplete-recording warnings to standard error, and leaves no partial output
+on cancellation or read/write errors. It reports a clear error when the
+recording has no plottable fix. `--html` cannot be combined with `--plain`,
+`--json`, `--tui`, `--summary`, `--speed` or `--gnss-monitor`.
 
 `--gnss-monitor` is only valid for nearby recordings and recomputes the monitor
 from recorded inputs. It is optional for nearby plain, JSON, and TUI modes.
@@ -259,6 +279,11 @@ JSON; track snapshots add route, tracking, ETA, arrival, and airport context.
 At a 10-second cadence, 20–50 nearby aircraft per poll is roughly 4–11 MB per
 hour, more during feed errors because retained rows are repeated. Compression
 and rotation are not part of this version.
+
+`replay --html` exports are self-contained local files, but they contain the
+recorded flight identity, positions, timestamps, altitude, speed, and route
+context; sharing an exported HTML file shares that location data. Retain the
+source attribution and applicable provider terms when sharing it.
 
 ## Limitations
 
