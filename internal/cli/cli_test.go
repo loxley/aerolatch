@@ -48,19 +48,15 @@ func TestVersionCommandOutput(t *testing.T) {
 
 	t.Run("fallback version", func(t *testing.T) {
 		recording.Version = ""
-		want := "aerolatch " + recording.AppVersion() + "\n"
 		var out, stderr bytes.Buffer
 		if err := Run(context.Background(), []string{"version"}, &out, &stderr); err != nil {
 			t.Fatal(err)
 		}
-		if out.String() != want {
-			t.Fatalf("version output = %q, want %q", out.String(), want)
+		if out.String() != "aerolatch devel\n" {
+			t.Fatalf("version output = %q, want %q", out.String(), "aerolatch devel\n")
 		}
 		if stderr.Len() != 0 {
 			t.Fatalf("unexpected diagnostics: %s", &stderr)
-		}
-		if recording.AppVersion() == "" {
-			t.Fatal("fallback version must not be empty")
 		}
 	})
 }

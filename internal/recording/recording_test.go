@@ -75,6 +75,21 @@ func rawSnapshot(t *testing.T, seq uint64, snapshot flight.NearbySnapshot) strin
 	return string(line)
 }
 
+func TestAppVersion(t *testing.T) {
+	original := Version
+	t.Cleanup(func() { Version = original })
+
+	Version = "v9.8.7-test"
+	if got := AppVersion(); got != "v9.8.7-test" {
+		t.Fatalf("AppVersion() with injected Version = %q, want %q", got, "v9.8.7-test")
+	}
+
+	Version = ""
+	if got := AppVersion(); got != "devel" {
+		t.Fatalf("AppVersion() fallback = %q, want %q", got, "devel")
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nearby.ndjson")
 	w, err := Create(path, testMeta())
