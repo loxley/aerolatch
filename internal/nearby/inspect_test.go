@@ -243,3 +243,37 @@ func TestInspectionReferenceFailureIsCachedAndDoesNotStopTelemetry(t *testing.T)
 		}
 	}
 }
+
+func TestInspectionReturnsAsyncOutputCallbackError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	now := time.Now().UTC()
+	seed := aircraft("abc001", 59, 18, now)
+	live := aircraft("abc001", 59.01, 18, now.Add(time.Second))
+	feed := make(chan flight.Aircraft, 1)
+	feed <- live
+	outputErr := errors.New("inspection output callback failed")
+	var calls atomic.Int32
+	result := make(chan error, 1)
+	go func() {
+		result <- Inspect(ctx, inspectionFeed{frames: feed}, nil, flight.Selection{Aircraft: seed, ObservedAt: now}, time.Millisecond,
+			func(flight.Snapshot) error {
+				if calls.Add(1) == 1 {
+					return nil
+				}
+				return outputErr
+			})
+	}()
+	select {
+	case err := <-result:
+		if !errors.Is(err, outputErr) {
+			t.Fatalf("Inspect error = %v, want %v", err, outputErr)
+		}
+		if calls.Load() < 2 {
+			t.Fatalf("output callback invoked %d times, expected initial and asynchronous publish", calls.Load())
+		}
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for asynchronous inspection output callback error")
+	}
+}

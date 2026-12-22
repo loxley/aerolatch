@@ -301,6 +301,84 @@ func TestReplayTrackHTMLAntimeridian(t *testing.T) {
 	}
 }
 
+func TestReplayTrackHTMLPoleGridBounds(t *testing.T) {
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	labelPattern := regexp.MustCompile(`<text class="grid-label"[^>]*>([^<]+)</text>`)
+	latitudePattern := regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)°([NS])$`)
+	for _, tc := range []struct {
+		name       string
+		latitude   float64
+		wantLabels []string
+	}{
+		{"north pole", 90, []string{"90.000°N"}},
+		{"south pole", -90, []string{"90.000°S"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := writeHTMLTrackRecording(t, trackHTMLTestMeta(), []flight.Snapshot{
+				trackHTMLTestSnapshot(start, "abc001", tc.latitude, 18.07, start, nil, nil),
+			})
+			output := filepath.Join(t.TempDir(), "viewer.html")
+			if _, _, err := runReplayHTML(t, context.Background(), input, output); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			html := string(data)
+			latitudeTicks := 0
+			for _, match := range labelPattern.FindAllStringSubmatch(html, -1) {
+				parts := latitudePattern.FindStringSubmatch(match[1])
+				if parts == nil {
+					continue
+				}
+				latitudeTicks++
+				value, err := strconv.ParseFloat(parts[1], 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if value > 90 {
+					t.Errorf("latitude grid tick outside [-90, 90]: %q", match[1])
+				}
+			}
+			if latitudeTicks == 0 {
+				t.Fatal("no latitude grid labels rendered")
+			}
+			for _, want := range tc.wantLabels {
+				if !strings.Contains(html, ">"+want+"</text>") {
+					t.Errorf("pole boundary label %q missing", want)
+				}
+			}
+		})
+	}
+}
+
+func TestReplayTrackHTMLLegendDarkModeStyle(t *testing.T) {
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	input := writeHTMLTrackRecording(t, trackHTMLTestMeta(), []flight.Snapshot{
+		trackHTMLTestSnapshot(start, "abc001", 59.33, 18.07, start, nil, nil),
+	})
+	output := filepath.Join(t.TempDir(), "viewer.html")
+	if _, _, err := runReplayHTML(t, context.Background(), input, output); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	darkIndex := strings.Index(html, "@media (prefers-color-scheme: dark)")
+	if darkIndex < 0 {
+		t.Fatal("dark-mode stylesheet block missing")
+	}
+	if !strings.Contains(html[:darkIndex], ".legend { font-size: 12px; font-family: system-ui, sans-serif; fill: #17212b; }") {
+		t.Errorf("light-mode legend fill changed")
+	}
+	if !strings.Contains(html[darkIndex:], ".legend text { fill: #e6edf3; }") {
+		t.Errorf("dark-mode legend text fill missing")
+	}
+}
+
 func TestReplayTrackHTMLIncompleteMalformedAndUnsupported(t *testing.T) {
 	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	snapshot := trackHTMLTestSnapshot(start, "abc001", 59.33, 18.07, start, nil, nil)

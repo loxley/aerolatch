@@ -113,3 +113,65 @@ func TestDiversionSuspendsOldDestinationInferenceButKeepsPositions(t *testing.T)
 		}
 	}
 }
+
+func TestScheduleUpdatePublishesWhileLiveLookupIsBlocked(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	schedules := scheduleFunc(func(context.Context, time.Time, *flight.Aircraft) flight.ScheduleUpdate {
+		return flight.ScheduleUpdate{
+			Report: &flight.AirportReport{Source: "Swedavia", Airport: "ARN", Direction: "arrivals", Date: "2026-12-19", Match: "matched"},
+			Route:  &flight.Route{Callsign: "SAS123", Origin: flight.Airport{IATA: "CPH"}, Destination: flight.Airport{IATA: "ARN"}},
+		}
+	})
+	lookupStarted := make(chan struct{}, 1)
+	lookupRelease := make(chan struct{})
+	source := lookupFunc(func(ctx context.Context, _ flight.Target) ([]flight.Aircraft, error) {
+		select {
+		case lookupStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-lookupRelease:
+			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	scheduleChanged := make(chan struct{}, 1)
+	published := make(chan flight.Snapshot, 1)
+	result := make(chan error, 1)
+	go func() {
+		result <- Run(ctx, source, Options{
+			Query: "D85373", Target: flight.Target{Kind: flight.ByCallsign, Value: "SAS123"},
+			Schedule: schedules, ScheduleChanged: scheduleChanged, Interval: time.Hour,
+		}, func(s flight.Snapshot) error {
+			published <- s
+			return nil
+		})
+	}()
+	select {
+	case <-lookupStarted:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("live lookup did not start")
+	}
+	scheduleChanged <- struct{}{}
+	select {
+	case snapshot := <-published:
+		if snapshot.Status != "connecting" || snapshot.RouteSource != "Swedavia" || snapshot.AirportReport == nil || snapshot.AirportReport.Match != "matched" || snapshot.Route == nil || snapshot.Route.Destination.IATA != "ARN" {
+			t.Fatalf("schedule update was not published while lookup was blocked: %+v", snapshot)
+		}
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for schedule update publication")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run error = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for blocked lookup cancellation")
+	}
+}

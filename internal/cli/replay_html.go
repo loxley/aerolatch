@@ -384,13 +384,16 @@ func buildTrackHTMLDocument(header recording.TrackHeader, interval time.Duration
 	}
 
 	latStep := niceGridStep(maxLat - minLat)
-	for value := math.Ceil(minLat/latStep) * latStep; value <= maxLat+latStep*1e-9; value += latStep {
-		y := centerY - (value-midLat)*scale
+	gridMinLat := max(minLat, -90)
+	gridMaxLat := min(maxLat, 90)
+	for value := math.Ceil(gridMinLat/latStep) * latStep; value <= gridMaxLat+latStep*1e-9; value += latStep {
+		tick := min(max(value, -90), 90)
+		y := centerY - (tick-midLat)*scale
 		yText := formatSVGNumber(y)
 		document.GridLines = append(document.GridLines, trackHTMLGridLine{
 			X1: formatSVGNumber(trackHTMLPlotLeft), Y1: yText,
 			X2: formatSVGNumber(trackHTMLPlotLeft + trackHTMLPlotWidth), Y2: yText,
-			Label: formatGridLatitude(value, latStep), LabelX: formatSVGNumber(trackHTMLPlotLeft - 8), LabelY: formatSVGNumber(y + 4),
+			Label: formatGridLatitude(tick, latStep), LabelX: formatSVGNumber(trackHTMLPlotLeft - 8), LabelY: formatSVGNumber(y + 4),
 			Anchor: "end", HasText: true,
 		})
 	}
@@ -649,6 +652,7 @@ tr.end td:first-child { border-left: 4px solid #c92a2a; }
   header, section, footer { background: #161b22; border-color: #30363d; }
   .meta, .grid-label { color: #9fb0c0; }
   .grid-label { fill: #9fb0c0; }
+  .legend text { fill: #e6edf3; }
   svg { background: #0d1117; }
   .grid-line { stroke: #263241; }
   th { background: #21262d; }
