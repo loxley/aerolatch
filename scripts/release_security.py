@@ -127,7 +127,7 @@ CI_REQUIRED_SUCCESS_JOBS = frozenset(
         "Formatting, tests, coverage, and race",
         "Security and static analysis",
         "Test (ubuntu-latest, Go stable)",
-        "Test (macos-latest, Go stable)",
+        "Test (macos-26-intel, Go stable)",
         "Test (windows-latest, Go stable)",
         "Test (ubuntu-latest, Go minimum)",
         "Release packaging dry run",

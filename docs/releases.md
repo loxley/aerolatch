@@ -190,7 +190,10 @@ minimum policy; there is no separate policy JSON file.
   `GOTOOLCHAIN=local` and that actual `GOVERSION` equals the required exact
   version before running the preserved minimum-version tests and CLI build
   smoke check. Stable Linux, macOS and Windows test jobs continue using the
-  latest stable Go.
+  latest stable Go. The stable macOS test job currently runs on
+  `macos-26-intel` for all CI events. Native Apple Silicon (`darwin/arm64`)
+  runtime CI is temporarily not exercised; `darwin/arm64` remains built and
+  release-validated. Restoring arm64 CI requires a protected workflow change.
 - `CI passed` preserves its required-check name and aggregates all prior
   mandatory jobs plus `go-policy` and `test-minimum`. It runs with `always()`
   and fails closed on unexpected skips, missing/malformed outputs, unexpected
