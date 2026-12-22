@@ -1076,7 +1076,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .78rem;
 <details><summary>MapLibre GL JS third-party license notices</summary><pre>{{.MapLibreLicense}}</pre></details>
 </section>
 {{end}}
-<p class="privacy-warning">Sharing this HTML file shares recorded flight identity, route, positions, timestamps, altitude, speed, and other location data.</p>
+<p class="privacy-warning">Sharing this HTML file shares recorded flight identity and query, positions, timestamps, altitude, speed, and other location data.</p>
 {{if .MapEnabled}}<p>Before basemap opt-in this viewer makes no external requests; after opt-in, external resources are restricted to https://tiles.openfreemap.org.</p>{{else}}<p>This viewer is self-contained: it makes no external requests and loads no external scripts, styles, fonts, or images.</p>{{end}}
 </footer>
 </main>

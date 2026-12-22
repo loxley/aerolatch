@@ -114,7 +114,7 @@ Alternatively, run directly with `go run . track D85373` or install with
 ./aerolatch replay flight.ndjson --summary
 ./aerolatch replay flight.ndjson --tui --speed 10
 ./aerolatch replay flight.ndjson --html flight.html
-./aerolatch replay flight.ndjson --html flight.html --basemap openfreemap
+./aerolatch replay flight.ndjson --html flight-basemap.html --basemap openfreemap
 ```
 
 Flight numbers are case-insensitive; whitespace is ignored (quote input such as
@@ -202,17 +202,23 @@ separate `aerolatch.track/v1` format, including route, tracking state, landing
 estimates, arrival assessments, and airport reports. Replay preserves those
 recorded values without recomputing ETA or arrival results.
 
-`replay` supports plain (default), `--json`, `--tui`, and `--summary` output for
-both formats, plus tracked-flight `--html OUTPUT` export to a self-contained
-offline HTML viewer. `--html OUTPUT --basemap openfreemap` optionally embeds
-locally bundled MapLibre GL JS 5.24.2 assets and exposes an opt-in OpenFreeMap
-basemap that requests approved external tiles only after an explicit click; the
-default HTML export stays offline. It performs no network access, never reads
-`SWEDAVIA_API_KEY`, and recomputes the nearby GNSS monitor from recorded
-observations rather than trusting stored assessments. `--gnss-monitor` is
-nearby-only. Recordings refuse to overwrite existing files, and `--html` also
-refuses to overwrite existing output. Ctrl+C closes a recording cleanly; a fatal
-run error is marked incomplete. See
+`replay` supports `--plain` (default), `--json`, `--tui`, and `--summary`
+output for both formats, plus tracked-flight `--html OUTPUT` export to a
+self-contained offline HTML viewer. Only one of `--plain`, `--json`, `--tui`,
+`--summary`, or `--html` may be used; any combination is rejected. `--html` is
+rejected for nearby recordings and refuses to overwrite existing output.
+`--basemap` requires `--html` and accepts only `openfreemap`; using
+`--html OUTPUT --basemap openfreemap` embeds locally bundled MapLibre GL JS
+5.24.2 assets for an opt-in OpenFreeMap basemap that requests approved external
+tiles only after an explicit click, while the default HTML export stays offline.
+`--tui` requires interactive terminal stdin and stdout; `--speed` is valid only
+with `--tui`, defaults to `1`, and must be a finite number greater than zero.
+`--gnss-monitor` is nearby-only: nearby plain, JSON, and TUI replay recompute
+the monitor from recorded observations only when it is supplied, nearby
+`--summary` always computes it internally, and track replay has no monitor
+recomputation. Replay itself performs no network access and never reads
+`SWEDAVIA_API_KEY`. Recordings refuse to overwrite existing files. Ctrl+C closes
+a recording cleanly; a fatal run error is marked incomplete. See
 [recording and replay](docs/recording.md) for both formats, closure semantics,
 time behaviour, privacy, and limitations.
 
