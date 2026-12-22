@@ -1736,7 +1736,7 @@ class WorkflowTrustedGateTests(unittest.TestCase):
                 section = job_section(job)
                 self.assertIn("needs: [go-policy]", section)
                 self.assertIn(docs_condition, section)
-        self.assertIn("- os: macos-latest", job_section("test"))
+        self.assertIn("- os: macos-26-intel", job_section("test"))
 
         passed = job_section("passed")
         for expected in (

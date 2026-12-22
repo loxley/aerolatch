@@ -503,7 +503,7 @@ jobs:
         include:
           - os: ubuntu-latest
             go: stable
-          - os: macos-latest
+          - os: macos-26-intel
             go: stable
           - os: windows-latest
             go: stable
