@@ -1,7 +1,9 @@
 // Package recording stores nearby and tracked-flight snapshots as versioned
 // NDJSON streams so they can be replayed without network access. Nearby
-// interference assessments are not stored; replay recomputes them from the
-// recorded observations. Track recordings preserve displayed snapshots.
+// interference assessments are not stored; nearby plain, JSON, and TUI replay
+// recomputes them from recorded observations only when --gnss-monitor is
+// supplied, and nearby summary computes them internally. Track recordings
+// preserve displayed snapshots.
 package recording
 
 import (
@@ -233,7 +235,9 @@ func Create(path string, meta Metadata) (*Writer, error) {
 }
 
 // Write appends one snapshot. Derived interference assessments are removed so
-// replay always recomputes them from the recorded observations.
+// nearby plain, JSON, and TUI replay recomputes them from the recorded
+// observations only when --gnss-monitor is supplied, and nearby summary
+// computes them internally.
 func (w *Writer) Write(snapshot flight.NearbySnapshot) error {
 	snapshot.Interference = nil
 	return w.writeEntry(func(seq uint64) any {

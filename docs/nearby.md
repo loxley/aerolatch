@@ -78,7 +78,9 @@ for the rules, states, and limitations.
 `--record FILE` writes the displayed nearby snapshots to a new versioned NDJSON
 file. It refuses to overwrite an existing file and makes no extra requests.
 Ctrl+C closes the recording cleanly; a fatal run error is marked incomplete.
-Recorded assessments are recomputed on replay. See
+Nearby plain, JSON, and TUI replay recompute interference only when
+`--gnss-monitor` is supplied; nearby `--summary` always computes the monitor
+internally, and track replay has no monitor recomputation. See
 [recording and replay](recording.md) for the format, replay modes, privacy, and
 limitations.
 
