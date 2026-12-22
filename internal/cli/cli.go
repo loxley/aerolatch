@@ -24,6 +24,7 @@ import (
 )
 
 const usage = `Usage:
+  aerolatch version
   aerolatch track FLIGHT [options]
   aerolatch track --callsign CALLSIGN [options]
   aerolatch track --hex ICAO24 [options]
@@ -66,6 +67,13 @@ var airportCode = regexp.MustCompile(`^[A-Z]{3,4}$`)
 func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		_, err := fmt.Fprint(out, usage)
+		return err
+	}
+	if args[0] == "version" {
+		if len(args) > 1 {
+			return errors.New("version accepts no arguments")
+		}
+		_, err := fmt.Fprintf(out, "aerolatch %s\n", recording.AppVersion())
 		return err
 	}
 	if args[0] != "track" {

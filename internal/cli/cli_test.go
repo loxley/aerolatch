@@ -14,6 +14,7 @@ import (
 
 	"aerolatch/internal/flight"
 	"aerolatch/internal/kinematics"
+	"aerolatch/internal/recording"
 )
 
 func TestMain(m *testing.M) {
@@ -26,6 +27,107 @@ func TestMain(m *testing.M) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestVersionCommandOutput(t *testing.T) {
+	original := recording.Version
+	t.Cleanup(func() { recording.Version = original })
+
+	t.Run("injected version", func(t *testing.T) {
+		recording.Version = "v1.2.3-test"
+		var out, stderr bytes.Buffer
+		if err := Run(context.Background(), []string{"version"}, &out, &stderr); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != "aerolatch v1.2.3-test\n" {
+			t.Fatalf("version output = %q", out.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("unexpected diagnostics: %s", &stderr)
+		}
+	})
+
+	t.Run("fallback version", func(t *testing.T) {
+		recording.Version = ""
+		want := "aerolatch " + recording.AppVersion() + "\n"
+		var out, stderr bytes.Buffer
+		if err := Run(context.Background(), []string{"version"}, &out, &stderr); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != want {
+			t.Fatalf("version output = %q, want %q", out.String(), want)
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("unexpected diagnostics: %s", &stderr)
+		}
+		if recording.AppVersion() == "" {
+			t.Fatal("fallback version must not be empty")
+		}
+	})
+}
+
+func TestVersionCommandRejectsArguments(t *testing.T) {
+	original := recording.Version
+	t.Cleanup(func() { recording.Version = original })
+	recording.Version = "v1.2.3-test"
+	for _, args := range [][]string{
+		{"version", "extra"},
+		{"version", "--json"},
+		{"version", "extra", "more"},
+	} {
+		var out, stderr bytes.Buffer
+		err := Run(context.Background(), args, &out, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "version accepts no arguments") {
+			t.Fatalf("args %v error = %v, want clear extra-argument error", args, err)
+		}
+		if out.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf("args %v produced output=%q stderr=%q", args, &out, &stderr)
+		}
+	}
+}
+
+func TestVersionCommandDoesNotTouchNetworkOrAPIKey(t *testing.T) {
+	originalVersion := recording.Version
+	t.Cleanup(func() { recording.Version = originalVersion })
+	recording.Version = "v4.5.6-test"
+	t.Setenv("SWEDAVIA_API_KEY", "version-must-not-read-this-key")
+
+	originalTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
+	requests := 0
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		return nil, fmt.Errorf("unexpected network request: %s", r.URL)
+	})
+
+	var out, stderr bytes.Buffer
+	if err := Run(context.Background(), []string{"version"}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "aerolatch v4.5.6-test\n" {
+		t.Fatalf("version output = %q", out.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected diagnostics: %s", &stderr)
+	}
+	if requests != 0 {
+		t.Fatalf("version made %d network requests", requests)
+	}
+}
+
+func TestVersionCommandListedInUsage(t *testing.T) {
+	for _, args := range [][]string{{}, {"help"}, {"--help"}, {"-h"}} {
+		var out, stderr bytes.Buffer
+		if err := Run(context.Background(), args, &out, &stderr); err != nil {
+			t.Fatalf("args %v: %v", args, err)
+		}
+		if !strings.Contains(out.String(), "  aerolatch version\n") {
+			t.Errorf("usage for %v missing version command:\n%s", args, &out)
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("usage for %v wrote stderr: %s", args, &stderr)
+		}
+	}
+}
 
 func TestCLITrackFlightNumberAndDirectCallsign(t *testing.T) {
 	// Intercept the transport so the complete CLI path is tested without external
