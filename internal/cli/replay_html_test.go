@@ -94,7 +94,7 @@ func TestReplayTrackHTMLSuccessAndOfflineAssets(t *testing.T) {
 		"2026-12-19T12:00:00Z", "59.33000, 18.07000", "59.38000, 18.14000",
 		"8000 ft", "400 kt", "8400 ft", "420 kt",
 		"Start", "End", "ADSB.fi", "https://adsb.fi",
-		"Sharing this HTML file shares recorded flight identity, route, positions, timestamps, altitude, speed, and other location data.",
+		"Sharing this HTML file shares recorded flight identity and query, positions, timestamps, altitude, speed, and other location data.",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("HTML missing %q", want)

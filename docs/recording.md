@@ -38,9 +38,10 @@ aerolatch nearby --lat 59.33 --lon 18.07 --once --json \
   are written incrementally, so every complete snapshot before the damage
   remains usable.
 
-Derived `interference` assessments are never stored. Replay recomputes them from
-the recorded observations, so threshold changes can be tested against the same
-inputs.
+Derived `interference` assessments are never stored. Nearby plain, JSON, and TUI
+replay recompute them from the recorded observations only when `--gnss-monitor`
+is supplied; nearby `--summary` always computes the monitor internally. Track
+replay has no monitor recomputation.
 
 ### Nearby format
 
@@ -164,7 +165,7 @@ aerolatch replay stockholm.ndjson --gnss-monitor
 aerolatch replay stockholm.ndjson --tui --speed 10
 aerolatch replay flight.ndjson --tui --speed 10
 aerolatch replay flight.ndjson --html flight.html
-aerolatch replay flight.ndjson --html flight.html --basemap openfreemap
+aerolatch replay flight.ndjson --html flight-basemap.html --basemap openfreemap
 ```
 
 Replay detects the schema from the header and rejects unsupported versions.
@@ -176,6 +177,10 @@ Replay detects the schema from the header and rejects unsupported versions.
 | `--tui` | Existing nearby dashboard, with timestamps shifted so replay starts now and gaps paced at `--speed`. | Existing track dashboard, with all recorded timestamps shifted and gaps paced at `--speed`; exits cleanly after rendering the final snapshot. |
 | `--summary` | Nearby aggregate statistics and monitor state transitions. | Track session and displayed assessment counts. |
 | `--html OUTPUT` | Rejected; only tracked-flight recordings are supported. | Writes a self-contained offline HTML viewer for the recorded track. |
+
+Only one of `--plain`, `--json`, `--tui`, `--summary`, or `--html` may be used;
+any combination is rejected. `--plain` is the default when no mode is supplied.
+`--tui` requires interactive terminal stdin and stdout.
 
 `--html OUTPUT` writes a new file and refuses to overwrite an existing path. The
 HTML contains an inline SVG coordinate grid with an automatically fitted track,
@@ -214,10 +219,11 @@ Content-Security-Policy restricts external resources to
 no-external-resources policy. `--basemap` requires `--html`, supports only
 `openfreemap`, and is rejected for nearby recordings and other replay modes.
 
-`--gnss-monitor` is only valid for nearby recordings and recomputes the monitor
-from recorded inputs. It is optional for nearby plain, JSON, and TUI modes.
-Nearby `--summary` always runs the monitor internally so it can report state
-counts and transitions.
+`--gnss-monitor` is only valid for nearby recordings. Nearby plain, JSON, and TUI
+replay recompute the monitor from recorded inputs only when it is supplied;
+nearby `--summary` always computes it internally so it can report state counts
+and transitions, and passing the flag with nearby `--summary` is redundant.
+Track replay has no monitor recomputation.
 
 `--speed` is valid only with `--tui` and must be a finite number greater than
 zero; zero, negative, NaN, and infinite values are rejected. The default is `1`
@@ -235,10 +241,12 @@ Analysis modes (`--plain`, `--json`, `--summary`) preserve the recorded
 timestamps exactly. This is the right choice for comparing monitor windows,
 evidence, and recorded track assessments.
 
-The TUI needs current-looking ages. `--tui` shifts recorded timestamps by a
-constant so the first snapshot starts now, preserving relative gaps and fix
-ages. Zero-value and missing (nil) timestamps are left untouched, and the shift
-is not written back to the recording.
+The TUI needs current-looking ages. For each snapshot, `--tui` shifts recorded
+timestamps by the delta needed to anchor that snapshot to wall-clock now after
+pacing the recorded gap by `--speed`; it is not one constant shift for the whole
+replay. Within-snapshot fix ages are preserved, while inter-snapshot gaps are
+paced/compressed by `--speed`. Zero-value and missing (nil) timestamps are left
+untouched, and the shift is not written back to the recording.
 
 ## Summary
 
@@ -302,15 +310,15 @@ At a 10-second cadence, 20–50 nearby aircraft per poll is roughly 4–11 MB pe
 hour, more during feed errors because retained rows are repeated. Compression
 and rotation are not part of this version.
 
-`replay --html` exports are self-contained local files, but they contain the
-recorded flight identity, positions, timestamps, altitude, speed, and route
-context; sharing an exported HTML file shares that location data. Retain the
-source attribution and applicable provider terms when sharing it. Map-enabled
-`--basemap openfreemap` exports disclose that opting in to the basemap reveals
-the user's IP address and viewed map area to OpenFreeMap and its infrastructure;
-before opt-in the HTML makes no external requests. The optional basemap depends
-on the external OpenFreeMap service and may fail offline; the local offline plot
-remains usable.
+`replay --html` exports are self-contained local files, but they contain
+recorded flight identity and query, positions, timestamps, altitude, speed, and
+other location data; sharing an exported HTML file shares that location data.
+Retain the source attribution and applicable provider terms when sharing it.
+Map-enabled `--basemap openfreemap` exports disclose that opting in to the
+basemap reveals the user's IP address and viewed map area to OpenFreeMap and its
+infrastructure; before opt-in the HTML makes no external requests. The optional
+basemap depends on the external OpenFreeMap service and may fail offline; the
+local offline plot remains usable.
 
 ## Limitations
 
