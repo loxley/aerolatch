@@ -113,6 +113,7 @@ Alternatively, run directly with `go run . track D85373` or install with
 ./aerolatch track D85373 --record flight.ndjson
 ./aerolatch replay flight.ndjson --summary
 ./aerolatch replay flight.ndjson --tui --speed 10
+./aerolatch replay flight.ndjson --html flight.html
 ```
 
 Flight numbers are case-insensitive; whitespace is ignored (quote input such as
@@ -201,11 +202,13 @@ estimates, arrival assessments, and airport reports. Replay preserves those
 recorded values without recomputing ETA or arrival results.
 
 `replay` supports plain (default), `--json`, `--tui`, and `--summary` output for
-both formats. It performs no network access, never reads `SWEDAVIA_API_KEY`,
-and recomputes the nearby GNSS monitor from recorded observations rather than
-trusting stored assessments. `--gnss-monitor` is nearby-only. Recordings refuse
-to overwrite existing files. Ctrl+C closes a recording cleanly; a fatal run
-error is marked incomplete. See
+both formats, plus tracked-flight `--html OUTPUT` export to a self-contained
+offline HTML viewer. It performs no network access, never reads
+`SWEDAVIA_API_KEY`, and recomputes the nearby GNSS monitor from recorded
+observations rather than trusting stored assessments. `--gnss-monitor` is
+nearby-only. Recordings refuse to overwrite existing files, and `--html` also
+refuses to overwrite existing output. Ctrl+C closes a recording cleanly; a fatal
+run error is marked incomplete. See
 [recording and replay](docs/recording.md) for both formats, closure semantics,
 time behaviour, privacy, and limitations.
 
