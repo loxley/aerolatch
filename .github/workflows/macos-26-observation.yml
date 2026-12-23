@@ -12,6 +12,9 @@ defaults:
   run:
     shell: bash
 
+env:
+  GOTOOLCHAIN: local
+
 jobs:
   observation:
     name: macOS 26 arm64 observation
