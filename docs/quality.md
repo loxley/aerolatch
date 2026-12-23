@@ -16,10 +16,13 @@ failed, cancelled or unexpectedly skipped required job, missing or malformed
 policy outputs, or authorization binding mismatch. Pullfrog and Dependabot are
 separate existing integrations and are not changed by the quality gate.
 
-The stable macOS test job currently runs on `macos-26-intel` for all CI events.
-Native Apple Silicon (`darwin/arm64`) runtime CI is temporarily not exercised;
-`darwin/arm64` remains built and release-validated. Restoring arm64 CI requires
-a protected workflow change.
+The required stable macOS test job currently runs on `macos-26-intel` for all CI
+events. A separate scheduled/manual `macos-26` arm64 observation workflow is
+non-blocking: it is not part of `CI passed`, the required checks, or release
+preflight, and can be delayed or cancelled by arm64 capacity. Native Apple
+Silicon (`darwin/arm64`) required runtime CI is temporarily not exercised;
+`darwin/arm64` remains built and release-validated. Restoring required arm64 CI
+requires a protected workflow change.
 
 Eligible documentation-only pull requests use a narrow CI fast path. The
 trusted-base `scripts/go_version_gate.py` classifier sets `docs_only=true` only
