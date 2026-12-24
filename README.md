@@ -42,7 +42,7 @@ Requires Go 1.26.12 or newer. The approved minimum is an exact stable patch
 version in the target branch's `go.mod`; toolchain directives are not permitted.
 Use a supported, patched Go toolchain; see
 [release and toolchain policy](docs/releases.md). The dashboard uses Bubble Tea
-and Lip Gloss; Go downloads the pinned dependencies on the first build.
+v2 and Lip Gloss v2; Go downloads the pinned dependencies on the first build.
 
 ```sh
 go build -o aerolatch .
@@ -746,8 +746,8 @@ attribution and redistribution obligations below are separate.
   assignments and reported airport statuses, subject to Swedavia API terms. A
   [developer subscription](https://apideveloper.swedavia.se/) is required. Keep
   Swedavia attribution and API terms when sharing exported airport data.
-- The interactive dashboard is built with [Bubble Tea](https://github.com/charmbracelet/bubbletea)
-  and [Lip Gloss](https://github.com/charmbracelet/lipgloss), both MIT-licensed;
+- The interactive dashboard is built with [Bubble Tea v2](https://pkg.go.dev/charm.land/bubbletea/v2)
+  and [Lip Gloss v2](https://pkg.go.dev/charm.land/lipgloss/v2), both MIT-licensed;
   see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party dependency
   notices.
 
@@ -804,7 +804,7 @@ nearby/detail/back navigation and cancellation checks in a PTY.
 `scripts/tui_smoke.py --binary PATH` runs the mocked `internal/cli` test binary in
 a controlling foreground terminal. CI uses it to check repeated navigation,
 reference enrichment, delayed HTTP requests, provider cooldowns, and prompt
-Esc/q/Ctrl+C handling without colour-query/input-reader conflicts.
+Esc/q/Ctrl+C handling without terminal-query/input-reader conflicts.
 The same terminal checks cover SFT → ARN airport-reported arrival after ADS-B
 loss, shared board caching across selections, opt-out, and cancellation during
 an authenticated airport request. All airport tests use mocked data and dummy keys.

@@ -13,7 +13,7 @@ import (
 
 	"aerolatch/internal/flight"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -33,9 +33,9 @@ func updateNearby(m nearbyModel, msg tea.Msg) nearbyModel {
 func TestNearbySelectionFollowsHexAndNeverSwitchesSilently(t *testing.T) {
 	now := time.Now().UTC()
 	s := nearbyFixture(now)
-	m := newNearbyModel(s, 10*time.Second, io.Discard)
+	m := newNearbyModel(s, 10*time.Second)
 	m = updateNearby(m, nearbyMsg(s))
-	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyDown})
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.selected != "abc002" {
 		t.Fatal("failed to select second aircraft")
 	}
@@ -46,13 +46,13 @@ func TestNearbySelectionFollowsHexAndNeverSwitchesSilently(t *testing.T) {
 	}
 	s.Aircraft = s.Aircraft[1:]
 	m = updateNearby(m, nearbyMsg(s))
-	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.selected != "" || m.picked != "" || !m.selectionLost {
 		t.Fatal("removed aircraft silently selected/followed another aircraft")
 	}
-	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyDown})
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m = updateNearby(m, tickMsg(now.Add(91*time.Second)))
-	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if len(m.rows()) != 0 || m.picked != "" {
 		t.Fatal("expired fixes remained selectable between polls")
 	}
@@ -61,11 +61,11 @@ func TestNearbySelectionFollowsHexAndNeverSwitchesSilently(t *testing.T) {
 func TestNearbyLayoutsAndHistoricalResults(t *testing.T) {
 	now := time.Now().UTC()
 	s := nearbyFixture(now)
-	m := newNearbyModel(s, 10*time.Second, io.Discard)
+	m := newNearbyModel(s, 10*time.Second)
 	m = updateNearby(m, nearbyMsg(s))
 	for _, size := range [][2]int{{110, 32}, {80, 24}, {60, 24}, {38, 14}, {30, 10}} {
 		m = updateNearby(m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		view := m.View()
+		view := m.View().Content
 		lines := strings.Split(view, "\n")
 		if len(lines) > size[1] {
 			t.Errorf("layout overflow at %v: %d lines", size, len(lines))
@@ -80,7 +80,7 @@ func TestNearbyLayoutsAndHistoricalResults(t *testing.T) {
 		}
 	}
 	m = updateNearby(m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	footerView := ansi.Strip(m.View())
+	footerView := ansi.Strip(m.View().Content)
 	for _, want := range []string{"https://adsb.fi", "https://open-meteo.com", "https://www.geonames.org"} {
 		if !strings.Contains(footerView, want) {
 			t.Errorf("nearby footer missing %q: %s", want, footerView)
@@ -91,9 +91,9 @@ func TestNearbyLayoutsAndHistoricalResults(t *testing.T) {
 	}
 	s.Status, s.Error, s.LastObserved, s.Aircraft = "retrying", "rate limited", s.Aircraft, nil
 	m = updateNearby(m, nearbyMsg(s))
-	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updateNearby(m, tea.WindowSizeMsg{Width: 110, Height: 32})
-	if m.picked != "" || !strings.Contains(ansi.Strip(m.View()), "NOT CURRENT") {
+	if m.picked != "" || !strings.Contains(ansi.Strip(m.View().Content), "NOT CURRENT") {
 		t.Fatal("retained observations presented as current/selectable")
 	}
 }
@@ -109,9 +109,9 @@ func TestNearbyAttributionNormalAndNarrow(t *testing.T) {
 		t.Run(tc.source, func(t *testing.T) {
 			s := nearbyFixture(now)
 			s.Source = tc.source
-			m := updateNearby(newNearbyModel(s, 10*time.Second, io.Discard), nearbyMsg(s))
+			m := updateNearby(newNearbyModel(s, 10*time.Second), nearbyMsg(s))
 			m = updateNearby(m, tea.WindowSizeMsg{Width: 80, Height: 24})
-			view := ansi.Strip(m.View())
+			view := ansi.Strip(m.View().Content)
 			for _, want := range []string{tc.name + " · 2 FRESH AIRCRAFT", tc.url + " · https://open-meteo.com · https://www.geonames.org"} {
 				if !strings.Contains(view, want) {
 					t.Errorf("normal view missing %q:\n%s", want, view)
@@ -122,7 +122,7 @@ func TestNearbyAttributionNormalAndNarrow(t *testing.T) {
 			}
 
 			m = updateNearby(m, tea.WindowSizeMsg{Width: 60, Height: 24})
-			mid := ansi.Strip(m.View())
+			mid := ansi.Strip(m.View().Content)
 			if want := tc.name + " · https://open-meteo.com · GeoNames"; !strings.Contains(mid, want) {
 				t.Errorf("60-column view missing %q:\n%s", want, mid)
 			}
@@ -136,7 +136,7 @@ func TestNearbyAttributionNormalAndNarrow(t *testing.T) {
 			}
 
 			m = updateNearby(m, tea.WindowSizeMsg{Width: 38, Height: 14})
-			narrow := ansi.Strip(m.View())
+			narrow := ansi.Strip(m.View().Content)
 			for _, want := range []string{tc.name + " · 2 FRESH AIRCRAFT", "https://open-meteo.com · GeoNames"} {
 				if !strings.Contains(narrow, want) {
 					t.Errorf("narrow view missing %q:\n%s", want, narrow)
@@ -152,7 +152,7 @@ func TestNearbyAttributionNormalAndNarrow(t *testing.T) {
 			}
 
 			m = updateNearby(m, tea.WindowSizeMsg{Width: 80, Height: 24})
-			help := ansi.Strip(updateNearby(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}}).View())
+			help := ansi.Strip(updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"}).View().Content)
 			for _, want := range []string{"https://open-meteo.com · https://www.geonames.org", "https://adsb.fi · https://www.adsb.lol"} {
 				if !strings.Contains(help, want) {
 					t.Errorf("help missing %q:\n%s", want, help)
@@ -163,7 +163,7 @@ func TestNearbyAttributionNormalAndNarrow(t *testing.T) {
 			}
 
 			m = updateNearby(m, tea.WindowSizeMsg{Width: 38, Height: 24})
-			narrowHelp := ansi.Strip(updateNearby(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}}).View())
+			narrowHelp := ansi.Strip(updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"}).View().Content)
 			for _, want := range []string{"https://open-meteo.com", "https://www.geonames.org", "https://adsb.fi", "https://www.adsb.lol"} {
 				if !strings.Contains(narrowHelp, want) {
 					t.Errorf("narrow help missing %q:\n%s", want, narrowHelp)
@@ -190,9 +190,9 @@ func TestNearbyAttributionNormalAndNarrow(t *testing.T) {
 			s := nearbyFixture(now)
 			s.Location = flight.Location{Name: "Supplied coordinates", Latitude: 59.33, Longitude: 18.07, Source: "coordinates"}
 			s.Source = tc.source
-			m := updateNearby(newNearbyModel(s, 10*time.Second, io.Discard), nearbyMsg(s))
+			m := updateNearby(newNearbyModel(s, 10*time.Second), nearbyMsg(s))
 			m = updateNearby(m, tea.WindowSizeMsg{Width: 80, Height: 24})
-			view := ansi.Strip(m.View())
+			view := ansi.Strip(m.View().Content)
 			if !strings.Contains(view, tc.url) || strings.Contains(view, "Open-Meteo") || strings.Contains(view, "GeoNames") {
 				t.Errorf("coordinate view attribution mismatch:\n%s", view)
 			}
@@ -206,15 +206,15 @@ func TestNearbyAttributionNormalAndNarrow(t *testing.T) {
 func TestNearbyReplayDisablesDetailNavigation(t *testing.T) {
 	now := time.Now().UTC()
 	s := nearbyFixture(now)
-	m := newNearbyModel(s, 10*time.Second, io.Discard)
+	m := newNearbyModel(s, 10*time.Second)
 	m.detailDisabled = true
 	m = updateNearby(m, nearbyMsg(s))
-	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.picked != "" {
 		t.Fatal("replay selected an aircraft for tracking")
 	}
-	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
-	if view := ansi.Strip(m.View()); !strings.Contains(view, "Enter unavailable in replay") {
+	m = updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"})
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Enter unavailable in replay") {
 		t.Fatalf("replay help did not explain the disabled action: %s", view)
 	}
 }
@@ -234,13 +234,13 @@ func TestNearbyGNSSMonitorStatusEvidenceAndExpiry(t *testing.T) {
 			{Hex: "abc004", Changes: []flight.InterferenceChange{{Field: "nic", Baseline: 8, Current: 5}}},
 		},
 	}
-	m := updateNearby(newNearbyModel(s, 10*time.Second, io.Discard), nearbyMsg(s))
-	if view := ansi.Strip(m.View()); !strings.Contains(view, "Possible GNSS interference (experimental) · 3/4") ||
+	m := updateNearby(newNearbyModel(s, 10*time.Second), nearbyMsg(s))
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Possible GNSS interference (experimental) · 3/4") ||
 		!strings.Contains(view, "Ctrl+C quit") {
 		t.Fatalf("missing summary or controls: %s", view)
 	}
-	m = updateNearby(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
-	view := ansi.Strip(m.View())
+	m = updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"})
+	view := ansi.Strip(m.View().Content)
 	for _, want := range []string{"Feed pattern; cause unknown.", "6 seen · 5 eligible", "Window:", "abc001 · nac_p 11→8", "abc002 · nic 8→5", "abc003 · rc_m 186→500"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("help missing %q:\n%s", want, view)
@@ -252,7 +252,7 @@ func TestNearbyGNSSMonitorStatusEvidenceAndExpiry(t *testing.T) {
 	m = updateNearby(m, tea.WindowSizeMsg{Width: 38, Height: 14})
 	for _, help := range []bool{true, false} {
 		m.help = help
-		view = ansi.Strip(m.View())
+		view = ansi.Strip(m.View().Content)
 		if !strings.Contains(view, "GNSS? (exp) · 3/4") || !strings.Contains(view, "q quit") {
 			t.Fatalf("narrow display lost status or quit control: %s", view)
 		}
@@ -272,20 +272,20 @@ func TestNearbyGNSSMonitorStatusEvidenceAndExpiry(t *testing.T) {
 		updateNearby(m, tickMsg(expiry.Add(time.Second))),
 		updateNearby(m, doneMsg{}),
 	} {
-		if view := ansi.Strip(stale.View()); strings.Contains(view, "GNSS?") || !strings.Contains(strings.ToLower(view), "insufficient data") {
+		if view := ansi.Strip(stale.View().Content); strings.Contains(view, "GNSS?") || !strings.Contains(strings.ToLower(view), "insufficient data") {
 			t.Fatalf("expired/stopped assessment still shown as current: %s", view)
 		}
 	}
 }
 
 func TestDetailEscapeClosesHelpThenReturnsToNearby(t *testing.T) {
-	m := newModel(flight.Snapshot{}, time.Second, io.Discard)
+	m := newModel(flight.Snapshot{}, time.Second)
 	m.canReturn, m.showHelp = true, true
-	m = apply(m, tea.KeyMsg{Type: tea.KeyEsc})
+	m = apply(m, tea.KeyPressMsg{Code: tea.KeyEsc})
 	if m.returnToNearby || m.showHelp {
 		t.Fatal("Escape did not just close help first")
 	}
-	m = apply(m, tea.KeyMsg{Type: tea.KeyEsc})
+	m = apply(m, tea.KeyPressMsg{Code: tea.KeyEsc})
 	if !m.returnToNearby {
 		t.Fatal("Escape did not request return to nearby")
 	}
@@ -304,10 +304,10 @@ func TestNonBlockingThemeHints(t *testing.T) {
 
 func TestSelectedObservationIsVisibleWithoutInventingFreshData(t *testing.T) {
 	s := nearbyFixture(time.Now().UTC().Add(-20 * time.Second))
-	m := browserModel{nearby: newNearbyModel(s, 10*time.Second, io.Discard), initial: s,
-		interval: 10 * time.Second, output: io.Discard, generation: 1, transition: func(browserRequest) tea.Cmd { return nil }}
+	m := browserModel{nearby: newNearbyModel(s, 10*time.Second), initial: s,
+		interval: 10 * time.Second, generation: 1, transition: func(browserRequest) tea.Cmd { return nil }}
 	next, _ := m.Update(browserData{generation: 1, snapshot: s})
-	next, _ = next.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(browserModel)
 	if m.detail.received || len(m.detail.snapshot.Aircraft) != 0 || len(m.detail.snapshot.LastObserved) != 1 {
 		t.Fatal("selection seed was promoted to a fresh detail response")
@@ -315,7 +315,7 @@ func TestSelectedObservationIsVisibleWithoutInventingFreshData(t *testing.T) {
 	if !m.detail.snapshot.LastObserved[0].PositionUpdated.Equal(*s.Aircraft[0].PositionUpdated) {
 		t.Fatal("seed timestamp was refreshed")
 	}
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	for _, want := range []string{"SAS123", "last known", "8400 ft", "NOT CURRENT", "CONNECTING"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("initial detail missing %q: %s", want, view)
@@ -325,15 +325,15 @@ func TestSelectedObservationIsVisibleWithoutInventingFreshData(t *testing.T) {
 
 func TestBrowserDiscardsQueuedSnapshotsFromPreviousView(t *testing.T) {
 	s := nearbyFixture(time.Now().UTC())
-	m := browserModel{nearby: newNearbyModel(s, 10*time.Second, io.Discard), initial: s,
-		interval: 10 * time.Second, output: io.Discard, generation: 1,
+	m := browserModel{nearby: newNearbyModel(s, 10*time.Second), initial: s,
+		interval: 10 * time.Second, generation: 1,
 		transition: func(browserRequest) tea.Cmd { return nil }}
 	update := func(msg tea.Msg) {
 		next, _ := m.Update(msg)
 		m = next.(browserModel)
 	}
 	update(browserData{generation: 1, snapshot: s})
-	update(tea.KeyMsg{Type: tea.KeyEnter})
+	update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !m.detailMode || m.generation != 2 {
 		t.Fatal("detail view not entered")
 	}
@@ -346,7 +346,7 @@ func TestBrowserDiscardsQueuedSnapshotsFromPreviousView(t *testing.T) {
 	if !m.detail.received || m.detail.snapshot.Query != "abc001" {
 		t.Fatal("current worker snapshot not delivered")
 	}
-	update(tea.KeyMsg{Type: tea.KeyEsc})
+	update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	update(browserDone{generation: 2, err: errors.New("late detail error")})
 	if m.detailMode || m.generation != 3 || m.nearby.finished || m.nearby.received {
 		t.Fatal("return did not start an independent fresh nearby view")
@@ -417,8 +417,8 @@ func TestBrowseJoinsEachPollerBeforeChangingViews(t *testing.T) {
 
 func TestPlacePickerKeepsDistinctLocationIDs(t *testing.T) {
 	m := placeModel{places: []flight.Location{{ID: 1}, {ID: 2}}}
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	next, _ = next.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	selected := next.(placeModel)
 	if !selected.chosen || selected.places[selected.index].ID != 2 {
 		t.Fatal("picker selected the wrong place")

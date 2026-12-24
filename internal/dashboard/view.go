@@ -11,18 +11,18 @@ import (
 	"aerolatch/internal/flight"
 	"aerolatch/internal/schedule"
 
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
 type palette struct{ border, title, accent, good, warn, bad, dim lipgloss.Style }
 
-func newPalette(r *lipgloss.Renderer) palette {
-	// AdaptiveColor otherwise performs synchronous OSC reads during Render.
-	// Bubble Tea owns terminal input: never compete with its keyboard reader.
-	r.SetHasDarkBackground(darkBackground(os.Getenv("COLORFGBG")))
+func newPalette() palette {
+	isDark := darkBackground(os.Getenv("COLORFGBG"))
+	lightDark := lipgloss.LightDark(isDark)
 	style := func(light, dark string) lipgloss.Style {
-		return r.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: light, Dark: dark})
+		return lipgloss.NewStyle().Foreground(lightDark(lipgloss.Color(light), lipgloss.Color(dark)))
 	}
 	return palette{
 		border: style("#168052", "#277C5C"), title: style("#007A80", "#63E6DF").Bold(true),
@@ -30,6 +30,12 @@ func newPalette(r *lipgloss.Renderer) palette {
 		warn: style("#996000", "#F5C76B"), bad: style("#B52540", "#FF728A").Bold(true),
 		dim: style("#59656D", "#94A7AD"),
 	}
+}
+
+func altScreenView(content string) tea.View {
+	view := tea.NewView(content)
+	view.AltScreen = true
+	return view
 }
 
 func darkBackground(hint string) bool {
@@ -537,9 +543,9 @@ func (m model) help(width int) string {
 	return m.panel("HELP / EVIDENCE DETAILS", wrapped, width)
 }
 
-func (m model) View() string {
+func (m model) View() tea.View {
 	if m.width < 38 || m.height < 12 {
-		return bounded("AEROLATCH\nResize terminal to at least 38×12.\nq / Ctrl+C to quit", m.width, m.height)
+		return altScreenView(bounded("AEROLATCH\nResize terminal to at least 38×12.\nq / Ctrl+C to quit", m.width, m.height))
 	}
 	width := min(m.width-2, 140)
 	header := m.header(width)
@@ -627,7 +633,7 @@ func (m model) View() string {
 	for i := range rows {
 		rows[i] = " " + fit(rows[i], width)
 	}
-	return strings.Join(rows, "\n")
+	return altScreenView(strings.Join(rows, "\n"))
 }
 
 func age(at *time.Time, now time.Time) string {

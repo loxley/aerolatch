@@ -2,14 +2,12 @@ package dashboard
 
 import (
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
 	"aerolatch/internal/flight"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
 )
 
 type snapshotMsg flight.Snapshot
@@ -39,8 +37,8 @@ type model struct {
 	canReturn, returnToNearby    bool
 }
 
-func newModel(initial flight.Snapshot, interval time.Duration, output io.Writer) model {
-	return newModelWithPalette(initial, interval, newPalette(lipgloss.NewRenderer(output)))
+func newModel(initial flight.Snapshot, interval time.Duration) model {
+	return newModelWithPalette(initial, interval, newPalette())
 }
 
 func newModelWithPalette(initial flight.Snapshot, interval time.Duration, styles palette) model {
@@ -59,7 +57,7 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.bodyOffset = 0
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
