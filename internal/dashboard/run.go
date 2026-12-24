@@ -10,7 +10,7 @@ import (
 
 	"aerolatch/internal/flight"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // Runner must honor cancellation, including while emitting snapshots.
@@ -32,10 +32,10 @@ func RunReplay(ctx context.Context, input io.Reader, output io.Writer, initial f
 func run(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner, quitWhenDone bool) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	m := newModel(initial, interval, output)
+	m := newModel(initial, interval)
 	m.quitOnDone = quitWhenDone
 	program := tea.NewProgram(m,
-		tea.WithInput(input), tea.WithOutput(output), tea.WithAltScreen(),
+		tea.WithInput(input), tea.WithOutput(output), tea.WithWindowSize(80, 24),
 		tea.WithContext(runCtx), tea.WithoutSignalHandler(), tea.WithFPS(15))
 	result := make(chan error, 1)
 	go func() {

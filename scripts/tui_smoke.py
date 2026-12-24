@@ -2,6 +2,7 @@
 """Foreground-controlling-terminal regressions; uses mocked CLI test fixtures."""
 
 import argparse
+import codecs
 import errno
 import fcntl
 import os
@@ -12,15 +13,205 @@ import signal
 import struct
 import termios
 import time
+import unicodedata
+
+
+def cell_width(char):
+    if unicodedata.combining(char):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
+
+
+class Screen:
+    """Small terminal screen model for Bubble Tea v2's differential renderer."""
+
+    def __init__(self, rows, cols):
+        self.rows, self.cols = rows, cols
+        self.grid = [[" "] * cols for _ in range(rows)]
+        self.row = self.col = 0
+        self.saved = (0, 0)
+        self.pending = ""
+
+    def clear(self):
+        self.grid = [[" "] * self.cols for _ in range(self.rows)]
+
+    def scroll_up(self, count=1):
+        for _ in range(count):
+            self.grid.pop(0)
+            self.grid.append([" "] * self.cols)
+
+    def linefeed(self):
+        self.row += 1
+        if self.row >= self.rows:
+            self.scroll_up()
+            self.row = self.rows - 1
+
+    def put(self, char):
+        width = cell_width(char)
+        if width == 0:
+            previous = max(0, self.col - 1)
+            self.grid[self.row][previous] += char
+            return
+        if self.col + width > self.cols:
+            self.col = 0
+            self.linefeed()
+        self.grid[self.row][self.col] = char
+        if width == 2:
+            self.grid[self.row][self.col + 1] = None
+        self.col += width
+
+    def csi(self, params, final):
+        if params and params[0] in "?>=!" or "$" in params:
+            return
+        values = []
+        for part in params.split(";"):
+            values.append(int(part) if part.isdigit() else 0)
+
+        def value(index, default=0):
+            return values[index] if index < len(values) else default
+
+        if final in {"H", "f"}:
+            self.row = min(max(0, value(0, 1) - 1), self.rows - 1)
+            self.col = min(max(0, value(1, 1) - 1), self.cols - 1)
+        elif final == "G":
+            self.col = min(max(0, value(0, 1) - 1), self.cols - 1)
+        elif final == "d":
+            self.row = min(max(0, value(0, 1) - 1), self.rows - 1)
+        elif final == "A":
+            self.row = max(0, self.row - max(1, value(0, 1)))
+        elif final == "B":
+            self.row = min(self.rows - 1, self.row + max(1, value(0, 1)))
+        elif final == "C":
+            self.col = min(self.cols - 1, self.col + max(1, value(0, 1)))
+        elif final == "D":
+            self.col = max(0, self.col - max(1, value(0, 1)))
+        elif final == "E":
+            self.row = min(self.rows - 1, self.row + max(1, value(0, 1)))
+            self.col = 0
+        elif final == "F":
+            self.row = max(0, self.row - max(1, value(0, 1)))
+            self.col = 0
+        elif final == "J":
+            if value(0) in {2, 3}:
+                self.clear()
+            elif value(0) == 0:
+                for column in range(self.col, self.cols):
+                    self.grid[self.row][column] = " "
+                for row in range(self.row + 1, self.rows):
+                    self.grid[row] = [" "] * self.cols
+            elif value(0) == 1:
+                for row in range(self.row):
+                    self.grid[row] = [" "] * self.cols
+                for column in range(self.col + 1):
+                    self.grid[self.row][column] = " "
+        elif final == "K":
+            if value(0) == 0:
+                for column in range(self.col, self.cols):
+                    self.grid[self.row][column] = " "
+            elif value(0) == 1:
+                for column in range(self.col + 1):
+                    self.grid[self.row][column] = " "
+            elif value(0) == 2:
+                self.grid[self.row] = [" "] * self.cols
+        elif final == "X":
+            for column in range(self.col, min(self.cols, self.col + max(1, value(0, 1)))):
+                self.grid[self.row][column] = " "
+        elif final == "P":
+            count = max(1, value(0, 1))
+            row = self.grid[self.row]
+            self.grid[self.row] = row[: self.col] + row[self.col + count :] + [" "] * count
+        elif final == "@":
+            count = max(1, value(0, 1))
+            row = self.grid[self.row]
+            self.grid[self.row] = row[: self.col] + [" "] * count + row[self.col :]
+            self.grid[self.row] = self.grid[self.row][: self.cols]
+        elif final == "L":
+            count = max(1, value(0, 1))
+            for _ in range(count):
+                self.grid.insert(self.row, [" "] * self.cols)
+                self.grid.pop()
+        elif final == "M":
+            count = max(1, value(0, 1))
+            for _ in range(count):
+                self.grid.pop(self.row)
+                self.grid.append([" "] * self.cols)
+        elif final == "S":
+            self.scroll_up(max(1, value(0, 1)))
+        elif final == "s":
+            self.saved = (self.row, self.col)
+        elif final == "u":
+            self.row, self.col = self.saved
+
+    def feed(self, text):
+        self.pending += text
+        index, length = 0, len(self.pending)
+        while index < length:
+            char = self.pending[index]
+            if char == "\x1b":
+                if index + 1 >= length:
+                    break
+                marker = self.pending[index + 1]
+                if marker == "[":
+                    end = index + 2
+                    while end < length and not ("@" <= self.pending[end] <= "~"):
+                        end += 1
+                    if end >= length:
+                        break
+                    self.csi(self.pending[index + 2 : end], self.pending[end])
+                    index = end + 1
+                elif marker == "]":
+                    end = index + 2
+                    while end < length:
+                        if self.pending[end] == "\x07":
+                            end += 1
+                            break
+                        if self.pending[end] == "\x1b" and end + 1 < length and self.pending[end + 1] == "\\":
+                            end += 2
+                            break
+                        end += 1
+                    else:
+                        break
+                    index = end
+                else:
+                    index += 2
+            elif char == "\r":
+                self.col = 0
+                index += 1
+            elif char == "\n":
+                self.linefeed()
+                index += 1
+            elif char == "\b":
+                self.col = max(0, self.col - 1)
+                index += 1
+            elif char == "\t":
+                self.col = min(self.cols - 1, (self.col // 8 + 1) * 8)
+                index += 1
+            elif ord(char) < 0x20 or ord(char) == 0x7f:
+                index += 1
+            else:
+                self.put(char)
+                index += 1
+        self.pending = self.pending[index:]
+
+    def text(self):
+        lines = []
+        for row in self.grid:
+            lines.append("".join(cell for cell in row if cell is not None).rstrip())
+        return "\n".join(lines)
 
 
 class Terminal:
     def __init__(self, binary, mode, cycles=1, returns=True, sessions=2, test_name="TestNearbyCLITerminalHelper"):
         self.output = bytearray()
-        self.answered = 0
+        self.answered_query_ends = set()
         self.queries_allowed = True
         self.status = None
         self.sessions = sessions
+        self.screen = Screen(32, 110)
+        self.screen_decoder = codecs.getincrementaldecoder("utf-8")(errors="ignore")
+        self.screen_bytes = 0
+        self.displayed_screens = []
+        self.screen_before_send = {}
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
         self.original = termios.tcgetattr(slave)
@@ -42,6 +233,46 @@ class Terminal:
             })
         os.close(slave)
 
+    def update_screen(self):
+        if len(self.output) <= self.screen_bytes:
+            return
+        chunk = bytes(self.output[self.screen_bytes :])
+        self.screen_bytes = len(self.output)
+        self.screen.feed(self.screen_decoder.decode(chunk, final=False))
+        text = self.screen.text()
+        if not self.displayed_screens or self.displayed_screens[-1] != text:
+            self.displayed_screens.append(text)
+
+    def answer_queries(self):
+        # Bubble Tea v2 does not issue v1's package-init OSC 10/11 color query.
+        # It sends its own startup DECRQM/keyboard queries plus DA1 when draining
+        # pending replies at shutdown; answer protocol queries promptly so the
+        # terminal remains responsive and shutdown does not wait for the 500ms
+        # query-drain timeout. Keep the OSC 10/11 guard for color-query regressions.
+        pattern = re.compile(
+            rb"\x1b\](?P<color>10|11);\?(?:\x07|\x1b\\)"
+            rb"|\x1b\[\?u"
+            rb"|\x1b\[c"
+            rb"|\x1b\[\?(?P<mode>2026|2027)\$p"
+        )
+        for match in pattern.finditer(self.output):
+            if match.end() in self.answered_query_ends:
+                continue
+            self.answered_query_ends.add(match.end())
+            if match.group("color"):
+                assert self.queries_allowed, "Blocking terminal colour query after UI startup"
+                code = match.group("color")
+                rgb = b"ffff/ffff/ffff" if code == b"10" else b"0000/0000/0000"
+                os.write(self.master, b"\x1b]" + code + b";rgb:" + rgb + b"\x07\x1b[1;1R")
+            elif match.group(0) == b"\x1b[?u":
+                os.write(self.master, b"\x1b[?0u")
+            elif match.group(0) == b"\x1b[c":
+                # Primary Device Attributes (not sixel-capable); completes the
+                # shutdown drain immediately instead of waiting the 500ms bound.
+                os.write(self.master, b"\x1b[?62;2c")
+            elif match.group("mode"):
+                os.write(self.master, b"\x1b[?" + match.group("mode") + b";0$y")
+
     def pump(self):
         if select.select([self.master], [], [], 0.02)[0]:
             try:
@@ -49,34 +280,40 @@ class Terminal:
             except OSError as error:
                 if error.errno != errno.EIO:
                     raise
-        queries = list(re.finditer(rb"\x1b\](10|11);\?\x1b\\", self.output))
-        if len(queries) > self.answered:
-            assert self.queries_allowed, "Blocking terminal colour query after UI startup"
-            # Bubble Tea v1 probes once at package init, before its input reader.
-            # Answer that legitimate startup query. Never answer queries from
-            # Update/View: those reproduce the keyboard-reader race being fixed.
-            for match in queries[self.answered:]:
-                code = match.group(1)
-                rgb = b"ffff/ffff/ffff" if code == b"10" else b"0000/0000/0000"
-                os.write(self.master, b"\x1b]" + code + b";rgb:" + rgb + b"\x07\x1b[1;1R")
-            self.answered = len(queries)
+        self.update_screen()
+        self.answer_queries()
         if self.status is None:
             pid, status = os.waitpid(self.pid, os.WNOHANG)
             if pid:
                 self.status = status
 
     def wait(self, token, start=0):
+        needle = token.decode()
+        before = self.screen_before_send.get(start) if start else None
         deadline = time.monotonic() + 4
-        while token not in self.output[start:]:
+        while True:
             self.pump()
+            screen_now = self.screen.text()
+            new_screen = needle in screen_now and (start == 0 or screen_now != before)
+            if token in self.output[start:] or new_screen:
+                return
             assert self.status is None and time.monotonic() < deadline, (
-                f"Missing {token!r}: {bytes(self.output)!r}"
+                f"Missing {token!r}: raw={bytes(self.output)!r} screen={screen_now!r}"
             )
 
     def send(self, keys):
         offset = len(self.output)
+        self.screen_before_send[offset] = self.screen.text()
         os.write(self.master, keys)
         return offset
+
+    def ever_displayed(self, token):
+        needle = token.decode()
+        return (
+            token in self.output
+            or needle in self.screen.text()
+            or any(needle in frame for frame in self.displayed_screens)
+        )
 
     def finish(self, keys=b"q", marker=b"CLI_NEARBY_LIFECYCLE_OK"):
         started = time.monotonic()
@@ -132,9 +369,10 @@ def track_replay_scenario(binary, name):
         terminal.wait(b"AEROLATCH / RADAR VIEW")
         terminal.queries_allowed = False
         terminal.finish_auto()
-        assert b"REPLAYFINAL" in terminal.output, "final TUI snapshot was not rendered before exit"
-        assert b"SE-FINAL" in terminal.output, "final TUI registration was not rendered before exit"
-        assert b"CLOCK SKEW" not in terminal.output, "compressed playback produced a false clock-skew state"
+        final = terminal.screen.text()
+        assert "REPLAYFINAL" in final, "final TUI snapshot was not rendered before exit"
+        assert "SE-FINAL" in final, "final TUI registration was not rendered before exit"
+        assert not terminal.ever_displayed(b"CLOCK SKEW"), "compressed playback produced a false clock-skew state"
         print(f"PASS foreground PTY: {name}")
     finally:
         terminal.close()
@@ -196,7 +434,7 @@ def replay_scenario(binary, name):
         terminal.queries_allowed = False
         terminal.wait(b"REPLAY1")
         terminal.wait(b"REPLAY2")
-        assert b"CLOCK SKEW" not in terminal.output, "compressed nearby playback produced a false clock-skew state"
+        assert not terminal.ever_displayed(b"CLOCK SKEW"), "compressed nearby playback produced a false clock-skew state"
         terminal.finish()
         print(f"PASS foreground PTY: {name}")
     finally:

@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
@@ -10,8 +9,7 @@ import (
 	"aerolatch/internal/flight"
 	"aerolatch/internal/nearby"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -29,8 +27,8 @@ type nearbyModel struct {
 	styles                   palette
 }
 
-func newNearbyModel(s flight.NearbySnapshot, interval time.Duration, output io.Writer) nearbyModel {
-	return newNearbyWithPalette(s, interval, newPalette(lipgloss.NewRenderer(output)))
+func newNearbyModel(s flight.NearbySnapshot, interval time.Duration) nearbyModel {
+	return newNearbyWithPalette(s, interval, newPalette())
 }
 
 func newNearbyWithPalette(s flight.NearbySnapshot, interval time.Duration, styles palette) nearbyModel {
@@ -87,7 +85,7 @@ func (m nearbyModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil && m.snapshot.Error == "" {
 			m.snapshot.Error = msg.err.Error()
 		}
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
@@ -204,9 +202,9 @@ func (m nearbyModel) interferenceStatus(width int) (string, []string) {
 	return summary, append(details, reason)
 }
 
-func (m nearbyModel) View() string {
+func (m nearbyModel) View() tea.View {
 	if m.width < 38 || m.height < 14 {
-		return bounded("AEROLATCH / NEARBY\nResize terminal to at least 38×14.\nq / Ctrl+C to quit", m.width, m.height)
+		return altScreenView(bounded("AEROLATCH / NEARBY\nResize terminal to at least 38×14.\nq / Ctrl+C to quit", m.width, m.height))
 	}
 	width := min(m.width-2, 160)
 	panel := model{styles: m.styles}.panel
@@ -274,7 +272,7 @@ func (m nearbyModel) View() string {
 			help = help[:min(len(help), m.height-len(headerLines)-5)]
 		}
 		body := panel("NEARBY HELP", help, width)
-		return bounded(header+"\n"+body+"\n? / Esc close help · q quit", m.width, m.height)
+		return altScreenView(bounded(header+"\n"+body+"\n? / Esc close help · q quit", m.width, m.height))
 	}
 	columns := "  CALLSIGN  TYPE    DISTANCE  BEARING    ALTITUDE    SPEED  FIX AGE"
 	if width < 72 {
@@ -360,5 +358,5 @@ func (m nearbyModel) View() string {
 	if s.Interference != nil && ansi.StringWidth(keys) > width {
 		keys = "↑↓ select · Enter · ? help · q quit"
 	}
-	return bounded(header+"\n"+body+"\n"+fit(attribution, width)+"\n"+fit(keys, width), m.width, m.height)
+	return altScreenView(bounded(header+"\n"+body+"\n"+fit(attribution, width)+"\n"+fit(keys, width), m.width, m.height))
 }

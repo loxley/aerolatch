@@ -14,7 +14,8 @@ import (
 	"aerolatch/internal/flight"
 	"aerolatch/internal/kinematics"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -38,14 +39,59 @@ func apply(m model, msg tea.Msg) model {
 	return updated.(model)
 }
 
+func TestViewsRequestAltScreen(t *testing.T) {
+	at := time.Now().UTC()
+	nearby := newNearbyModel(nearbyFixture(at), 10*time.Second)
+	for _, tc := range []struct {
+		name string
+		view func() tea.View
+	}{
+		{"radar", func() tea.View { return newModel(flight.Snapshot{}, 30*time.Second).View() }},
+		{"nearby", func() tea.View { return nearby.View() }},
+		{"place picker", func() tea.View { return placeModel{places: []flight.Location{{ID: 1}}}.View() }},
+		{"browser nearby", func() tea.View {
+			return browserModel{nearby: nearby, initial: nearbyFixture(at), interval: 10 * time.Second, generation: 1}.View()
+		}},
+		{"browser detail", func() tea.View {
+			return browserModel{nearby: nearby, detail: newModel(flight.Snapshot{}, 30*time.Second), detailMode: true,
+				initial: nearbyFixture(at), interval: 10 * time.Second, generation: 2}.View()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := tc.view()
+			if !view.AltScreen {
+				t.Fatal("view must request the alternate screen")
+			}
+		})
+	}
+}
+
+func TestPaletteSelectsLightDarkFromColorFGBG(t *testing.T) {
+	for _, tc := range []struct {
+		name, hint, accent string
+	}{
+		{"light", "0;15", "#007A80"},
+		{"dark", "15;0", "#63E6DF"},
+		{"deterministic dark fallback", "", "#63E6DF"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("COLORFGBG", tc.hint)
+			palette := newPalette()
+			if got, want := palette.accent.GetForeground(), lipgloss.Color(tc.accent); got != want {
+				t.Fatalf("accent foreground = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestRadarLayoutsFitTerminalAndExposeCoreData(t *testing.T) {
 	for _, size := range [][2]int{{140, 40}, {100, 30}, {80, 24}, {60, 24}, {38, 12}, {20, 5}, {1, 1}, {0, 0}} {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
 			at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
-			m := newModel(flight.Snapshot{}, 30*time.Second, io.Discard)
+			m := newModel(flight.Snapshot{}, 30*time.Second)
 			m = apply(m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 			m = apply(m, snapshotMsg(fixture(at)))
-			view := ansi.Strip(m.View())
+			view := ansi.Strip(m.View().Content)
 			lines := strings.Split(view, "\n")
 			if view != "" && len(lines) > size[1] {
 				t.Fatalf("view height %d exceeds %d", len(lines), size[1])
@@ -69,11 +115,11 @@ func TestRadarLayoutsFitTerminalAndExposeCoreData(t *testing.T) {
 				}
 			}
 			// Help and scrolling must fit too, including after an extreme scroll.
-			m = apply(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+			m = apply(m, tea.KeyPressMsg{Code: '?', Text: "?"})
 			for i := 0; i < 20; i++ {
-				m = apply(m, tea.KeyMsg{Type: tea.KeyPgDown})
+				m = apply(m, tea.KeyPressMsg{Code: tea.KeyPgDown})
 			}
-			for _, line := range strings.Split(ansi.Strip(m.View()), "\n") {
+			for _, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
 				if ansi.StringWidth(line) > size[0] {
 					t.Fatal("help overflowed terminal width")
 				}
@@ -86,11 +132,11 @@ func TestRadarProviderURLAttributionAndReadableNames(t *testing.T) {
 	at := time.Now().UTC()
 	s := fixture(at)
 	s.Source = "ADSB.lol"
-	m := newModel(s, 30*time.Second, io.Discard)
+	m := newModel(s, 30*time.Second)
 	m = apply(m, snapshotMsg(s))
 	for _, size := range [][2]int{{80, 24}, {38, 12}} {
 		m = apply(m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		view := ansi.Strip(m.View())
+		view := ansi.Strip(m.View().Content)
 		wantList := []string{"ADSB.lol", "https://www.adsb.lol"}
 		if size[0] >= 80 {
 			wantList = append(wantList, "adsbdb reference")
@@ -113,10 +159,10 @@ func TestRadarProviderURLAttributionAndReadableNames(t *testing.T) {
 	withAirport := fixture(at)
 	withAirport.Source = "ADSB.lol"
 	withAirport.AirportReport = &flight.AirportReport{Source: "Swedavia", Match: "matched", Airport: "ARN", Direction: "arrivals", Date: "2026-12-21"}
-	m = newModel(withAirport, 30*time.Second, io.Discard)
+	m = newModel(withAirport, 30*time.Second)
 	m = apply(m, snapshotMsg(withAirport))
 	m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	for _, want := range []string{"ADSB.lol", "https://www.swedavia.se · https://www.adsb.lol"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("80-column airport view missing %q:\n%s", want, view)
@@ -127,7 +173,7 @@ func TestRadarProviderURLAttributionAndReadableNames(t *testing.T) {
 		t.Errorf("80-column airport help attribution is not URL-only:\n%s", help)
 	}
 	m = apply(m, tea.WindowSizeMsg{Width: 38, Height: 24})
-	narrow := ansi.Strip(m.View())
+	narrow := ansi.Strip(m.View().Content)
 	if !strings.Contains(narrow, "Swedavia · ADSB.lol") || strings.Contains(narrow, "https://") {
 		t.Errorf("38-column airport footer should fall back to readable names:\n%s", narrow)
 	}
@@ -148,15 +194,15 @@ func TestRadarProviderURLAttributionAndReadableNames(t *testing.T) {
 	inspected.Source = "ADSB.fi"
 	inspected.AirportReport = nil
 	inspected.Inspection = &flight.InspectionInfo{RouteStatus: "available", SwedaviaStatus: "waiting_for_route"}
-	m = newModel(inspected, 30*time.Second, io.Discard)
+	m = newModel(inspected, 30*time.Second)
 	m = apply(m, snapshotMsg(inspected))
 	m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	view = ansi.Strip(m.View())
+	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "Swedavia: waiting for route + https://adsb.fi") || strings.Contains(view, "https://www.swedavia.se") {
 		t.Errorf("inspection view should keep Swedavia status readable without attributing unused airport data:\n%s", view)
 	}
 	m = apply(m, tea.WindowSizeMsg{Width: 38, Height: 24})
-	narrow = ansi.Strip(m.View())
+	narrow = ansi.Strip(m.View().Content)
 	if !strings.Contains(narrow, "Swedavia: waiting for route") || strings.Contains(narrow, "https://") {
 		t.Errorf("38-column inspection footer should keep readable status without truncating a URL:\n%s", narrow)
 	}
@@ -169,7 +215,7 @@ func TestRadarProviderURLAttributionAndReadableNames(t *testing.T) {
 
 func TestFreshnessAndExpiredETAUpdateWithoutAnotherPoll(t *testing.T) {
 	at := time.Now().UTC()
-	m := newModel(flight.Snapshot{}, 30*time.Second, io.Discard)
+	m := newModel(flight.Snapshot{}, 30*time.Second)
 	s := fixture(at)
 	s.LandingEstimate.TouchdownAt = ptr(at.Add(5 * time.Second))
 	m = apply(m, snapshotMsg(s))
@@ -177,14 +223,14 @@ func TestFreshnessAndExpiredETAUpdateWithoutAnotherPoll(t *testing.T) {
 		t.Fatalf("unexpected state %s", m.state())
 	}
 	m = apply(m, tickMsg(at.Add(10*time.Second)))
-	if !strings.Contains(ansi.Strip(m.View()), "awaiting fresh fix") {
+	if !strings.Contains(ansi.Strip(m.View().Content), "awaiting fresh fix") {
 		t.Fatal("expired ETA remained on screen as a current estimate")
 	}
 	m = apply(m, tickMsg(at.Add(100*time.Second)))
-	if m.state() != "STALE" || !strings.Contains(ansi.Strip(m.View()), "STALE") {
+	if m.state() != "STALE" || !strings.Contains(ansi.Strip(m.View().Content), "STALE") {
 		t.Fatal("local ticking failed to mark the data stale")
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "Last phase: approach") || !strings.Contains(ansi.Strip(m.View()), "Last report: AIRBORNE") {
+	if !strings.Contains(ansi.Strip(m.View().Content), "Last phase: approach") || !strings.Contains(ansi.Strip(m.View().Content), "Last report: AIRBORNE") {
 		t.Fatal("stale phase/airborne reports must not be presented as current")
 	}
 	if len(m.points) != 1 {
@@ -194,7 +240,7 @@ func TestFreshnessAndExpiredETAUpdateWithoutAnotherPoll(t *testing.T) {
 
 func TestTrendIdentityCachedFixesMissingValuesAndGaps(t *testing.T) {
 	at := time.Now().UTC()
-	m := newModel(flight.Snapshot{}, 30*time.Second, io.Discard)
+	m := newModel(flight.Snapshot{}, 30*time.Second)
 	s := fixture(at)
 	m = apply(m, snapshotMsg(s))
 	s.CheckedAt = at.Add(30 * time.Second)
@@ -215,7 +261,7 @@ func TestTrendIdentityCachedFixesMissingValuesAndGaps(t *testing.T) {
 	if len(m.points) != 3 || !m.points[2].gap {
 		t.Fatal("coverage gap should be represented once")
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "NOT CURRENT") {
+	if !strings.Contains(ansi.Strip(m.View().Content), "NOT CURRENT") {
 		t.Fatal("retained observations were not clearly labeled")
 	}
 	if chart := sparkline(m.points, 20, false); chart != "▄··" {
@@ -238,7 +284,7 @@ func TestTrendIdentityCachedFixesMissingValuesAndGaps(t *testing.T) {
 
 func TestOutOfOrderFixesAndStaleFixesDoNotExtendTrends(t *testing.T) {
 	at := time.Now().UTC()
-	m := newModel(flight.Snapshot{}, 30*time.Second, io.Discard)
+	m := newModel(flight.Snapshot{}, 30*time.Second)
 	m = apply(m, snapshotMsg(fixture(at)))
 	old := fixture(at.Add(-30 * time.Second))
 	old.CheckedAt = at.Add(30 * time.Second)
@@ -265,7 +311,7 @@ func TestSparklineHandlesNegativeAltitudesAndFlatZeros(t *testing.T) {
 
 func TestEventsAreBoundedDeduplicatedAndScrollable(t *testing.T) {
 	at := time.Now().UTC()
-	m := newModel(flight.Snapshot{}, 30*time.Second, io.Discard)
+	m := newModel(flight.Snapshot{}, 30*time.Second)
 	s := fixture(at)
 	m = apply(m, snapshotMsg(s))
 	count := len(m.events)
@@ -287,19 +333,19 @@ func TestEventsAreBoundedDeduplicatedAndScrollable(t *testing.T) {
 	if len(m.events) != 100 {
 		t.Fatal("event log grew without a bound")
 	}
-	m = apply(m, tea.KeyMsg{Type: tea.KeyUp})
+	m = apply(m, tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.eventOffset != 1 {
 		t.Fatal("older-event scroll failed")
 	}
-	m = apply(m, tea.KeyMsg{Type: tea.KeyDown})
+	m = apply(m, tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.eventOffset != 0 {
 		t.Fatal("newer-event scroll failed")
 	}
-	m = apply(m, tea.KeyMsg{Type: tea.KeyPgDown})
+	m = apply(m, tea.KeyPressMsg{Code: tea.KeyPgDown})
 	if m.bodyOffset == 0 {
 		t.Fatal("panel scrolling failed")
 	}
-	m = apply(m, tea.KeyMsg{Type: tea.KeyHome})
+	m = apply(m, tea.KeyPressMsg{Code: tea.KeyHome})
 	if m.bodyOffset != 0 || m.eventOffset != 0 {
 		t.Fatal("home did not reset scrolling")
 	}
@@ -307,12 +353,12 @@ func TestEventsAreBoundedDeduplicatedAndScrollable(t *testing.T) {
 
 func TestArrivalEvidenceAndProviderErrorsInHelp(t *testing.T) {
 	at := time.Now().UTC()
-	m := newModel(flight.Snapshot{}, 30*time.Second, io.Discard)
+	m := newModel(flight.Snapshot{}, 30*time.Second)
 	s := fixture(at)
 	s.Status, s.Aircraft, s.Error = "retrying", nil, "ADSB.fi: rate limit reached (HTTP 429)"
 	s.Arrival = &flight.ArrivalAssessment{Status: "possible_landing", Historical: true, Reason: "previous landing inference retained; live lookup failed", Approach: &flight.ApproachEvidence{LastPositionAt: at.Add(-3 * time.Minute), ObservationCount: 3}}
 	m = apply(m, snapshotMsg(s))
-	m = apply(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	m = apply(m, tea.KeyPressMsg{Code: '?', Text: "?"})
 	text := ansi.Strip(m.help(100))
 	for _, want := range []string{"rate limit", "previous landing inference retained", "Last approach position:", "historical"} {
 		if !strings.Contains(text, want) {
@@ -326,7 +372,7 @@ func TestArrivalEvidenceAndProviderErrorsInHelp(t *testing.T) {
 	if m.state() != "STOPPED" {
 		t.Fatal("fatal tracker termination was not shown")
 	}
-	for _, key := range []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune{'q'}}, {Type: tea.KeyCtrlC}} {
+	for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
 		_, cmd := m.Update(key)
 		if cmd == nil {
 			t.Fatal("exit key did not produce a command")
@@ -350,10 +396,10 @@ func TestNavigationSummaryAndEvidenceDetails(t *testing.T) {
 		NIC: ptr(8), RadiusM: ptr(186), NACp: ptr(9), SIL: ptr(3), SILType: "perhour",
 		ADSBVersion: ptr(2), ReportType: "adsb_icao\x1b[2J", MLATFields: []string{"gs"}, TISBFields: []string{"track"},
 	}
-	m := newModel(flight.Snapshot{}, 30*time.Second, io.Discard)
+	m := newModel(flight.Snapshot{}, 30*time.Second)
 	m = apply(m, tea.WindowSizeMsg{Width: 38, Height: 24})
 	m = apply(m, snapshotMsg(s))
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	for _, want := range []string{"Nav: NIC 8", "Rc 186 m", "NACp 9"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("compact view missing %q:\n%s", want, view)
@@ -402,13 +448,13 @@ func calculatedFixtures(base time.Time) []flight.Snapshot {
 
 func TestCalculatedTelemetryLabelsChartsAndDetails(t *testing.T) {
 	base := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
-	m := newModel(flight.Snapshot{}, 30*time.Second, io.Discard)
+	m := newModel(flight.Snapshot{}, 30*time.Second)
 	for _, s := range calculatedFixtures(base) {
 		m = apply(m, snapshotMsg(s))
 	}
 	for _, size := range [][2]int{{80, 24}, {60, 24}, {110, 32}} {
 		m = apply(m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		view := ansi.Strip(m.View())
+		view := ansi.Strip(m.View().Content)
 		for _, want := range []string{"~144 kt", "~90 °", "~-1000 ft/min", "SPD~", "~ calc"} {
 			if !strings.Contains(view, want) {
 				t.Errorf("size %v missing %q:\n%s", size, want, view)
@@ -436,9 +482,9 @@ func TestAirportReportedLandingIsSeparateFromAircraftInference(t *testing.T) {
 	at := time.Now().UTC()
 	actual := at.Add(-time.Hour)
 	s := flight.Snapshot{Query: "D82602", Callsign: "NSZ2602", Source: "ADSB.fi", Status: "reported_landed", CheckedAt: at, Aircraft: []flight.Aircraft{}, Arrival: &flight.ArrivalAssessment{Status: "unknown"}, AirportReport: &flight.AirportReport{Source: "Swedavia", Match: "matched", Direction: "arrivals", Flight: &flight.ScheduledFlight{FlightID: "D82602", Airline: "Norwegian", Origin: flight.Airport{IATA: "HEL"}, Destination: flight.Airport{IATA: "ARN"}, StatusCode: "LAN", Arrival: flight.FlightTimes{Actual: &actual}, FetchedAt: at}}}
-	m := newModel(s, 30*time.Second, io.Discard)
+	m := newModel(s, 30*time.Second)
 	m = apply(m, snapshotMsg(s))
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	for _, want := range []string{"Airport: LANDED (Swedavia)", "Arrival actual:", "Inferred: UNKNOWN", "Airport route: HEL → ARN", "https://www.swedavia.se · https://adsb.fi"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("missing %q:\n%s", want, view)
@@ -458,14 +504,14 @@ func TestAirportReportedLandingIsSeparateFromAircraftInference(t *testing.T) {
 	s.AirportReport.Stale = true
 	s.AirportReport.Match = "unavailable"
 	m = apply(m, snapshotMsg(s))
-	if !strings.Contains(ansi.Strip(m.View()), "Last airport: LANDED") {
+	if !strings.Contains(ansi.Strip(m.View().Content), "Last airport: LANDED") {
 		t.Fatal("stale airport status was presented as current")
 	}
 }
 
 func TestLockedAircraftShowsCallsignChangesAndNewLeg(t *testing.T) {
 	at := time.Now().UTC()
-	m := newModel(flight.Snapshot{}, 30*time.Second, io.Discard)
+	m := newModel(flight.Snapshot{}, 30*time.Second)
 	s := fixture(at)
 	s.Tracking = &flight.TrackingInfo{Lookup: flight.Target{Kind: flight.ByCallsign, Value: "NSZ4366"}, LockedHex: "4aca87", FlightState: "tracking"}
 	m = apply(m, snapshotMsg(s))
@@ -473,7 +519,7 @@ func TestLockedAircraftShowsCallsignChangesAndNewLeg(t *testing.T) {
 	s.Aircraft[0].Callsign = ""
 	s.Tracking = &flight.TrackingInfo{Lookup: flight.Target{Kind: flight.ByHex, Value: "4aca87"}, LockedHex: "4aca87", FlightState: "tracking"}
 	m = apply(m, snapshotMsg(s))
-	if len(m.points) != 2 || !strings.Contains(ansi.Strip(m.View()), "hex 4aca87") {
+	if len(m.points) != 2 || !strings.Contains(ansi.Strip(m.View().Content), "hex 4aca87") {
 		t.Fatal("identity lock or trend continuity lost")
 	}
 	// Fixture's original callsign is empty too, so first establish and then clear
@@ -488,7 +534,7 @@ func TestLockedAircraftShowsCallsignChangesAndNewLeg(t *testing.T) {
 	s.Tracking = &flight.TrackingInfo{LockedHex: "4aca87", FlightState: "subsequent_departure", Reason: "old route disabled"}
 	s.LandingEstimate = &flight.LandingEstimate{Status: "unavailable"}
 	m = apply(m, snapshotMsg(s))
-	if !strings.Contains(ansi.Strip(m.View()), "SUBSEQUENT DEPARTURE") || m.lastPhase != "" {
+	if !strings.Contains(ansi.Strip(m.View().Content), "SUBSEQUENT DEPARTURE") || m.lastPhase != "" {
 		t.Fatal("subsequent departure retained the old flight phase or estimates")
 	}
 }
@@ -517,11 +563,11 @@ func TestCopenhagenSurfaceEvidenceRemainsVisibleAfterTrackingLoss(t *testing.T) 
 	now := base.Add(8*time.Minute + 44*time.Second)
 	assessment = detector.Update(now, airport, nil)
 	s := flight.Snapshot{CheckedAt: now, Query: "NSZ3235", Callsign: "NSZ3235", Source: "ADSB.lol", Status: "not_visible", LastObserved: []flight.Aircraft{last}, Destination: &flight.Destination{Airport: *airport}, Arrival: assessment}
-	m := newModel(s, 30*time.Second, io.Discard)
+	m := newModel(s, 30*time.Second)
 	m = apply(m, snapshotMsg(s))
 	for _, size := range [][2]int{{110, 32}, {80, 24}, {60, 24}} {
 		m = apply(m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		view := ansi.Strip(m.View())
+		view := ansi.Strip(m.View().Content)
 		for _, want := range []string{"Last inferred: LIKELY LANDED", "Retained surface: 2 fixes / 5s", "Last surface: 21:26:06Z", "NOT CURRENT", "NOT VISIBLE"} {
 			if !strings.Contains(view, want) {
 				t.Errorf("size %v missing %q:\n%s", size, want, view)

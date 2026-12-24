@@ -9,7 +9,7 @@ import (
 	"aerolatch/internal/flight"
 	"aerolatch/internal/nearby"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 type NearbyRunner func(context.Context, func(flight.NearbySnapshot) error) error
@@ -38,7 +38,7 @@ func Browse(ctx context.Context, input io.Reader, output io.Writer, initial flig
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	requests := make(chan browserRequest, 1)
-	m := browserModel{nearby: newNearbyModel(initial, interval, output), initial: initial, interval: interval, output: output, generation: 1}
+	m := browserModel{nearby: newNearbyModel(initial, interval), initial: initial, interval: interval, generation: 1}
 	m.nearby.detailDisabled = track == nil
 	m.transition = func(req browserRequest) tea.Cmd {
 		return func() tea.Msg {
@@ -49,8 +49,8 @@ func Browse(ctx context.Context, input io.Reader, output io.Writer, initial flig
 			return nil
 		}
 	}
-	program := tea.NewProgram(m, tea.WithInput(input), tea.WithOutput(output), tea.WithAltScreen(),
-		tea.WithContext(runCtx), tea.WithoutSignalHandler(), tea.WithFPS(15))
+	program := tea.NewProgram(m, tea.WithInput(input), tea.WithOutput(output),
+		tea.WithWindowSize(80, 24), tea.WithContext(runCtx), tea.WithoutSignalHandler(), tea.WithFPS(15))
 	ended := make(chan error, 1)
 	go func() {
 		current := browserRequest{generation: 1}
@@ -126,7 +126,6 @@ type browserModel struct {
 	detailMode bool
 	initial    flight.NearbySnapshot
 	interval   time.Duration
-	output     io.Writer
 	generation uint64
 	transition func(browserRequest) tea.Cmd
 }
@@ -193,7 +192,7 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m browserModel) View() string {
+func (m browserModel) View() tea.View {
 	if m.detailMode {
 		return m.detail.View()
 	}

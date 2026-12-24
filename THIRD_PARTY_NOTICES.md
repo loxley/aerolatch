@@ -8,25 +8,21 @@ in sync when runtime dependencies change.
 
 The following components are distributed under the MIT License:
 
-- `github.com/aymanbagabas/go-osc52/v2` v2.0.1 — Copyright (c) 2022 Ayman Bagabas
-- `github.com/charmbracelet/bubbletea` v1.3.11 — Copyright (c) 2020-2025 Charmbracelet, Inc
-- `github.com/charmbracelet/colorprofile` v0.4.1 — Copyright (c) 2020-2024 Charmbracelet, Inc
-- `github.com/charmbracelet/lipgloss` v1.1.1 — Copyright (c) 2021-2023 Charmbracelet, Inc
+- `charm.land/bubbletea/v2` v2.4.1 — Copyright (c) 2020-2026 Charmbracelet, Inc.
+- `charm.land/lipgloss/v2` v2.1.1 — Copyright (c) 2021-2026 Charmbracelet, Inc.
+- `github.com/charmbracelet/colorprofile` v0.4.3 — Copyright (c) 2020-2024 Charmbracelet, Inc
+- `github.com/charmbracelet/ultraviolet` v0.0.0-20261204153200-39a299002c94 — Copyright (c) 2025 Charmbracelet, Inc
 - `github.com/charmbracelet/x/ansi` v0.12.1 — Copyright (c) 2023 Charmbracelet, Inc.
-- `github.com/charmbracelet/x/cellbuf` v0.0.15 — Copyright (c) 2023 Charmbracelet, Inc.
 - `github.com/charmbracelet/x/term` v0.2.2 — Copyright (c) 2023 Charmbracelet, Inc.
+- `github.com/charmbracelet/x/termios` v0.1.1 — Copyright (c) 2023 Charmbracelet, Inc.
+- `github.com/charmbracelet/x/windows` v0.2.2 — Copyright (c) 2023 Charmbracelet, Inc.
 - `github.com/clipperhouse/displaywidth` v0.11.0 — Copyright (c) 2025 Matt Sherman
 - `github.com/clipperhouse/uax29/v2` v2.7.0 — Copyright (c) 2020 Matt Sherman
-- `github.com/erikgeiser/coninput` v0.0.0-20211004153227-1c3628e74d0f — Copyright (c) 2021 Erik G.
 - `github.com/lucasb-eyer/go-colorful` v1.4.1 — Copyright (c) 2013 Lucas Beyer
-- `github.com/mattn/go-isatty` v0.0.20 — Copyright (c) Yasuhiro MATSUMOTO <mattn.jp@gmail.com>
-- `github.com/mattn/go-localereader` v0.0.1 — Author: Yasuhiro Matsumoto (a.k.a. mattn); MIT license as declared in the upstream README (the module archive does not include a standalone LICENSE file)
-- `github.com/mattn/go-runewidth` v0.0.27 — Copyright (c) 2016 Yasuhiro Matsumoto
-- `github.com/muesli/ansi` v0.0.0-20230316100256-276c6243b2f6 — Copyright (c) 2021 Christian Muehlhaeuser
+- `github.com/mattn/go-runewidth` v0.0.30 — Copyright (c) 2016 Yasuhiro Matsumoto
 - `github.com/muesli/cancelreader` v0.2.2 — Copyright (c) 2022 Erik Geiser and Christian Muehlhaeuser
-- `github.com/muesli/termenv` v0.16.0 — Copyright (c) 2019 Christian Muehlhaeuser
 - `github.com/rivo/uniseg` v0.4.7 — Copyright (c) 2019 Oliver Kuederle
-- `github.com/xo/terminfo` v0.0.0-20220910002029-abceb7e1c41e — Copyright (c) 2016 Anmol Sethi
+- `github.com/xo/terminfo` v1.0.0 — Copyright (c) 2016 Anmol Sethi
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -50,8 +46,9 @@ SOFTWARE.
 
 The following components are distributed under the BSD 3-Clause License:
 
+- `github.com/bits-and-blooms/bitset` v1.24.6 — Copyright (c) 2014 the bitset authors. All rights reserved.
+- `golang.org/x/sync` v0.25.0 — Copyright 2009 The Go Authors.
 - `golang.org/x/sys` v0.51.0 — Copyright 2009 The Go Authors.
-- `golang.org/x/text` v0.45.0 — Copyright 2009 The Go Authors.
 - Go standard library and runtime — Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without
