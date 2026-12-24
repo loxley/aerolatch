@@ -1,0 +1,46 @@
+name: macOS arm64 observation
+
+on:
+  schedule:
+    - cron: '43 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  observation:
+    name: macOS 26 arm64 observation
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: Verify native arm64 runner
+        run: |
+          set -euo pipefail
+          echo "GOOS=$(go env GOOS)"
+          echo "GOARCH=$(go env GOARCH)"
+          if [[ "$(go env GOARCH)" != "arm64" ]]; then
+            echo "expected GOARCH=arm64, got $(go env GOARCH)" >&2
+            exit 1
+          fi
+      - name: Test
+        run: go test -count=1 -timeout=5m ./...
+      - name: Build and smoke-test the CLI
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go build -trimpath -o aerolatch .
+          ./aerolatch --help
