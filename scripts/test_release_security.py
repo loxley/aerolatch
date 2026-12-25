@@ -7,12 +7,14 @@ import copy
 import datetime as dt
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
 import re
 import shutil
 import signal
+import ssl
 import stat
 import struct
 import subprocess
@@ -22,6 +24,7 @@ import tempfile
 import time
 import types
 import unittest
+import urllib.error
 import urllib.request
 import zipfile
 import zlib
@@ -38,6 +41,91 @@ SOURCE_COMMIT = "5dc506f4c6ee5f89bd3f228055ee8d2cb0d650e5"
 SOURCE_TREE = "8506b350845b9d80ce54ddf512ec3950002be8ac"
 DEFAULT_DB_MODIFIED = "2026-12-16T21:59:06Z"
 ARTIFACT_EXPIRES = "2026-12-27T20:52:31Z"
+
+
+def database_metadata_observation(modified=DEFAULT_DB_MODIFIED, *, observed_at=NOW):
+    return {
+        "database": rs.CANONICAL_DATABASE,
+        "metadata_url": rs.CANONICAL_DATABASE_METADATA_URL,
+        "modified": modified,
+        "observed_at": rs.format_timestamp(observed_at),
+    }
+
+
+class FakeDatabaseMetadataFetcher:
+    """Offline canonical metadata transport double with deterministic call tracking."""
+
+    def __init__(self, modified=DEFAULT_DB_MODIFIED, *, responses=None):
+        self.modified = modified
+        self.responses = list(responses) if responses is not None else None
+        self.calls: list[dict[str, object]] = []
+
+    def __call__(self, *, now_fn=rs.utcnow):
+        index = len(self.calls)
+        observed = now_fn()
+        self.calls.append({"index": index, "observed_at": observed})
+        if self.responses is None:
+            value = self.modified
+        else:
+            if not self.responses:
+                raise AssertionError("fake metadata response sequence is empty")
+            value = self.responses[min(index, len(self.responses) - 1)]
+        if isinstance(value, BaseException):
+            raise value
+        if callable(value):
+            value = value(observed)
+            if isinstance(value, BaseException):
+                raise value
+        if isinstance(value, dict):
+            return copy.deepcopy(value)
+        if not isinstance(value, str):
+            raise AssertionError(f"invalid fake metadata response: {value!r}")
+        return database_metadata_observation(value, observed_at=observed)
+
+
+class FakeHTTPResponse:
+    def __init__(self, body: bytes, *, status: int = 200, url: str | None = None, geturl_value: str | None = None):
+        self._body = body
+        self.status = status
+        self._url = url
+        self._geturl_value = geturl_value
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def getcode(self):
+        return self.status
+
+    def geturl(self):
+        return self._geturl_value if self._geturl_value is not None else self._url
+
+    def read(self, size: int = -1) -> bytes:
+        return self._body if size < 0 else self._body[:size]
+
+
+class FakeMetadataOpener:
+    def __init__(self, response: FakeHTTPResponse | BaseException):
+        self.response = response
+        self.calls: list[dict[str, object]] = []
+
+    def open(self, request, timeout=None):
+        self.calls.append(
+            {
+                "request": request,
+                "url": request.full_url,
+                "headers": dict(request.header_items()),
+                "timeout": timeout,
+            }
+        )
+        if isinstance(self.response, BaseException):
+            raise self.response
+        response = self.response
+        if getattr(response, "_geturl_value", None) is None:
+            response._url = request.full_url
+        return response
 
 APPROVED_PUBLISH_CONDITION = "    if: ${{ github.event_name == 'workflow_dispatch' }}"
 APPROVED_PUBLISH_NEEDS = (
@@ -703,7 +791,14 @@ def base_routes(source_commit: str, source_tree: str) -> dict[str, object]:
     }
 
 
-def build_validation_fixture(tmp: Path, *, version: str = "v0.7.0", scanner_mode: str = "clean", mutate_docs: str | None = None):
+def build_validation_fixture(
+    tmp: Path,
+    *,
+    version: str = "v0.7.0",
+    scanner_mode: str = "clean",
+    mutate_docs: str | None = None,
+    db_modified: str = DEFAULT_DB_MODIFIED,
+):
     root = tmp / "source"
     root.mkdir(parents=True)
     commit, tree = make_source_repo(root)
@@ -755,6 +850,8 @@ def build_validation_fixture(tmp: Path, *, version: str = "v0.7.0", scanner_mode
         "client": client,
         "scanner": scanner,
         "version": version,
+        "db_modified": db_modified,
+        "database_metadata_fetcher": FakeDatabaseMetadataFetcher(db_modified),
     }
 
 
@@ -954,8 +1051,8 @@ class PublicationFakeClient(FakeGitHubClient):
         return release
 
 
-def build_publication_fixture(tmp: Path, *, version: str = "v0.7.0"):
-    validation_fixture = build_validation_fixture(tmp, version=version)
+def build_publication_fixture(tmp: Path, *, version: str = "v0.7.0", db_modified: str = DEFAULT_DB_MODIFIED):
+    validation_fixture = build_validation_fixture(tmp, version=version, db_modified=db_modified)
     root = validation_fixture["root"]
     commit = validation_fixture["commit"]
     tree = validation_fixture["tree"]
@@ -1006,7 +1103,9 @@ def build_publication_fixture(tmp: Path, *, version: str = "v0.7.0"):
     )
     output = tmp / "validation-output"
     with patch_build_info(validation_fixture), mock.patch.dict(
-        os.environ, {"FAKE_SCANNER_MODE": "clean"}, clear=False
+        os.environ,
+        {"FAKE_SCANNER_MODE": "clean", "FAKE_SCANNER_DB_MODIFIED": db_modified},
+        clear=False,
     ):
         code, validation_manifest = rs.validate_release_artifact(
             client=validate_client,
@@ -1028,6 +1127,7 @@ def build_publication_fixture(tmp: Path, *, version: str = "v0.7.0"):
             preflight_artifact_digest=preflight_digest,
             preflight_manifest_sha256=preflight_sha,
             scanner=str(validation_fixture["scanner"]),
+            database_metadata_fetcher=validation_fixture["database_metadata_fetcher"],
             now_fn=lambda: NOW,
         )
     assert code == 0, validation_manifest["validation"]
@@ -1150,7 +1250,191 @@ def build_publication_fixture(tmp: Path, *, version: str = "v0.7.0"):
         "binding_bundle": binding_bundle,
         "binding_sha": binding_bundle["binding_sha256"],
         "environment_id": env_id,
+        "publication_database_metadata_fetcher": FakeDatabaseMetadataFetcher(db_modified),
     }
+
+
+class CanonicalDatabaseMetadataTests(unittest.TestCase):
+    def valid_body(self, modified=DEFAULT_DB_MODIFIED):
+        return json.dumps({"modified": modified}, separators=(",", ":")).encode("utf-8")
+
+    def test_request_cache_bypass_headers_nonce_identity_and_tls_verification(self):
+        body = self.valid_body()
+        response = FakeHTTPResponse(body)
+        opener = FakeMetadataOpener(response)
+        nonces = iter(["nonce-one", "nonce-two"])
+        with mock.patch.object(urllib.request, "build_opener", return_value=opener) as build:
+            first = rs.fetch_canonical_database_metadata(
+                now_fn=lambda: NOW,
+                nonce_fn=lambda: next(nonces),
+            )
+            second = rs.fetch_canonical_database_metadata(
+                now_fn=lambda: NOW,
+                nonce_fn=lambda: next(nonces),
+            )
+        self.assertEqual(len(opener.calls), 2)
+        self.assertEqual(len(build.call_args_list), 2)
+        for call, expected_nonce in zip(opener.calls, ("nonce-one", "nonce-two")):
+            parsed = rs.urllib.parse.urlsplit(call["url"])
+            self.assertEqual(parsed.scheme, "https")
+            self.assertEqual(parsed.hostname, "vuln.go.dev")
+            self.assertEqual(parsed.path, "/index/db.json")
+            self.assertEqual(parsed.username, None)
+            self.assertEqual(parsed.password, None)
+            self.assertEqual(rs.urllib.parse.parse_qs(parsed.query), {rs.DATABASE_METADATA_NONCE_PARAM: [expected_nonce]})
+            headers = {key.lower(): value for key, value in call["headers"].items()}
+            self.assertEqual(headers["cache-control"], "no-cache, no-store")
+            self.assertEqual(headers["pragma"], "no-cache")
+            self.assertNotIn("authorization", headers)
+            self.assertNotIn("cookie", headers)
+            self.assertEqual(call["timeout"], rs.DATABASE_METADATA_TIMEOUT_SECONDS)
+            self.assertEqual(call["request"].get_method(), "GET")
+        for handler in build.call_args.args:
+            if isinstance(handler, urllib.request.HTTPSHandler):
+                self.assertEqual(handler._context.verify_mode, ssl.CERT_REQUIRED)
+                self.assertTrue(handler._context.check_hostname)
+            if isinstance(handler, rs._RejectDatabaseMetadataRedirectHandler):
+                break
+        else:
+            self.fail("redirect-rejecting handler was not installed")
+        for result in (first, second):
+            self.assertEqual(
+                result,
+                {
+                    "database": rs.CANONICAL_DATABASE,
+                    "metadata_url": rs.CANONICAL_DATABASE_METADATA_URL,
+                    "modified": DEFAULT_DB_MODIFIED,
+                    "observed_at": rs.format_timestamp(NOW),
+                },
+            )
+            self.assertNotIn("nonce", json.dumps(result))
+        real_opener = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+            rs._RejectDatabaseMetadataRedirectHandler(),
+        )
+        redirect_handlers = [
+            handler
+            for handler in real_opener.handlers
+            if isinstance(handler, urllib.request.HTTPRedirectHandler)
+        ]
+        self.assertEqual(len(redirect_handlers), 1)
+        self.assertIsInstance(redirect_handlers[0], rs._RejectDatabaseMetadataRedirectHandler)
+
+    def test_request_url_rejects_invalid_nonce_and_redirects(self):
+        for nonce in ("", "bad nonce", "abc&x=1", "a" * 129, "abc/def", None, 123):
+            with self.subTest(nonce=nonce), self.assertRaises(rs.DatabaseFailure):
+                rs.canonical_database_metadata_request_url(nonce)  # type: ignore[arg-type]
+        with self.assertRaises(rs.DatabaseFailure):
+            rs.fetch_canonical_database_metadata(
+                now_fn=lambda: NOW,
+                nonce_fn=lambda: "bad nonce",
+                opener=FakeMetadataOpener(FakeHTTPResponse(self.valid_body())),
+            )
+        handler = rs._RejectDatabaseMetadataRedirectHandler()
+        with self.assertRaises(rs.DatabaseFailure):
+            handler.redirect_request(
+                None,
+                None,
+                302,
+                "Found",
+                {},
+                "https://vuln.go.dev/index/db.json?nonce=redirected",
+            )
+
+    def test_fetch_rejects_noncanonical_responses_and_sanitizes_transport_errors(self):
+        nonce = "secret-nonce-123"
+        request_url = rs.canonical_database_metadata_request_url(nonce)
+        response_cases = (
+            ("status_204", FakeHTTPResponse(self.valid_body(), status=204), "HTTP status 204"),
+            (
+                "redirected_url",
+                FakeHTTPResponse(
+                    self.valid_body(),
+                    geturl_value="https://vuln.go.dev/index/db.json?nonce=other",
+                ),
+                "response URL mismatch",
+            ),
+            (
+                "oversized",
+                FakeHTTPResponse(b"x" * (rs.MAX_DATABASE_METADATA_BYTES + 1)),
+                "exceeds size limit",
+            ),
+            ("invalid_utf8", FakeHTTPResponse(b"\xff"), "not UTF-8"),
+            ("invalid_json", FakeHTTPResponse(b"{not-json"), "invalid JSON"),
+            (
+                "duplicate_key",
+                FakeHTTPResponse(b'{"modified":"2026-12-16T21:59:06Z","modified":"2026-12-16T21:59:06Z"}'),
+                "duplicate JSON key",
+            ),
+            (
+                "trailing_content",
+                FakeHTTPResponse(self.valid_body() + b" {}"),
+                "invalid JSON",
+            ),
+            ("missing_field", FakeHTTPResponse(b"{}"), "exactly the modified field"),
+            (
+                "extra_field",
+                FakeHTTPResponse(b'{"modified":"2026-12-16T21:59:06Z","extra":1}'),
+                "exactly the modified field",
+            ),
+            ("array_root", FakeHTTPResponse(b"[]"), "exactly the modified field"),
+            ("numeric_modified", FakeHTTPResponse(b'{"modified":123}'), "RFC3339"),
+            (
+                "non_z_modified",
+                FakeHTTPResponse(b'{"modified":"2026-12-16T21:59:06+00:00"}'),
+                "RFC3339",
+            ),
+            (
+                "future_modified",
+                FakeHTTPResponse(self.valid_body(rs.format_timestamp(NOW + dt.timedelta(seconds=1)))),
+                "future-dated",
+            ),
+        )
+        for label, response, expected in response_cases:
+            with self.subTest(label=label):
+                opener = FakeMetadataOpener(response)
+                with self.assertRaisesRegex(rs.DatabaseFailure, expected):
+                    rs.fetch_canonical_database_metadata(
+                        now_fn=lambda: NOW,
+                        nonce_fn=lambda: nonce,
+                        opener=opener,
+                    )
+                self.assertEqual(len(opener.calls), 1)
+        transport_cases = (
+            (
+                "http_error",
+                urllib.error.HTTPError(request_url, 500, "server error", None, None),
+                "HTTP 500",
+            ),
+            (
+                "url_error",
+                urllib.error.URLError(f"transport failure for {request_url} nonce={nonce}\nline2"),
+                "canonical vulnerability database metadata request failed",
+            ),
+            (
+                "timeout",
+                TimeoutError(f"timed out contacting {request_url} ({nonce})"),
+                "canonical vulnerability database metadata request failed",
+            ),
+            (
+                "incomplete_read",
+                http.client.IncompleteRead(b"partial"),
+                "canonical vulnerability database metadata request failed",
+            ),
+        )
+        for label, exc, expected in transport_cases:
+            with self.subTest(label=label):
+                with self.assertRaises(rs.DatabaseFailure) as caught:
+                    rs.fetch_canonical_database_metadata(
+                        now_fn=lambda: NOW,
+                        nonce_fn=lambda: nonce,
+                        opener=FakeMetadataOpener(exc),
+                    )
+                message = str(caught.exception)
+                self.assertIn(expected, message)
+                self.assertNotIn(request_url, message)
+                self.assertNotIn(nonce, message)
+                self.assertNotIn("\n", message)
 
 
 class SemVerTests(unittest.TestCase):
@@ -1920,6 +2204,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
                 run_id=123456,
                 run_attempt=1,
                 scanner=str(fixture["scanner"]),
+                database_metadata_fetcher=fixture["database_metadata_fetcher"],
                 now_fn=lambda: NOW,
             )
         self.assertEqual(code, 0, manifest["validation"])
@@ -1990,6 +2275,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
                         run_id=123456,
                         run_attempt=1,
                         scanner=str(fixture["scanner"]),
+                        database_metadata_fetcher=fixture["database_metadata_fetcher"],
                         now_fn=lambda: NOW,
                     )
                 self.assertEqual(code, 1)
@@ -2016,7 +2302,6 @@ class BuildManifestAndValidationTests(unittest.TestCase):
             ("dbfailure", "FAIL_DATABASE", {}),
             ("malformed", "FAIL_PROTOCOL", {}),
             ("inconsistent_db", "FAIL_DATABASE", {}),
-            ("clean", "FAIL_DATABASE", {"FAKE_SCANNER_DB_MODIFIED": "2000-01-01T00:00:00Z"}),
             ("clean", "FAIL_DATABASE", {"FAKE_SCANNER_DB_MODIFIED": "2999-01-01T00:00:00Z"}),
             ("huge", "FAIL_EXECUTION", {"PATCH_HUGE": "1"}),
             ("sleep", "FAIL_EXECUTION", {"PATCH_TIMEOUT": "1"}),
@@ -2053,6 +2338,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
                         run_id=123456,
                         run_attempt=1,
                         scanner=str(fixture["scanner"]),
+                        database_metadata_fetcher=fixture["database_metadata_fetcher"],
                         now_fn=lambda: NOW,
                     )
                 finally:
@@ -2084,6 +2370,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
             run_id=123456,
             run_attempt=1,
             scanner=str(fixture["scanner"]),
+            database_metadata_fetcher=fixture["database_metadata_fetcher"],
             now_fn=lambda: NOW,
         )
         mutations = [
@@ -2109,6 +2396,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
                     build_artifact_digest=fixture_local["outer_digest"],
                     build_manifest_sha256=fixture_local["manifest_sha"],
                     scanner=str(fixture_local["scanner"]),
+                    database_metadata_fetcher=fixture_local["database_metadata_fetcher"],
                 )
                 mutate(fixture_local["client"])
                 with patch_build_info(fixture_local), mock.patch.dict(os.environ, {"FAKE_SCANNER_MODE": "clean"}, clear=False):
@@ -2129,6 +2417,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
             build_artifact_digest=bare_fixture["outer_digest"].removeprefix("sha256:"),
             build_manifest_sha256=bare_fixture["manifest_sha"],
             scanner=str(bare_fixture["scanner"]),
+            database_metadata_fetcher=bare_fixture["database_metadata_fetcher"],
         )
         with patch_build_info(bare_fixture), mock.patch.dict(os.environ, {"FAKE_SCANNER_MODE": "clean"}, clear=False):
             code, manifest = rs.validate_release_artifact(**bare_kwargs)
@@ -2142,22 +2431,26 @@ class BuildManifestAndValidationTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("FAIL_ARTIFACT", manifest["validation"]["failure_codes"])
 
-    def test_database_freshness_rechecked_at_validation_completion(self):
-        fixture = build_validation_fixture(self.root)
-        output = self.root / "out-completion-boundary"
-        calls = {"count": 0}
-
-        def advancing_now():
-            calls["count"] += 1
-            if calls["count"] >= 3:
-                return NOW + dt.timedelta(seconds=1)
-            return NOW
-
+    def _validate_with_metadata(
+        self,
+        fixture,
+        output,
+        *,
+        db_modified=None,
+        metadata_responses=None,
+        now_fn=None,
+    ):
+        modified = fixture["db_modified"] if db_modified is None else db_modified
+        fetcher = (
+            FakeDatabaseMetadataFetcher(modified)
+            if metadata_responses is None
+            else FakeDatabaseMetadataFetcher(modified, responses=metadata_responses)
+        )
         with patch_build_info(fixture), mock.patch.dict(
             os.environ,
             {
                 "FAKE_SCANNER_MODE": "clean",
-                "FAKE_SCANNER_DB_MODIFIED": "2026-12-13T23:00:00Z",
+                "FAKE_SCANNER_DB_MODIFIED": modified,
             },
             clear=False,
         ):
@@ -2178,20 +2471,178 @@ class BuildManifestAndValidationTests(unittest.TestCase):
                 run_id=123456,
                 run_attempt=1,
                 scanner=str(fixture["scanner"]),
-                now_fn=advancing_now,
+                database_metadata_fetcher=fetcher,
+                now_fn=now_fn or (lambda: NOW),
             )
-        self.assertEqual(code, 1)
-        self.assertEqual(manifest["validation"]["status"], "FAIL")
-        self.assertIn("FAIL_DATABASE", manifest["validation"]["failure_codes"])
-        self.assertEqual(manifest["validation"]["completion_timestamp"], "2026-12-20T23:00:01Z")
-        self.assertEqual(manifest["binary_scan"]["overall_status"], "FAIL_DATABASE")
-        self.assertEqual(manifest["binary_scan"]["database_validation"]["status"], "FAIL")
-        self.assertIn(
-            "vulnerability database is older than seven days at validation completion",
-            manifest["binary_scan"]["database_validation"]["errors"],
+        return code, manifest, fetcher
+
+    def test_database_age_over_seven_days_is_warning_only(self):
+        old_modified = rs.format_timestamp(NOW - dt.timedelta(days=8))
+        fixture = build_validation_fixture(self.root)
+        output = self.root / "out-old-db"
+        code, manifest, fetcher = self._validate_with_metadata(
+            fixture, output, db_modified=old_modified
         )
-        self.assertTrue((output / "validation-manifest.json").is_file())
-        self.assertTrue((output / "report.md").is_file())
+        self.assertEqual(code, 0, manifest["validation"])
+        self.assertEqual(manifest["validation"]["status"], "PASS")
+        self.assertEqual(manifest["validation"]["failure_codes"], [])
+        self.assertEqual(manifest["binary_scan"]["overall_status"], "PASS")
+        db_validation = manifest["binary_scan"]["database_validation"]
+        self.assertEqual(db_validation["status"], "PASS")
+        self.assertEqual(db_validation["errors"], [])
+        self.assertTrue(db_validation["age_warning"])
+        self.assertGreater(db_validation["age_seconds"], rs.DATABASE_AGE_WARNING_SECONDS)
+        self.assertEqual(db_validation["age_warning_threshold_seconds"], rs.DATABASE_AGE_WARNING_SECONDS)
+        self.assertEqual(db_validation["warnings"], [rs.DATABASE_AGE_WARNING_MESSAGE])
+        self.assertEqual([call["index"] for call in fetcher.calls], [0, 1])
+        self.assertEqual(manifest["database_metadata"]["pre_scan"]["status"], "PASS")
+        self.assertEqual(manifest["database_metadata"]["post_scan"]["status"], "PASS")
+        self.assertEqual(manifest["database_metadata"]["consistency"]["status"], "PASS")
+        self.assertEqual(manifest["database_metadata"]["consistency"]["transition"], "unchanged")
+        report = (output / "report.md").read_text(encoding="utf-8")
+        self.assertIn("vulnerability database metadata is older than seven days", report)
+        self.assertIn("Database validation warning:", report)
+        self.assertIn("not cryptographic database/scanner integrity", report)
+
+    def test_pre_scan_metadata_unavailable_or_malformed_does_not_block_when_post_matches(self):
+        malformed = {
+            "database": rs.CANONICAL_DATABASE,
+            "metadata_url": rs.CANONICAL_DATABASE_METADATA_URL,
+            "modified": DEFAULT_DB_MODIFIED,
+            "observed_at": "not-a-timestamp",
+        }
+        for label, pre_response in (
+            ("fetch_failure", rs.DatabaseFailure("simulated pre-scan metadata failure")),
+            ("malformed", malformed),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_validation_fixture(Path(tmp_text))
+                code, manifest, _ = self._validate_with_metadata(
+                    fixture,
+                    Path(tmp_text) / "out",
+                    metadata_responses=[pre_response, DEFAULT_DB_MODIFIED],
+                )
+                self.assertEqual(code, 0, manifest["validation"])
+                metadata = manifest["database_metadata"]
+                self.assertEqual(metadata["pre_scan"]["status"], "UNAVAILABLE")
+                self.assertTrue(metadata["pre_scan"]["error"])
+                self.assertIsNone(metadata["pre_scan"]["modified"])
+                self.assertEqual(metadata["post_scan"]["status"], "PASS")
+                self.assertEqual(metadata["post_scan"]["modified"], DEFAULT_DB_MODIFIED)
+                self.assertEqual(metadata["consistency"]["status"], "PASS")
+                self.assertEqual(metadata["consistency"]["transition"], "unavailable")
+                self.assertEqual(manifest["binary_scan"]["overall_status"], "PASS")
+                rs._verify_database_metadata_evidence(
+                    metadata,
+                    database_last_modified=manifest["binary_scan"]["database_last_modified"],
+                    error_type=rs.ArtifactError,
+                )
+
+    def test_pre_scan_metadata_advance_is_allowed_only_when_scanners_match_post(self):
+        earlier = rs.format_timestamp(NOW - dt.timedelta(days=2))
+        later = rs.format_timestamp(NOW - dt.timedelta(days=1))
+        with tempfile.TemporaryDirectory() as tmp_text:
+            fixture = build_validation_fixture(Path(tmp_text))
+            code, manifest, _ = self._validate_with_metadata(
+                fixture,
+                Path(tmp_text) / "out",
+                db_modified=later,
+                metadata_responses=[earlier, later],
+            )
+        self.assertEqual(code, 0, manifest["validation"])
+        consistency = manifest["database_metadata"]["consistency"]
+        self.assertEqual(consistency["status"], "PASS")
+        self.assertEqual(consistency["transition"], "advanced")
+        self.assertEqual(consistency["pre_scan_modified"], earlier)
+        self.assertEqual(consistency["post_scan_modified"], later)
+        self.assertTrue(consistency["scanner_matches_canonical"])
+        rs._verify_database_metadata_evidence(
+            manifest["database_metadata"],
+            database_last_modified=manifest["binary_scan"]["database_last_modified"],
+            error_type=rs.ArtifactError,
+        )
+
+    def test_scan_metadata_rollback_and_stale_scanner_matching_pre_fail_database(self):
+        earlier = rs.format_timestamp(NOW - dt.timedelta(days=2))
+        later = rs.format_timestamp(NOW - dt.timedelta(days=1))
+        cases = (
+            ("rollback", later, [later, earlier], later, "rollback"),
+            ("scanner_matches_pre_only", earlier, [earlier, later], earlier, "advanced"),
+        )
+        for label, scanner_modified, responses, expected_scanner, expected_transition in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_validation_fixture(Path(tmp_text))
+                code, manifest, _ = self._validate_with_metadata(
+                    fixture,
+                    Path(tmp_text) / "out",
+                    db_modified=scanner_modified,
+                    metadata_responses=responses,
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(manifest["validation"]["status"], "FAIL")
+                self.assertIn("FAIL_DATABASE", manifest["validation"]["failure_codes"])
+                self.assertEqual(manifest["binary_scan"]["overall_status"], "FAIL_DATABASE")
+                db_validation = manifest["binary_scan"]["database_validation"]
+                self.assertEqual(db_validation["status"], "FAIL")
+                consistency = manifest["database_metadata"]["consistency"]
+                self.assertEqual(consistency["status"], "FAIL")
+                self.assertEqual(consistency["transition"], expected_transition)
+                self.assertEqual(consistency["scanner_last_modified"], expected_scanner)
+                self.assertFalse(consistency["scanner_matches_canonical"])
+                self.assertTrue(
+                    any("FAIL_DATABASE" in error for error in manifest["validation"]["errors"])
+                )
+                if label == "rollback":
+                    self.assertTrue(
+                        any("newer than post-scan" in error for error in db_validation["errors"])
+                    )
+                else:
+                    self.assertTrue(
+                        any(
+                            "does not match live canonical vulnerability database metadata" in error
+                            for error in db_validation["errors"]
+                        )
+                    )
+
+    def test_post_scan_metadata_failures_are_sanitized_database_failures(self):
+        malformed_identity = {
+            "database": "https://example.invalid",
+            "metadata_url": rs.CANONICAL_DATABASE_METADATA_URL,
+            "modified": DEFAULT_DB_MODIFIED,
+            "observed_at": rs.format_timestamp(NOW),
+        }
+        future = database_metadata_observation(
+            rs.format_timestamp(NOW + dt.timedelta(seconds=1)), observed_at=NOW
+        )
+        cases = (
+            ("fetch_failure", rs.DatabaseFailure("simulated post-scan failure\ncontrol")),
+            ("malformed_identity", malformed_identity),
+            ("future", future),
+        )
+        for label, post_response in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_validation_fixture(Path(tmp_text))
+                code, manifest, _ = self._validate_with_metadata(
+                    fixture,
+                    Path(tmp_text) / "out",
+                    metadata_responses=[DEFAULT_DB_MODIFIED, post_response],
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(manifest["validation"]["status"], "FAIL")
+                self.assertIn("FAIL_DATABASE", manifest["validation"]["failure_codes"])
+                self.assertEqual(manifest["database_metadata"]["pre_scan"]["status"], "PASS")
+                self.assertEqual(manifest["database_metadata"]["post_scan"]["status"], "FAIL")
+                self.assertIsNone(manifest["database_metadata"]["post_scan"]["modified"])
+                post_error = manifest["database_metadata"]["post_scan"]["error"]
+                self.assertTrue(post_error)
+                self.assertNotIn("\n", post_error)
+                self.assertEqual(manifest["database_metadata"]["consistency"]["status"], "FAIL")
+                self.assertTrue(
+                    any("FAIL_DATABASE" in error for error in manifest["validation"]["errors"])
+                )
+                self.assertTrue(
+                    all("\n" not in error for error in manifest["validation"]["errors"])
+                )
 
     def test_cli_argument_failure_writes_mandatory_evidence(self):
         output = self.root / "cli-invalid"
@@ -2260,6 +2711,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
                 run_id=123456,
                 run_attempt=1,
                 scanner=str(fixture["scanner"]),
+                database_metadata_fetcher=fixture["database_metadata_fetcher"],
                 now_fn=lambda: NOW,
             )
         self.assertEqual(code, 0, manifest["validation"])
@@ -2301,6 +2753,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
                 run_id=123456,
                 run_attempt=1,
                 scanner=str(fixture["scanner"]),
+                database_metadata_fetcher=fixture["database_metadata_fetcher"],
                 now_fn=lambda: NOW,
             )
         self.assertEqual(code, 1)
@@ -2338,6 +2791,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
                 run_id=123456,
                 run_attempt=1,
                 scanner=str(fixture["scanner"]),
+                database_metadata_fetcher=fixture["database_metadata_fetcher"],
                 now_fn=lambda: NOW,
             )
         self.assertEqual(code, 1)
@@ -2405,6 +2859,7 @@ class BuildManifestAndValidationTests(unittest.TestCase):
                 run_id=123456,
                 run_attempt=1,
                 scanner=str(scanner),
+                database_metadata_fetcher=FakeDatabaseMetadataFetcher(),
                 now_fn=lambda: NOW,
             )
         self.assertEqual(code, 1)
@@ -2581,6 +3036,7 @@ class PublicationTests(unittest.TestCase):
         )
         kwargs = {key: fixture[key] for key in keys}
         kwargs["client"] = client
+        kwargs["database_metadata_fetcher"] = fixture["publication_database_metadata_fetcher"]
         kwargs.update(overrides)
         return kwargs
 
@@ -2764,6 +3220,11 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(binding["build"]["manifest_sha256"], fixture["manifest_sha"])
         self.assertEqual(binding["validation"]["manifest_sha256"], fixture["validation_manifest_sha"])
         self.assertEqual(
+            binding["validation"]["database_metadata"],
+            validation_manifest["database_metadata"],
+        )
+        self.assertEqual(binding["validation"]["database_last_modified"], DEFAULT_DB_MODIFIED)
+        self.assertEqual(
             rs.publication_binding_sha256(binding),
             fixture["binding_sha"],
         )
@@ -2775,6 +3236,10 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("Preflight artifact", summary)
         self.assertIn("Binary scanner targets", summary)
         self.assertIn("Database modified", summary)
+        self.assertIn("Canonical metadata consistency", summary)
+        self.assertIn("Pre-scan canonical metadata", summary)
+        self.assertIn("Post-scan canonical metadata", summary)
+        self.assertIn("Database age warning threshold", summary)
         self.assertIn("Evidence expires", summary)
         self.assertIn("## Publication authorization preparation", summary)
         self.assertIn(fixture["binding_sha"], summary)
@@ -2848,6 +3313,7 @@ class PublicationTests(unittest.TestCase):
                 preflight_artifact_digest=fixture["preflight_digest"],
                 preflight_manifest_sha256=fixture["preflight_sha"],
                 scanner=str(fixture["scanner"]),
+                database_metadata_fetcher=fixture["database_metadata_fetcher"],
                 now_fn=lambda: later,
             )
         self.assertEqual(code, 1)
@@ -2856,8 +3322,67 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(any("preflight artifact is expired" in error for error in manifest["validation"]["errors"]))
 
     def test_prepare_binding_tampering_and_legacy_manifest_rejection(self):
+        def swap_pre_and_post(m):
+            pre = m["database_metadata"]["pre_scan"]
+            post = m["database_metadata"]["post_scan"]
+            post["modified"] = rs.format_timestamp(NOW - dt.timedelta(seconds=1))
+            m["database_metadata"]["pre_scan"] = post
+            m["database_metadata"]["post_scan"] = pre
+
         cases = [
             ("missing_preflight", lambda m: m.pop("preflight_evidence", None)),
+            ("missing_database_metadata", lambda m: m.pop("database_metadata", None)),
+            (
+                "database_metadata_identity",
+                lambda m: m["database_metadata"].__setitem__(
+                    "metadata_url", "https://example.invalid/index/db.json"
+                ),
+            ),
+            (
+                "database_metadata_missing_pre_scan",
+                lambda m: m["database_metadata"].pop("pre_scan", None),
+            ),
+            (
+                "database_metadata_missing_post_scan",
+                lambda m: m["database_metadata"].pop("post_scan", None),
+            ),
+            (
+                "database_metadata_missing_consistency",
+                lambda m: m["database_metadata"].pop("consistency", None),
+            ),
+            (
+                "database_metadata_pre_modified_mismatch",
+                lambda m: m["database_metadata"]["pre_scan"].__setitem__(
+                    "modified", rs.format_timestamp(NOW - dt.timedelta(days=1))
+                ),
+            ),
+            ("database_metadata_swapped", swap_pre_and_post),
+            (
+                "database_metadata_consistency_failed",
+                lambda m: m["database_metadata"]["consistency"].__setitem__("status", "FAIL"),
+            ),
+            (
+                "database_metadata_consistency_transition_mismatch",
+                lambda m: m["database_metadata"]["consistency"].__setitem__("transition", "advanced"),
+            ),
+            (
+                "database_metadata_consistency_scanner_match_missing",
+                lambda m: m["database_metadata"]["consistency"].__setitem__(
+                    "scanner_matches_canonical", False
+                ),
+            ),
+            (
+                "database_metadata_post_status_missing",
+                lambda m: m["database_metadata"]["post_scan"].__setitem__("status", "UNAVAILABLE"),
+            ),
+            (
+                "database_age_warning_metadata",
+                lambda m: m["binary_scan"]["database_validation"].__setitem__("age_warning", True),
+            ),
+            (
+                "database_age_warning_list",
+                lambda m: m["binary_scan"]["database_validation"]["warnings"].append("unexpected"),
+            ),
             (
                 "ci_identity",
                 lambda m: m["expected_evidence"].__setitem__("ci_run_id", 999),
@@ -3049,27 +3574,61 @@ class PublicationTests(unittest.TestCase):
     def test_freshness_boundaries_and_expired_artifacts(self):
         fixture = build_publication_fixture(self.root)
         binding = fixture["binding_bundle"]["binding"]
-        valid = rs.verify_validation_publication_freshness(binding, now_fn=lambda: NOW)
+        fetcher = FakeDatabaseMetadataFetcher(fixture["db_modified"])
+        valid = rs.verify_validation_publication_freshness(
+            binding,
+            database_metadata_fetcher=fetcher,
+            now_fn=lambda: NOW,
+        )
         self.assertEqual(valid["validation_age_seconds"], 0.0)
-        self.assertEqual(valid["database_age_seconds"], (NOW - dt.datetime(2026, 12, 16, 21, 59, 6, tzinfo=dt.timezone.utc)).total_seconds())
+        self.assertEqual(
+            valid["database_age_seconds"],
+            (NOW - dt.datetime(2026, 12, 16, 21, 59, 6, tzinfo=dt.timezone.utc)).total_seconds(),
+        )
+        self.assertFalse(valid["database_age_warning"])
+        self.assertEqual(valid["canonical_database_metadata"]["modified"], DEFAULT_DB_MODIFIED)
+        self.assertEqual(len(fetcher.calls), 1)
         bad_bindings = []
         future = copy.deepcopy(binding)
         future["validation"]["completion_timestamp"] = rs.format_timestamp(NOW + dt.timedelta(seconds=1))
         future["validation"]["evidence_expires_at"] = rs.format_timestamp(NOW + dt.timedelta(hours=24, seconds=1))
-        bad_bindings.append(("future_completion", future, NOW))
+        bad_bindings.append(("future_completion", future, NOW, DEFAULT_DB_MODIFIED))
         expired = copy.deepcopy(binding)
         expired["validation"]["completion_timestamp"] = rs.format_timestamp(NOW - dt.timedelta(hours=25))
         expired["validation"]["evidence_expires_at"] = rs.format_timestamp(NOW - dt.timedelta(hours=1))
-        bad_bindings.append(("expired_evidence", expired, NOW))
-        old_db = copy.deepcopy(binding)
-        old_db["validation"]["database_last_modified"] = rs.format_timestamp(NOW - dt.timedelta(days=8))
-        bad_bindings.append(("old_db", old_db, NOW))
+        bad_bindings.append(("expired_evidence", expired, NOW, DEFAULT_DB_MODIFIED))
         future_db = copy.deepcopy(binding)
         future_db["validation"]["database_last_modified"] = rs.format_timestamp(NOW + dt.timedelta(seconds=1))
-        bad_bindings.append(("future_db", future_db, NOW))
-        for label, candidate, when in bad_bindings:
+        bad_bindings.append(("future_db", future_db, NOW, DEFAULT_DB_MODIFIED))
+        for label, candidate, when, live_modified in bad_bindings:
             with self.subTest(label=label), self.assertRaises(rs.PublicationEligibilityError):
-                rs.verify_validation_publication_freshness(candidate, now_fn=lambda when=when: when)
+                rs.verify_validation_publication_freshness(
+                    candidate,
+                    database_metadata_fetcher=FakeDatabaseMetadataFetcher(live_modified),
+                    now_fn=lambda when=when: when,
+                )
+        live_mismatch = FakeDatabaseMetadataFetcher(
+            rs.format_timestamp(NOW - dt.timedelta(days=1))
+        )
+        with self.assertRaisesRegex(
+            rs.PublicationEligibilityError, "does not match validation-bound database timestamp"
+        ):
+            rs.verify_validation_publication_freshness(
+                binding,
+                database_metadata_fetcher=live_mismatch,
+                now_fn=lambda: NOW,
+            )
+        fetch_failure = FakeDatabaseMetadataFetcher(
+            responses=[rs.DatabaseFailure("live metadata unavailable\ncontrol")]
+        )
+        with self.assertRaises(rs.PublicationEligibilityError) as caught:
+            rs.verify_validation_publication_freshness(
+                binding,
+                database_metadata_fetcher=fetch_failure,
+                now_fn=lambda: NOW,
+            )
+        self.assertIn("live canonical vulnerability database metadata check failed", str(caught.exception))
+        self.assertNotIn("\n", str(caught.exception))
         # Artifact metadata expiration fails before any mutation.
         routes = copy.deepcopy(fixture["client"].routes)
         routes["/repos/loxley/aerolatch/actions/artifacts/555"]["expired"] = True
@@ -3078,6 +3637,124 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(result["state"], rs.PUBLICATION_STATE_FAILED_BEFORE_REMOTE)
         self.assertEqual(client.mutations, [])
+
+    def test_publication_allows_old_database_metadata_with_live_match_and_warning(self):
+        old_modified = rs.format_timestamp(NOW - dt.timedelta(days=8))
+        with tempfile.TemporaryDirectory() as tmp_text:
+            fixture = build_publication_fixture(Path(tmp_text), db_modified=old_modified)
+            binding = fixture["binding_bundle"]["binding"]
+            self.assertTrue(fixture["validation_manifest"]["binary_scan"]["database_validation"]["age_warning"])
+            self.assertEqual(
+                fixture["validation_manifest"]["binary_scan"]["database_validation"]["warnings"],
+                [rs.DATABASE_AGE_WARNING_MESSAGE],
+            )
+            fetcher = FakeDatabaseMetadataFetcher(old_modified)
+            freshness = rs.verify_validation_publication_freshness(
+                binding,
+                database_metadata_fetcher=fetcher,
+                now_fn=lambda: NOW,
+            )
+            self.assertTrue(freshness["database_age_warning"])
+            self.assertEqual(freshness["canonical_database_metadata"]["modified"], old_modified)
+            client = self._fresh_client(fixture)
+            code, result = self._run_publish(
+                fixture,
+                client=client,
+                database_metadata_fetcher=FakeDatabaseMetadataFetcher(old_modified),
+            )
+            self.assertEqual(code, 0, result)
+            self.assertEqual(result["state"], rs.PUBLICATION_STATE_PUBLISHED_VERIFIED)
+
+    def test_publication_rechecks_refetch_metadata_and_fail_closed_before_mutation(self):
+        fixture = build_publication_fixture(self.root)
+        advanced = rs.format_timestamp(NOW - dt.timedelta(days=1))
+        for label, responses, expected_error in (
+            (
+                "advance_on_recheck",
+                [DEFAULT_DB_MODIFIED, advanced],
+                "does not match validation-bound database timestamp",
+            ),
+            (
+                "fetch_failure_on_recheck",
+                [DEFAULT_DB_MODIFIED, rs.DatabaseFailure("live metadata unavailable")],
+                "live canonical vulnerability database metadata check failed",
+            ),
+        ):
+            with self.subTest(label=label):
+                fetcher = FakeDatabaseMetadataFetcher(responses=responses)
+                client = PublicationFakeClient(
+                    copy.deepcopy(fixture["client"].routes),
+                    dict(fixture["client"].artifacts or {}),
+                )
+                code, result = self._run_publish(
+                    fixture,
+                    client=client,
+                    database_metadata_fetcher=fetcher,
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(result["state"], rs.PUBLICATION_STATE_FAILED_BEFORE_REMOTE)
+                self.assertFalse(result["published"])
+                self.assertIn(expected_error, result["error"])
+                self.assertEqual(client.mutations, [])
+                self.assertEqual(len(fetcher.calls), 2)
+
+    def test_freshness_verifier_requires_bound_manifest_metadata_evidence(self):
+        fixture = build_publication_fixture(self.root)
+        binding = fixture["binding_bundle"]["binding"]
+
+        def set_post_as_pre(candidate):
+            validation = candidate["validation"]
+            post = validation["database_metadata"]["post_scan"]
+            validation["database_metadata"]["pre_scan"] = post
+            validation["database_metadata"]["post_scan"] = {
+                "status": "UNAVAILABLE",
+                "database": rs.CANONICAL_DATABASE,
+                "metadata_url": rs.CANONICAL_DATABASE_METADATA_URL,
+                "modified": None,
+                "observed_at": None,
+                "error": "swapped post observation",
+            }
+
+        cases = (
+            ("missing_metadata", lambda c: c["validation"].pop("database_metadata")),
+            (
+                "wrong_metadata_url",
+                lambda c: c["validation"]["database_metadata"].__setitem__(
+                    "metadata_url", "https://example.invalid/index/db.json"
+                ),
+            ),
+            (
+                "consistency_failed",
+                lambda c: c["validation"]["database_metadata"]["consistency"].__setitem__(
+                    "status", "FAIL"
+                ),
+            ),
+            (
+                "consistency_transition",
+                lambda c: c["validation"]["database_metadata"]["consistency"].__setitem__(
+                    "transition", "advanced"
+                ),
+            ),
+            (
+                "bound_timestamp_mismatch",
+                lambda c: c["validation"].__setitem__(
+                    "database_last_modified", rs.format_timestamp(NOW - dt.timedelta(seconds=1))
+                ),
+            ),
+            ("swapped_post_unavailable", set_post_as_pre),
+        )
+        for label, mutate in cases:
+            with self.subTest(label=label):
+                candidate = copy.deepcopy(binding)
+                mutate(candidate)
+                fetcher = FakeDatabaseMetadataFetcher(fixture["db_modified"])
+                with self.assertRaises(rs.PublicationEligibilityError):
+                    rs.verify_validation_publication_freshness(
+                        candidate,
+                        database_metadata_fetcher=fetcher,
+                        now_fn=lambda: NOW,
+                    )
+                self.assertEqual(fetcher.calls, [])
 
     def test_publication_happy_path_stable_and_prerelease(self):
         for version, prerelease, expected_latest in (
@@ -3093,6 +3770,7 @@ class PublicationTests(unittest.TestCase):
                 self.assertTrue(result["published"])
                 self.assertFalse(result["reconciled"])
                 self.assertIsNone(result["failure_code"])
+                self.assertEqual(len(fixture["publication_database_metadata_fetcher"].calls), 11)
                 self.assertEqual(result["release"]["prerelease"], prerelease)
                 self.assertEqual(result["release"]["make_latest"], not prerelease)
                 mutation_names = [name for name, _ in client.mutations]
@@ -3475,6 +4153,7 @@ class EvidenceReportTests(unittest.TestCase):
                     run_id=123456,
                     run_attempt=1,
                     scanner=str(fixture["scanner"]),
+                    database_metadata_fetcher=fixture["database_metadata_fetcher"],
                     now_fn=lambda: NOW,
                 )
             self.assertEqual(code, 0)
@@ -3483,6 +4162,12 @@ class EvidenceReportTests(unittest.TestCase):
             self.assertIn("unavailable when null", report)
             self.assertIn("seven days", report)
             self.assertIn("24 hours", report)
+            self.assertIn("live canonical index/db.json metadata", report)
+            self.assertIn("metadata consistency, not cryptographic database/scanner integrity", report)
+            self.assertIn("no unknown vulnerabilities exist", report)
+            self.assertIn("Canonical metadata consistency: status=<code>PASS</code>", report)
+            self.assertIn("Pre-scan canonical metadata", report)
+            self.assertIn("Post-scan canonical metadata", report)
             self.assertIn("Existing published v0.6.0 binaries are not remediated", report)
             self.assertIn("Validation-only", report)
         finally:

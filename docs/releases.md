@@ -380,11 +380,29 @@ historical releases remain mutable.
   call-graph reachability. PASS requires exit 0, complete valid protocol,
   expected config/SBOM, zero findings, no unexpected stderr and bounded
   execution; protocol/execution/database/binary findings are distinguished.
-  Database identity must be `https://vuln.go.dev`, modification timestamps must
-  be identical valid UTC across all six scans, not future-dated and no older
-  than 7 days at validation completion. Candidate findings are never described as
-  source-call-graph reachable. `govulncheck` JSON has no terminal record, so
-  valid-prefix truncation remains a residual documented limitation.
+  Database identity must be `https://vuln.go.dev` and all six scans must report
+  identical valid UTC, non-future modification timestamps. Scanner timestamps
+  are checked against canonical `https://vuln.go.dev/index/db.json` metadata
+  using a stdlib-only HTTPS fetch with certificate verification, exact HTTP 200,
+  no redirects or credentials, bounded timeout and response size, and strict
+  JSON containing only `modified`. Every fetch sends
+  `Cache-Control: no-cache, no-store` and `Pragma: no-cache` plus a unique
+  cache-busting query nonce so shared GCS/CDN caching is revalidated rather
+  than trusted; the nonce
+  is ephemeral and excluded from canonical database identity and retained
+  evidence. Optional pre-scan metadata is recorded as unavailable/malformed
+  without blocking when post-scan metadata matches. Required post-scan metadata
+  must equal the common six-scanner timestamp; metadata fetch, JSON, schema or
+  equality failure fails `FAIL_DATABASE` and requires fresh validation. If both
+  pre- and post-scan observations are valid, pre newer than post is rejected as
+  rollback, and pre older than post passes only when all six scanners match
+  post-scan metadata (never when they match only pre-scan metadata). Metadata
+  older than seven days is retained as a warning only, not a hard failure.
+  Timestamp equality is metadata consistency, not cryptographic integrity of
+  the database or scanners and not proof that no unknown vulnerabilities exist.
+  Candidate findings are never described as source-call-graph reachable.
+  `govulncheck` JSON has no terminal record, so valid-prefix truncation remains
+  a residual documented limitation.
 - **Evidence, preflight retention, summaries and freshness.** Preflight uploads
   exact `release-preflight.json` as a 7-day `release-preflight` artifact. The
   validation job verifies that exact artifact by ID/digest and includes exact
@@ -392,13 +410,16 @@ historical releases remain mutable.
   `preflight_evidence` in the validation manifest; publication rejects older
   manifests lacking mandatory preflight evidence. The validation manifest
   records build/source/run bindings, archive/member/executable hashes, seven
-  prospective asset hashes, scanner metadata, all six target results, completion
-  timestamp and 24-hour maximum future publication evidence age. Raw JSON,
-  stderr, per-target summaries, sanitized `report.md`, retained preflight JSON
-  and manifest are uploaded on success/failure (`if: always()`, retention 90
-  days, `if-no-files-found: error`). A bounded sanitized `GITHUB_STEP_SUMMARY`
-  reports overall result, source/artifact identities, manifest hashes, six-target
-  results, database freshness and expiration; untrusted scanner/changelog/remote
+  prospective asset hashes, scanner metadata, all six target results, canonical
+  database metadata pre-scan/post-scan observations and consistency/transition
+  evidence, warning-only seven-day age metadata, completion timestamp and
+  24-hour maximum future publication evidence age. Raw JSON, stderr, per-target
+  summaries, sanitized `report.md`, retained preflight JSON and manifest are
+  uploaded on success/failure (`if: always()`, retention 90 days,
+  `if-no-files-found: error`). A bounded sanitized `GITHUB_STEP_SUMMARY`
+  reports overall result, source/artifact identities, manifest hashes,
+  six-target results, canonical metadata consistency/pre/post observations,
+  database age warning state and expiration; untrusted scanner/changelog/remote
   API text is not rendered unsanitized. Exact main/CI/CodeQL eligibility is
   rechecked before success.
 - **Read-only prepare binding.** The `prepare` job independently downloads and
@@ -407,9 +428,21 @@ historical releases remain mutable.
   identity/run/attempt 1, source commit/tree, release tag/version/title/
   prerelease/latest semantics, production CI/CodeQL IDs, artifact IDs/digests/
   sizes and manifest hashes, validated release-notes hash, validation
-  completion/expiration, canonical DB identity/timestamp and exact seven asset
+  completion/expiration, canonical DB identity/timestamp with bound pre-scan,
+  post-scan and consistency metadata evidence, and exact seven asset
   names/sizes/hashes. It writes the digest to a sanitized maintainer summary and
   output only; no mutation or environment reference.
+- **Publication database revalidation.** Every publication freshness check and
+  recheck refetches canonical `https://vuln.go.dev/index/db.json` with the same
+  HTTPS verification, exact-status, no-redirect/no-credential, bounded,
+  strict-JSON and cache-bypassing headers/nonce semantics. Live metadata must
+  equal the validation-bound `database_last_modified` and the bound manifest
+  pre-scan/post-scan consistency evidence must verify coherently; metadata fetch
+  failure, schema failure or timestamp mismatch fails closed before remote
+  mutation or stops remaining unuploaded assets, requiring fresh validation.
+  Database age older than seven days is warning-only at publication too.
+  Timestamp equality remains metadata consistency, not cryptographic database
+  or scanner integrity and not proof that unknown vulnerabilities are absent.
 - **Privileged publication environment and approval contract.** The active
   `publish` job verifies exact environment ID/name (`release-publish`,
   `31557730650`), reviewer `loxley`/`837283`, `prevent_self_review=false`,
