@@ -3657,13 +3657,40 @@ class PublicationTests(unittest.TestCase):
             self.assertTrue(freshness["database_age_warning"])
             self.assertEqual(freshness["canonical_database_metadata"]["modified"], old_modified)
             client = self._fresh_client(fixture)
-            code, result = self._run_publish(
-                fixture,
-                client=client,
-                database_metadata_fetcher=FakeDatabaseMetadataFetcher(old_modified),
-            )
+            summary_path = Path(tmp_text) / "publish-summary.md"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary_path)}, clear=False):
+                code, result = self._run_publish(
+                    fixture,
+                    client=client,
+                    database_metadata_fetcher=FakeDatabaseMetadataFetcher(old_modified),
+                )
             self.assertEqual(code, 0, result)
             self.assertEqual(result["state"], rs.PUBLICATION_STATE_PUBLISHED_VERIFIED)
+            self.assertTrue(result["database_age_warning"])
+            self.assertEqual(result["database_age_warning_message"], rs.DATABASE_AGE_WARNING_MESSAGE)
+            retained = result["database_freshness"]
+            self.assertEqual(retained["checked_at"], rs.format_timestamp(NOW))
+            self.assertEqual(retained["validation_age_seconds"], 0.0)
+            self.assertEqual(
+                retained["evidence_expires_at"],
+                rs.format_timestamp(NOW + dt.timedelta(seconds=rs.MAX_PUBLICATION_EVIDENCE_AGE_SECONDS)),
+            )
+            self.assertEqual(
+                retained["database_age_seconds"],
+                (NOW - dt.datetime(2026, 12, 12, 23, 0, 0, tzinfo=dt.timezone.utc)).total_seconds(),
+            )
+            self.assertTrue(retained["database_age_warning"])
+            self.assertEqual(
+                retained["database_age_warning_threshold_seconds"],
+                rs.DATABASE_AGE_WARNING_SECONDS,
+            )
+            self.assertEqual(retained["canonical_database_metadata"]["modified"], old_modified)
+            summary = summary_path.read_text(encoding="utf-8")
+            markdown = rs.publication_result_summary_markdown(result)
+            for output in (summary, markdown):
+                self.assertIn("## Release publication result", output)
+                self.assertIn("- Database age warning:", output)
+                self.assertIn(rs.md_plain(rs.DATABASE_AGE_WARNING_MESSAGE), output)
 
     def test_publication_rechecks_refetch_metadata_and_fail_closed_before_mutation(self):
         fixture = build_publication_fixture(self.root)
@@ -3697,6 +3724,61 @@ class PublicationTests(unittest.TestCase):
                 self.assertIn(expected_error, result["error"])
                 self.assertEqual(client.mutations, [])
                 self.assertEqual(len(fetcher.calls), 2)
+                self.assertFalse(result["database_age_warning"])
+                self.assertIsNone(result["database_age_warning_message"])
+                self.assertEqual(
+                    result["database_freshness"]["canonical_database_metadata"]["modified"],
+                    DEFAULT_DB_MODIFIED,
+                )
+                self.assertEqual(result["database_freshness"]["checked_at"], rs.format_timestamp(NOW))
+
+    def test_publication_retains_latest_successful_database_freshness_across_rechecks(self):
+        fixture = build_publication_fixture(self.root)
+        original = rs.verify_validation_publication_freshness
+        observed: list[dict[str, object]] = []
+        clock = {"calls": 0}
+
+        def advancing_now():
+            clock["calls"] += 1
+            return NOW + dt.timedelta(seconds=clock["calls"])
+
+        def tracking_freshness(binding, **kwargs):
+            value = original(binding, **kwargs)
+            observed.append(copy.deepcopy(value))
+            return value
+
+        with mock.patch.object(rs, "verify_validation_publication_freshness", side_effect=tracking_freshness):
+            code, result = self._run_publish(fixture, now_fn=advancing_now)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(len(observed), 11)
+        self.assertEqual(result["database_freshness"], observed[-1])
+        self.assertNotEqual(observed[0]["checked_at"], observed[-1]["checked_at"])
+        self.assertGreater(str(observed[-1]["checked_at"]), str(observed[0]["checked_at"]))
+        self.assertFalse(result["database_freshness"]["database_age_warning"])
+        self.assertFalse(result["database_age_warning"])
+        self.assertIsNone(result["database_age_warning_message"])
+
+    def test_publication_tampered_database_metadata_evidence_fails_closed(self):
+        mutations = (
+            ("missing_metadata", lambda m: m.pop("database_metadata", None)),
+            (
+                "warning_state_tamper",
+                lambda m: m["binary_scan"]["database_validation"].__setitem__("age_warning", True),
+            ),
+        )
+        for label, mutate in mutations:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp_text:
+                fixture = build_publication_fixture(Path(tmp_text))
+                updated = self._rewrite_validation_zip(fixture, mutate)
+                client = self._fresh_client(fixture)
+                code, result = self._run_publish(fixture, client=client, **updated)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["state"], rs.PUBLICATION_STATE_FAILED_BEFORE_REMOTE)
+                self.assertFalse(result["published"])
+                self.assertEqual(client.mutations, [])
+                self.assertIsNone(result["database_freshness"])
+                self.assertFalse(result["database_age_warning"])
+                self.assertIsNone(result["database_age_warning_message"])
 
     def test_freshness_verifier_requires_bound_manifest_metadata_evidence(self):
         fixture = build_publication_fixture(self.root)
@@ -3764,13 +3846,30 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp_text:
                 fixture = build_publication_fixture(Path(tmp_text), version=version)
                 client = self._fresh_client(fixture)
-                code, result = self._run_publish(fixture, client=client)
+                summary_path = Path(tmp_text) / "publish-summary.md"
+                with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary_path)}, clear=False):
+                    code, result = self._run_publish(fixture, client=client)
                 self.assertEqual(code, 0, result)
                 self.assertEqual(result["state"], rs.PUBLICATION_STATE_PUBLISHED_VERIFIED)
                 self.assertTrue(result["published"])
                 self.assertFalse(result["reconciled"])
                 self.assertIsNone(result["failure_code"])
                 self.assertEqual(len(fixture["publication_database_metadata_fetcher"].calls), 11)
+                self.assertFalse(result["database_age_warning"])
+                self.assertIsNone(result["database_age_warning_message"])
+                self.assertFalse(result["database_freshness"]["database_age_warning"])
+                self.assertEqual(
+                    result["database_freshness"]["database_age_warning_threshold_seconds"],
+                    rs.DATABASE_AGE_WARNING_SECONDS,
+                )
+                self.assertEqual(
+                    result["database_freshness"]["canonical_database_metadata"]["modified"],
+                    DEFAULT_DB_MODIFIED,
+                )
+                summary = summary_path.read_text(encoding="utf-8")
+                self.assertIn("## Release publication result", summary)
+                self.assertNotIn("Database age warning", summary)
+                self.assertNotIn("older than seven days", summary)
                 self.assertEqual(result["release"]["prerelease"], prerelease)
                 self.assertEqual(result["release"]["make_latest"], not prerelease)
                 mutation_names = [name for name, _ in client.mutations]
@@ -3856,6 +3955,143 @@ class PublicationTests(unittest.TestCase):
                     (rs.PUBLICATION_STATE_FAILED_BEFORE_REMOTE, rs.PUBLICATION_STATE_OUTCOME_UNKNOWN),
                 )
                 self.assertEqual(client.mutations, [])
+                if label in {"binding_mismatch", "stale_evidence", "environment_drift", "artifact_metadata_tamper"}:
+                    self.assertIsNone(result["database_freshness"])
+                else:
+                    self.assertIsNotNone(result["database_freshness"])
+                    self.assertEqual(result["database_freshness"]["checked_at"], rs.format_timestamp(NOW))
+                self.assertFalse(result["database_age_warning"])
+                self.assertIsNone(result["database_age_warning_message"])
+
+    def test_publication_summary_sanitizes_database_warning_and_omits_when_false(self):
+        base = {
+            "state": rs.PUBLICATION_STATE_PUBLISHED_VERIFIED,
+            "published": True,
+            "reconciled": True,
+            "failure_code": None,
+            "error": None,
+            "release": {"tag": "v0.7.0"},
+            "source": {"commit_sha": "a" * 40},
+            "release_id": 9001,
+            "mutations_attempted": [],
+        }
+        warning_result = {
+            **base,
+            "database_age_warning": True,
+            "database_age_warning_message": "older\n<script>alert(1)</script> | `x`",
+            "database_freshness": {"database_age_warning": True},
+        }
+        markdown = rs.publication_result_summary_markdown(warning_result)
+        self.assertIn("- Database age warning:", markdown)
+        self.assertNotIn("<script>", markdown)
+        self.assertNotIn("\n<script>", markdown)
+        self.assertIn("&#92;n", markdown)
+        self.assertIn("&#124;", markdown)
+        freshness_only = {
+            **base,
+            "database_age_warning": False,
+            "database_age_warning_message": None,
+            "database_freshness": {"database_age_warning": True},
+        }
+        fallback = rs.publication_result_summary_markdown(freshness_only)
+        self.assertIn(rs.md_plain(rs.DATABASE_AGE_WARNING_MESSAGE), fallback)
+        no_warning = {
+            **base,
+            "database_age_warning": False,
+            "database_age_warning_message": "stale warning must not render",
+            "database_freshness": {"database_age_warning": False},
+        }
+        clean = rs.publication_result_summary_markdown(no_warning)
+        self.assertNotIn("Database age warning", clean)
+        self.assertNotIn("stale warning", clean)
+        self.assertNotIn("older than seven days", clean)
+
+    def test_cli_publish_outputs_database_age_warning_only_when_active(self):
+        argv = [
+            "publish",
+            "--version",
+            "v0.7.0",
+            "--source-commit",
+            "a" * 40,
+            "--source-tree",
+            "b" * 40,
+            "--run-id",
+            "123456",
+            "--run-attempt",
+            "1",
+            "--preflight-artifact-id",
+            "444",
+            "--preflight-artifact-digest",
+            "sha256:" + "1" * 64,
+            "--preflight-manifest-sha256",
+            "2" * 64,
+            "--build-artifact-id",
+            "555",
+            "--build-artifact-digest",
+            "sha256:" + "3" * 64,
+            "--build-manifest-sha256",
+            "4" * 64,
+            "--validation-artifact-id",
+            "666",
+            "--validation-artifact-digest",
+            "sha256:" + "5" * 64,
+            "--validation-manifest-sha256",
+            "6" * 64,
+            "--authorization-binding-sha256",
+            "7" * 64,
+            "--expected-ci-run-id",
+            "50678407170",
+            "--expected-ci-run-attempt",
+            "1",
+            "--expected-codeql-run-id",
+            "50678407154",
+            "--expected-codeql-analysis-id",
+            "2448411699",
+            "--source-root",
+            str(self.root),
+        ]
+        base_result = {
+            "state": rs.PUBLICATION_STATE_PUBLISHED_VERIFIED,
+            "published": True,
+            "reconciled": True,
+            "failure_code": None,
+            "error": None,
+            "release": {"tag": "v0.7.0"},
+            "release_id": 9001,
+            "database_freshness": {"database_age_warning": True},
+            "database_age_warning": True,
+            "database_age_warning_message": rs.DATABASE_AGE_WARNING_MESSAGE,
+        }
+        for label, warning_active, output in (
+            ("warning", True, base_result),
+            (
+                "fresh",
+                False,
+                {
+                    **base_result,
+                    "database_freshness": {"database_age_warning": False},
+                    "database_age_warning": False,
+                    "database_age_warning_message": None,
+                },
+            ),
+        ):
+            with self.subTest(label=label):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with mock.patch.object(rs, "_build_client_from_env", return_value=mock.Mock()), mock.patch.object(
+                    rs, "publish_release_artifact", return_value=(0, output)
+                ), mock.patch.object(sys, "stdout", stdout), mock.patch.object(sys, "stderr", stderr):
+                    code = rs.main(argv)
+                self.assertEqual(code, 0)
+                self.assertIn("Release publication verified:", stdout.getvalue())
+                if warning_active:
+                    self.assertIn(
+                        f"WARNING [release-security] {rs.DATABASE_AGE_WARNING_MESSAGE}",
+                        stdout.getvalue(),
+                    )
+                else:
+                    self.assertNotIn("WARNING [release-security]", stdout.getvalue())
+                    self.assertNotIn("older than seven days", stdout.getvalue())
+                self.assertEqual(stderr.getvalue(), "")
 
     def test_publication_upload_url_redirect_and_credential_safety(self):
         release_id = 9001

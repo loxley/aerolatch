@@ -5892,6 +5892,19 @@ def _verify_published_release_state(
     }
 
 
+def _publication_database_age_warning(result: Mapping[str, Any]) -> str | None:
+    freshness = result.get("database_freshness")
+    warning_active = result.get("database_age_warning") is True or (
+        isinstance(freshness, Mapping) and freshness.get("database_age_warning") is True
+    )
+    if not warning_active:
+        return None
+    message = result.get("database_age_warning_message")
+    if not isinstance(message, str) or not message:
+        message = DATABASE_AGE_WARNING_MESSAGE
+    return safe_text(message, MAX_DIAGNOSTIC_CHARS)
+
+
 def publication_result_summary_markdown(result: Mapping[str, Any]) -> str:
     lines = [
         "## Release publication result",
@@ -5905,6 +5918,9 @@ def publication_result_summary_markdown(result: Mapping[str, Any]) -> str:
         f"- Release ID: {md_code(result.get('release_id', 'unknown'))}",
         f"- Mutations attempted: {md_code(', '.join(result.get('mutations_attempted', [])) or 'none')}",
     ]
+    warning = _publication_database_age_warning(result)
+    if warning is not None:
+        lines.append(f"- Database age warning: {md_plain(warning)}")
     if result.get("error"):
         lines.append(f"- Error: {md_plain(result['error'])}")
     if result.get("observed_remote_state"):
@@ -5941,6 +5957,9 @@ def _publication_result_base(*, semver: SemVer, source_commit: str, source_tree:
         "observed_remote_state": {},
         "release_id": None,
         "checked_at": None,
+        "database_freshness": None,
+        "database_age_warning": False,
+        "database_age_warning_message": None,
     }
 
 
@@ -5996,6 +6015,22 @@ def publish_release_artifact(
         assets = _fetch_all_release_assets(client_obj, release_id)
         _verify_asset_inventory(assets, bundle["binding"]["assets"])
 
+    def verify_database_freshness(binding_obj: Mapping[str, Any]) -> dict[str, Any]:
+        freshness = verify_validation_publication_freshness(
+            binding_obj,
+            database_metadata_fetcher=database_metadata_fetcher,
+            now_fn=now_fn,
+        )
+        result["database_freshness"] = freshness
+        age_warning = freshness.get("database_age_warning") is True
+        result["database_age_warning"] = age_warning
+        result["database_age_warning_message"] = (
+            safe_text(DATABASE_AGE_WARNING_MESSAGE, MAX_DIAGNOSTIC_CHARS)
+            if age_warning
+            else None
+        )
+        return freshness
+
     try:
         environment = verify_publication_environment(
             client, run_id=run_id, run_attempt=run_attempt, expected_environment_id=env_id, now_fn=now_fn
@@ -6029,11 +6064,7 @@ def publish_release_artifact(
         assets = bundle["binding"]["assets"]
         release_notes_text = bundle["release_notes"]
         title = semver.title
-        verify_validation_publication_freshness(
-            binding,
-            database_metadata_fetcher=database_metadata_fetcher,
-            now_fn=now_fn,
-        )
+        verify_database_freshness(binding)
         verify_publication_repository_eligibility(
             client,
             source_commit=source_commit,
@@ -6089,11 +6120,7 @@ def publish_release_artifact(
             verify_publication_environment(
                 client, run_id=run_id, run_attempt=run_attempt, expected_environment_id=env_id, now_fn=now_fn
             )
-        verify_validation_publication_freshness(
-            binding,
-            database_metadata_fetcher=database_metadata_fetcher,
-            now_fn=now_fn,
-        )
+        verify_database_freshness(binding)
         verify_publication_repository_eligibility(
             client,
             source_commit=source_commit,
@@ -6293,11 +6320,7 @@ def publish_release_artifact(
             if asset_index == 0:
                 recheck_full(expected_tag_present=True, own_release_id=release_id, include_environment=False)
             else:
-                verify_validation_publication_freshness(
-                    binding,
-                    database_metadata_fetcher=database_metadata_fetcher,
-                    now_fn=now_fn,
-                )
+                verify_database_freshness(binding)
                 verify_publication_repository_eligibility(
                     client,
                     source_commit=source_commit,
@@ -6948,6 +6971,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             if getattr(args, "output", None):
                 with contextlib.suppress(Exception):
                     write_json(Path(args.output).resolve(), result)
+            warning = _publication_database_age_warning(result)
+            if warning is not None:
+                print(f"WARNING [release-security] {warning}")
             if code == 0:
                 print(
                     f"Release publication verified: state={result['state']} release_id={result.get('release_id')} "
