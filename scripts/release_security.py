@@ -19,12 +19,15 @@ import datetime as dt
 import functools
 import hashlib
 import html
+import http.client
 import io
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -60,6 +63,10 @@ GORELEASER_BUILD_COMMAND = (
 GOVULNCHECK_VERSION = "v1.11.0"
 GOVULNCHECK_PROTOCOL_VERSION = "v1.0.0"
 CANONICAL_DATABASE = "https://vuln.go.dev"
+CANONICAL_DATABASE_METADATA_URL = "https://vuln.go.dev/index/db.json"
+DATABASE_METADATA_NONCE_PARAM = "nonce"
+DATABASE_METADATA_TIMEOUT_SECONDS = 10.0
+MAX_DATABASE_METADATA_BYTES = 1024
 DEFAULT_VALIDATION_OUTPUT_DIR_NAME = "release-validation"
 BUILD_ARTIFACT_NAME = "release-build"
 VALIDATION_ARTIFACT_NAME = "release-validation"
@@ -78,7 +85,11 @@ PUBLICATION_UPLOAD_HOST = "uploads.github.com"
 MAX_PREFLIGHT_ARTIFACT_BYTES = 2 * 1024 * 1024
 MAX_PUBLICATION_API_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_UPLOAD_URL_CHARS = 2048
-MAX_DB_AGE_SECONDS = 7 * 24 * 60 * 60
+DATABASE_AGE_WARNING_SECONDS = 7 * 24 * 60 * 60
+DATABASE_AGE_WARNING_MESSAGE = (
+    "vulnerability database metadata is older than seven days (warning only; "
+    "scanner/live canonical metadata consistency is authoritative)"
+)
 MAX_PUBLICATION_EVIDENCE_AGE_SECONDS = 24 * 60 * 60
 MAX_OUTER_ZIP_BYTES = 64 * 1024 * 1024
 MAX_OUTER_EXTRACTED_BYTES = 128 * 1024 * 1024
@@ -851,6 +862,372 @@ def _require_sha(value: object, name: str, error_type: type[ReleaseSecurityError
     if not isinstance(value, str) or not SHA_RE.fullmatch(value):
         raise error_type(f"{name} must be a lowercase 40-character SHA")
     return value
+
+
+class _RejectDatabaseMetadataRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise DatabaseFailure(f"canonical vulnerability database metadata redirect rejected: HTTP {code}")
+
+
+def canonical_database_metadata_request_url(nonce: str) -> str:
+    if not isinstance(nonce, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", nonce):
+        raise DatabaseFailure("canonical vulnerability database metadata nonce is invalid")
+    parsed = urllib.parse.urlsplit(CANONICAL_DATABASE_METADATA_URL)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "vuln.go.dev"
+        or parsed.port not in (None, 443)
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path != "/index/db.json"
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise DatabaseFailure("canonical vulnerability database metadata URL is invalid")
+    return urllib.parse.urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            urllib.parse.urlencode({DATABASE_METADATA_NONCE_PARAM: nonce}),
+            "",
+        )
+    )
+
+
+def _sanitize_database_metadata_error(exc: object, request_url: str, nonce: str) -> str:
+    message = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+    message = message.replace(request_url, CANONICAL_DATABASE_METADATA_URL)
+    if nonce:
+        message = message.replace(nonce, "[redacted-nonce]")
+    return message
+
+
+def fetch_canonical_database_metadata(
+    *,
+    now_fn: Callable[[], dt.datetime] = utcnow,
+    nonce_fn: Callable[[], str] = lambda: secrets.token_hex(16),
+    opener: Any | None = None,
+) -> dict[str, Any]:
+    """Fetch strict canonical vuln.go.dev metadata with cache-bypassing requests.
+
+    vuln.go.dev is served through GCS/CDN caching that may advertise
+    ``Cache-Control: public, max-age=3600``. To avoid observing a cached
+    object, every request sends ``Cache-Control: no-cache, no-store`` and
+    ``Pragma: no-cache`` and adds a unique nonce query parameter. The nonce is
+    ephemeral and is never treated as part of canonical database identity.
+    Transport uses HTTPS with certificate verification, rejects redirects and
+    non-200 responses, sends no credentials, and bounds timeout/response size.
+    """
+    nonce = nonce_fn()
+    request_url = canonical_database_metadata_request_url(nonce)
+    headers = {
+        "Accept": "application/json",
+        "Cache-Control": "no-cache, no-store",
+        "Pragma": "no-cache",
+        "User-Agent": "aerolatch-release-security",
+    }
+    request = urllib.request.Request(request_url, headers=headers, method="GET")
+    if opener is None:
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+            _RejectDatabaseMetadataRedirectHandler(),
+        )
+    try:
+        with opener.open(request, timeout=DATABASE_METADATA_TIMEOUT_SECONDS) as response:
+            status = getattr(response, "status", None)
+            if status is None:
+                getcode = getattr(response, "getcode", None)
+                status = getcode() if callable(getcode) else None
+            if status != 200:
+                raise DatabaseFailure(f"canonical vulnerability database metadata HTTP status {safe_text(status, 40)}")
+            final_url = response.geturl() if hasattr(response, "geturl") else request_url
+            if final_url != request_url:
+                raise DatabaseFailure("canonical vulnerability database metadata response URL mismatch")
+            raw = response.read(MAX_DATABASE_METADATA_BYTES + 1)
+            if len(raw) > MAX_DATABASE_METADATA_BYTES:
+                raise DatabaseFailure("canonical vulnerability database metadata response exceeds size limit")
+    except DatabaseFailure:
+        raise
+    except urllib.error.HTTPError as exc:
+        with contextlib.suppress(Exception):
+            exc.close()
+        raise DatabaseFailure(f"canonical vulnerability database metadata HTTP {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+        raise DatabaseFailure(
+            "canonical vulnerability database metadata request failed: "
+            + _sanitize_database_metadata_error(exc, request_url, nonce)
+        ) from exc
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise DatabaseFailure("canonical vulnerability database metadata is not UTF-8") from exc
+    payload = strict_json_loads(text, DatabaseFailure)
+    if not isinstance(payload, dict) or set(payload) != {"modified"}:
+        raise DatabaseFailure("canonical vulnerability database metadata must contain exactly the modified field")
+    modified_text = payload.get("modified")
+    modified = parse_utc_timestamp(modified_text, "modified", DatabaseFailure)
+    observed = now_fn()
+    if not isinstance(observed, dt.datetime) or observed.tzinfo is None:
+        raise DatabaseFailure("canonical vulnerability database metadata observation clock is invalid")
+    observed = observed.astimezone(dt.timezone.utc)
+    if modified > observed:
+        raise DatabaseFailure("canonical vulnerability database metadata modified timestamp is future-dated")
+    return {
+        "database": CANONICAL_DATABASE,
+        "metadata_url": CANONICAL_DATABASE_METADATA_URL,
+        "modified": modified_text,
+        "observed_at": format_timestamp(observed),
+    }
+
+
+def _normalize_database_metadata_observation(
+    observation: object, *, error_type: type[ReleaseSecurityError] = DatabaseFailure
+) -> dict[str, Any]:
+    if not isinstance(observation, dict) or set(observation) != {
+        "database",
+        "metadata_url",
+        "modified",
+        "observed_at",
+    }:
+        raise error_type("canonical vulnerability database metadata observation has unexpected fields")
+    if (
+        observation.get("database") != CANONICAL_DATABASE
+        or observation.get("metadata_url") != CANONICAL_DATABASE_METADATA_URL
+    ):
+        raise error_type("canonical vulnerability database metadata observation identity mismatch")
+    modified = parse_utc_timestamp(observation.get("modified"), "modified", error_type)
+    observed = parse_utc_timestamp(observation.get("observed_at"), "observed_at", error_type)
+    if modified > observed:
+        raise error_type("canonical vulnerability database metadata modified timestamp is future-dated")
+    return {
+        "status": "PASS",
+        "database": CANONICAL_DATABASE,
+        "metadata_url": CANONICAL_DATABASE_METADATA_URL,
+        "modified": observation["modified"],
+        "observed_at": observation["observed_at"],
+        "error": None,
+    }
+
+
+def _database_metadata_failure_observation(status: str, message: str) -> dict[str, Any]:
+    return {
+        "status": status,
+        "database": CANONICAL_DATABASE,
+        "metadata_url": CANONICAL_DATABASE_METADATA_URL,
+        "modified": None,
+        "observed_at": None,
+        "error": safe_text(message, MAX_DIAGNOSTIC_CHARS),
+    }
+
+
+def _capture_database_metadata_observation(
+    fetcher: Callable[..., Mapping[str, Any]],
+    *,
+    now_fn: Callable[[], dt.datetime],
+    failure_status: str,
+) -> tuple[dict[str, Any], str | None]:
+    try:
+        raw = fetcher(now_fn=now_fn)
+        return _normalize_database_metadata_observation(raw), None
+    except Exception as exc:
+        message = safe_text(exc, MAX_DIAGNOSTIC_CHARS)
+        return _database_metadata_failure_observation(failure_status, message), message
+
+
+def _database_metadata_consistency(
+    *,
+    scanner_last_modified: str | None,
+    pre_scan: Mapping[str, Any],
+    post_scan: Mapping[str, Any],
+) -> dict[str, Any]:
+    errors: list[str] = []
+    pre_status = str(pre_scan.get("status", "UNAVAILABLE"))
+    post_status = str(post_scan.get("status", "FAIL"))
+    pre_modified = pre_scan.get("modified") if pre_status == "PASS" else None
+    post_modified = post_scan.get("modified") if post_status == "PASS" else None
+    scanner_matches = False
+    transition = "post_scan_failed"
+    if post_status != "PASS":
+        detail = post_scan.get("error")
+        message = "required post-scan canonical vulnerability database metadata observation failed"
+        if isinstance(detail, str) and detail:
+            message = f"{message}: {safe_text(detail, MAX_DIAGNOSTIC_CHARS)}"
+        errors.append(message)
+    elif scanner_last_modified is None:
+        errors.append("scanner database modification timestamp is unavailable or inconsistent")
+        transition = "scanner_unavailable"
+    else:
+        try:
+            scanner_dt = parse_utc_timestamp(scanner_last_modified, "db_last_modified", DatabaseFailure)
+            post_dt = parse_utc_timestamp(post_modified, "modified", DatabaseFailure)
+        except ReleaseSecurityError as exc:
+            errors.append(safe_text(exc, MAX_DIAGNOSTIC_CHARS))
+            transition = "invalid_timestamp"
+        else:
+            scanner_matches = scanner_dt == post_dt
+            if not scanner_matches:
+                errors.append(
+                    "scanner database modification timestamp does not match live canonical vulnerability database metadata"
+                )
+            if pre_status == "PASS":
+                try:
+                    pre_dt = parse_utc_timestamp(pre_modified, "modified", DatabaseFailure)
+                except ReleaseSecurityError as exc:
+                    errors.append(f"pre-scan canonical metadata observation is invalid: {safe_text(exc)}")
+                    transition = "invalid_pre_scan_timestamp"
+                else:
+                    if pre_dt > post_dt:
+                        transition = "rollback"
+                        errors.append("pre-scan canonical metadata timestamp is newer than post-scan metadata")
+                    elif pre_dt < post_dt:
+                        transition = "advanced"
+                    else:
+                        transition = "unchanged"
+            elif pre_status == "UNAVAILABLE":
+                transition = "unavailable"
+            else:
+                transition = "invalid_pre_scan_status"
+                errors.append("pre-scan canonical metadata observation has an invalid status")
+    return {
+        "status": "PASS" if not errors else "FAIL",
+        "errors": errors,
+        "scanner_last_modified": scanner_last_modified,
+        "canonical_last_modified": post_modified,
+        "scanner_matches_canonical": scanner_matches,
+        "pre_scan_status": pre_status,
+        "pre_scan_modified": pre_modified,
+        "post_scan_status": post_status,
+        "post_scan_modified": post_modified,
+        "transition": transition,
+    }
+
+
+def _verify_database_metadata_observation(
+    observation: object,
+    *,
+    role: str,
+    allowed_statuses: set[str],
+    error_type: type[ReleaseSecurityError],
+) -> tuple[dict[str, Any], dt.datetime | None]:
+    data = _require_mapping(observation, f"{role} canonical metadata observation", error_type)
+    if set(data) != {"status", "database", "metadata_url", "modified", "observed_at", "error"}:
+        raise error_type(f"{role} canonical metadata observation schema mismatch")
+    status = data.get("status")
+    if status not in allowed_statuses:
+        raise error_type(f"{role} canonical metadata observation status mismatch")
+    if data.get("database") != CANONICAL_DATABASE or data.get("metadata_url") != CANONICAL_DATABASE_METADATA_URL:
+        raise error_type(f"{role} canonical metadata observation identity mismatch")
+    if status == "PASS":
+        modified = parse_utc_timestamp(data.get("modified"), f"{role}.modified", error_type)
+        observed = parse_utc_timestamp(data.get("observed_at"), f"{role}.observed_at", error_type)
+        if modified > observed:
+            raise error_type(f"{role} canonical metadata modified timestamp is future-dated")
+        if data.get("error") is not None:
+            raise error_type(f"{role} canonical metadata observation success contains an error")
+        return data, modified
+    if data.get("modified") is not None or data.get("observed_at") is not None:
+        raise error_type(f"{role} unavailable canonical metadata observation has timestamps")
+    error = data.get("error")
+    if not isinstance(error, str) or not error:
+        raise error_type(f"{role} unavailable canonical metadata observation lacks diagnostics")
+    return data, None
+
+
+def _verify_database_metadata_evidence(
+    evidence: object,
+    *,
+    database_last_modified: str | None,
+    error_type: type[ReleaseSecurityError],
+) -> dict[str, Any]:
+    data = _require_mapping(evidence, "validation database_metadata evidence", error_type)
+    if set(data) != {"database", "metadata_url", "pre_scan", "post_scan", "consistency"}:
+        raise error_type("validation database_metadata evidence schema mismatch")
+    if data.get("database") != CANONICAL_DATABASE or data.get("metadata_url") != CANONICAL_DATABASE_METADATA_URL:
+        raise error_type("validation database_metadata evidence identity mismatch")
+    pre, pre_modified = _verify_database_metadata_observation(
+        data.get("pre_scan"), role="pre-scan", allowed_statuses={"PASS", "UNAVAILABLE"}, error_type=error_type
+    )
+    post, post_modified = _verify_database_metadata_observation(
+        data.get("post_scan"), role="post-scan", allowed_statuses={"PASS"}, error_type=error_type
+    )
+    assert post_modified is not None
+    consistency = _require_mapping(data.get("consistency"), "validation database_metadata consistency", error_type)
+    expected_keys = {
+        "status",
+        "errors",
+        "scanner_last_modified",
+        "canonical_last_modified",
+        "scanner_matches_canonical",
+        "pre_scan_status",
+        "pre_scan_modified",
+        "post_scan_status",
+        "post_scan_modified",
+        "transition",
+    }
+    if set(consistency) != expected_keys:
+        raise error_type("validation database_metadata consistency schema mismatch")
+    if consistency.get("status") != "PASS" or consistency.get("errors") != []:
+        raise error_type("validation database_metadata consistency is not PASS")
+    if not isinstance(database_last_modified, str):
+        raise error_type("validation database_last_modified must be a timestamp")
+    bound_db = parse_utc_timestamp(database_last_modified, "database_last_modified", error_type)
+    scanner_modified = parse_utc_timestamp(
+        consistency.get("scanner_last_modified"), "database_metadata.consistency.scanner_last_modified", error_type
+    )
+    if bound_db != post_modified or scanner_modified != post_modified:
+        raise error_type("validation database metadata timestamps do not match")
+    if consistency.get("canonical_last_modified") != post["modified"]:
+        raise error_type("validation canonical metadata timestamp mismatch")
+    if consistency.get("scanner_matches_canonical") is not True:
+        raise error_type("validation scanner/canonical metadata match evidence missing")
+    if consistency.get("pre_scan_status") != pre["status"] or consistency.get("pre_scan_modified") != pre["modified"]:
+        raise error_type("validation pre-scan canonical metadata evidence mismatch")
+    if consistency.get("post_scan_status") != post["status"] or consistency.get("post_scan_modified") != post["modified"]:
+        raise error_type("validation post-scan canonical metadata evidence mismatch")
+    if pre["status"] == "UNAVAILABLE":
+        if consistency.get("transition") != "unavailable":
+            raise error_type("validation pre-scan unavailable transition mismatch")
+    else:
+        assert pre_modified is not None
+        if pre_modified > post_modified:
+            raise error_type("validation pre-scan canonical metadata is newer than post-scan metadata")
+        expected_transition = "unchanged" if pre_modified == post_modified else "advanced"
+        if consistency.get("transition") != expected_transition:
+            raise error_type("validation canonical metadata transition mismatch")
+    return data
+
+
+def _record_database_age_warning(manifest: dict[str, Any], completion_stamp: str) -> None:
+    binary_scan = manifest.get("binary_scan")
+    if not isinstance(binary_scan, dict):
+        return
+    db_validation = binary_scan.get("database_validation")
+    if not isinstance(db_validation, dict):
+        return
+    warnings = db_validation.get("warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+        db_validation["warnings"] = warnings
+    db_validation["age_warning_threshold_seconds"] = DATABASE_AGE_WARNING_SECONDS
+    age_seconds: int | None = None
+    age_warning = False
+    db_value = binary_scan.get("database_last_modified")
+    if isinstance(db_value, str):
+        try:
+            db_dt = parse_utc_timestamp(db_value, "database_last_modified", DatabaseFailure)
+            completion_dt = parse_utc_timestamp(completion_stamp, "completion_timestamp", DatabaseFailure)
+        except DatabaseFailure:
+            pass
+        else:
+            seconds = int((completion_dt - db_dt).total_seconds())
+            if seconds >= 0:
+                age_seconds = seconds
+                age_warning = seconds > DATABASE_AGE_WARNING_SECONDS
+    db_validation["age_seconds"] = age_seconds
+    db_validation["age_warning"] = age_warning
+    if age_warning and DATABASE_AGE_WARNING_MESSAGE not in warnings:
+        warnings.append(DATABASE_AGE_WARNING_MESSAGE)
 
 
 def verify_repository(client: Any) -> dict[str, Any]:
@@ -3056,12 +3433,20 @@ def _validation_report(manifest: Mapping[str, Any]) -> str:
     lines.extend(["", "## Binary vulnerability scan", ""])
     binary_scan = manifest.get("binary_scan") or {}
     if binary_scan.get("targets"):
+        db_metadata = manifest.get("database_metadata") or {}
+        pre_metadata = db_metadata.get("pre_scan") or {}
+        post_metadata = db_metadata.get("post_scan") or {}
+        metadata_consistency = db_metadata.get("consistency") or {}
         lines.extend(
             [
                 f"- Scanner: {md_code(binary_scan.get('scanner_name'))} {md_code(binary_scan.get('scanner_version'))}",
                 f"- Protocol: {md_code(binary_scan.get('protocol_version'))}",
                 f"- Database: {md_code(binary_scan.get('database'))}",
                 f"- Database modified: {md_code(binary_scan.get('database_last_modified'))}",
+                f"- Canonical database metadata URL: {md_code(db_metadata.get('metadata_url'))}",
+                f"- Pre-scan canonical metadata: status={md_code(pre_metadata.get('status'))} modified={md_code(pre_metadata.get('modified'))} error={md_plain(pre_metadata.get('error'))}",
+                f"- Post-scan canonical metadata: status={md_code(post_metadata.get('status'))} modified={md_code(post_metadata.get('modified'))} error={md_plain(post_metadata.get('error'))}",
+                f"- Canonical metadata consistency: status={md_code(metadata_consistency.get('status'))} transition={md_code(metadata_consistency.get('transition'))}",
                 f"- Overall binary scan status: {md_code(binary_scan.get('overall_status'))}",
                 f"- Database validation: {md_code((binary_scan.get('database_validation') or {}).get('status'))}",
                 "",
@@ -3084,6 +3469,8 @@ def _validation_report(manifest: Mapping[str, Any]) -> str:
             )
         for db_message in (binary_scan.get("database_validation") or {}).get("errors", []):
             lines.append(f"- Database validation error: {md_plain(db_message)}")
+        for warning in (binary_scan.get("database_validation") or {}).get("warnings", []):
+            lines.append(f"- Database validation warning: {md_plain(warning)}")
         for target in binary_scan["targets"]:
             for message in target.get("validation_errors", []):
                 lines.append(f"- {md_code(target.get('target'))} validation error: {md_plain(message)}")
@@ -3110,7 +3497,7 @@ def _validation_report(manifest: Mapping[str, Any]) -> str:
             "- govulncheck binary JSON has no terminal record; complete JSON parsing to EOF and process checks cannot eliminate every valid-prefix truncation risk.",
             "- The release version is verified from GoReleaser build metadata, archive names, checksums, and the build manifest; byte-string presence alone is not proof of runtime version.",
             "- Existing published v0.6.0 binaries are not remediated by this validation workflow.",
-            "- The vulnerability database must be canonical vuln.go.dev and no older than seven days at validation completion; validation evidence expires 24 hours after completion.",
+            "- The vulnerability database must be canonical vuln.go.dev; all six scanner timestamps must equal live canonical index/db.json metadata at post-scan, and publication rechecks refetch that metadata. Metadata older than seven days is warning-only. Timestamp equality is metadata consistency, not cryptographic database/scanner integrity or proof that no unknown vulnerabilities exist; validation evidence expires 24 hours after completion.",
         ]
     )
     return "\n".join(lines) + "\n"
@@ -3175,6 +3562,13 @@ def _initial_validation_manifest(
         "eligibility": {},
         "archive_validation": [],
         "binary_scan": {},
+        "database_metadata": {
+            "database": CANONICAL_DATABASE,
+            "metadata_url": CANONICAL_DATABASE_METADATA_URL,
+            "pre_scan": None,
+            "post_scan": None,
+            "consistency": None,
+        },
         "validated_assets": [],
         "source_assets": [],
         "release_version_evidence": {
@@ -3205,7 +3599,9 @@ def _initial_validation_manifest(
                 "scanner_stdout_bytes": MAX_SCANNER_STDOUT_BYTES,
                 "scanner_stderr_bytes": MAX_SCANNER_STDERR_BYTES,
                 "scanner_timeout_seconds": SCANNER_TIMEOUT_SECONDS,
-                "database_max_age_seconds": MAX_DB_AGE_SECONDS,
+                "database_age_warning_seconds": DATABASE_AGE_WARNING_SECONDS,
+                "database_metadata_timeout_seconds": DATABASE_METADATA_TIMEOUT_SECONDS,
+                "database_metadata_max_bytes": MAX_DATABASE_METADATA_BYTES,
                 "validation_output_bytes": MAX_VALIDATION_OUTPUT_BYTES,
             },
         },
@@ -3259,10 +3655,16 @@ def validate_release_artifact(
     preflight_artifact_digest: str | None = None,
     preflight_manifest_sha256: str | None = None,
     scanner: str = "govulncheck",
+    database_metadata_fetcher: Callable[..., Mapping[str, Any]] | None = None,
     now_fn: Callable[[], dt.datetime] = utcnow,
 ) -> tuple[int, dict[str, Any]]:
     output_dir.mkdir(parents=True, exist_ok=True)
     semver = parse_semver(version)
+    metadata_fetcher = (
+        fetch_canonical_database_metadata
+        if database_metadata_fetcher is None
+        else database_metadata_fetcher
+    )
     preflight_values = (preflight_artifact_id, preflight_artifact_digest, preflight_manifest_sha256)
     if any(value is not None for value in preflight_values) and not all(value is not None for value in preflight_values):
         raise ArtifactError("preflight evidence binding requires artifact ID, digest, and manifest SHA-256 together")
@@ -3554,6 +3956,16 @@ def validate_release_artifact(
             manifest["archive_validation"] = archive_rows
             manifest["validated_assets"] = sorted(validated_assets, key=lambda item: item["name"])
 
+            # Retain optional pre-scan metadata for rollback/transition auditability;
+            # required post-scan equality remains authoritative and non-blocking for
+            # unavailable/malformed pre-scan observations.
+            pre_scan_metadata, _ = _capture_database_metadata_observation(
+                metadata_fetcher,
+                now_fn=now_fn,
+                failure_status="UNAVAILABLE",
+            )
+            manifest["database_metadata"]["pre_scan"] = pre_scan_metadata
+
             scan_results: list[TargetScanResult] = []
             for target in TARGET_OBJECTS:
                 executable_path, build_info = executables[target.stem]
@@ -3575,6 +3987,12 @@ def validate_release_artifact(
             if actual_order != expected_order:
                 raise ProtocolError("scan target set/order mismatch")
             scanner_results = [_sanitized_scan_result(item) for item in scan_results]
+            post_scan_metadata, _ = _capture_database_metadata_observation(
+                metadata_fetcher,
+                now_fn=now_fn,
+                failure_status="FAIL",
+            )
+            manifest["database_metadata"]["post_scan"] = post_scan_metadata
             target_statuses = [item.status for item in scan_results]
             overall_scan_status = "PASS"
             db_values: list[str] = []
@@ -3594,6 +4012,15 @@ def validate_release_artifact(
             scanner_execution_or_protocol_failure = any(
                 status in ("FAIL_PROTOCOL", "FAIL_EXECUTION", "FAIL_DATABASE") for status in target_statuses
             )
+            scanner_last_modified_candidate = (
+                db_values[0] if len(db_values) == 6 and len(set(db_values)) == 1 else None
+            )
+            metadata_consistency = _database_metadata_consistency(
+                scanner_last_modified=scanner_last_modified_candidate,
+                pre_scan=pre_scan_metadata,
+                post_scan=post_scan_metadata,
+            )
+            manifest["database_metadata"]["consistency"] = metadata_consistency
             if len(db_values) != 6:
                 if scanner_execution_or_protocol_failure:
                     db_validation["status"] = "NOT_EVALUATED"
@@ -3615,9 +4042,11 @@ def validate_release_artifact(
                     if parsed_db > final_scan_time:
                         db_configs_valid = False
                         db_validation["errors"].append("database modification timestamp is in the future")
-                    if (final_scan_time - parsed_db).total_seconds() > MAX_DB_AGE_SECONDS:
-                        db_configs_valid = False
-                        db_validation["errors"].append("vulnerability database is older than seven days")
+            if not scanner_execution_or_protocol_failure and metadata_consistency["status"] != "PASS":
+                db_configs_valid = False
+                for consistency_error in metadata_consistency["errors"]:
+                    if consistency_error not in db_validation["errors"]:
+                        db_validation["errors"].append(consistency_error)
             if not db_configs_valid and not scanner_execution_or_protocol_failure:
                 db_validation["status"] = "FAIL"
                 if overall_scan_status == "PASS":
@@ -3625,7 +4054,7 @@ def validate_release_artifact(
                 failures.append("FAIL_DATABASE")
             elif db_configs_valid and scanner_execution_or_protocol_failure and len(db_values) == 6:
                 # Individual scan failure classification remains authoritative; DB metadata
-                # was consistent/fresh where available.
+                # was consistent where available.
                 pass
             if len(set(db_values)) > 1 or (not db_configs_valid and not scanner_execution_or_protocol_failure):
                 if "FAIL_DATABASE" not in failures and "FAIL_DATABASE" in target_statuses:
@@ -3709,8 +4138,6 @@ def validate_release_artifact(
                 completion_db_issue = None
                 if parsed_db_completion > completion_time:
                     completion_db_issue = "database modification timestamp is in the future at validation completion"
-                elif (completion_time - parsed_db_completion).total_seconds() > MAX_DB_AGE_SECONDS:
-                    completion_db_issue = "vulnerability database is older than seven days at validation completion"
                 if completion_db_issue is not None:
                     db_validation["status"] = "FAIL"
                     db_validation["errors"].append(completion_db_issue)
@@ -3731,6 +4158,7 @@ def validate_release_artifact(
         manifest["validation"]["evidence_expires_at"] = format_timestamp(
             completion + dt.timedelta(seconds=MAX_PUBLICATION_EVIDENCE_AGE_SECONDS)
         )
+        _record_database_age_warning(manifest, manifest["validation"]["completion_timestamp"])
         manifest["validation"]["failure_codes"] = sorted(set(failures))
         manifest["validation"]["status"] = "PASS" if not failures else "FAIL"
     write_validation_evidence(output_dir, manifest)
@@ -4152,6 +4580,10 @@ def validation_summary_markdown(manifest: Mapping[str, Any]) -> str:
     else:
         lines.append("- Not available due to earlier failure.")
     db_validation = binary_scan.get("database_validation") if isinstance(binary_scan.get("database_validation"), dict) else {}
+    db_metadata = manifest.get("database_metadata") if isinstance(manifest.get("database_metadata"), dict) else {}
+    pre_metadata = db_metadata.get("pre_scan") if isinstance(db_metadata.get("pre_scan"), dict) else {}
+    post_metadata = db_metadata.get("post_scan") if isinstance(db_metadata.get("post_scan"), dict) else {}
+    metadata_consistency = db_metadata.get("consistency") if isinstance(db_metadata.get("consistency"), dict) else {}
     db_age_text = "unknown"
     with contextlib.suppress(Exception):
         completion_dt = parse_utc_timestamp(
@@ -4171,7 +4603,12 @@ def validation_summary_markdown(manifest: Mapping[str, Any]) -> str:
             f"- Database modified: {md_code(binary_scan.get('database_last_modified', 'unknown'))}",
             f"- Database age at validation completion: {md_code(db_age_text)}",
             f"- Database validation: {md_code(db_validation.get('status', 'unknown'))}",
-            f"- Database max age: {md_code(MAX_DB_AGE_SECONDS)} seconds",
+            f"- Canonical metadata URL: {md_code(db_metadata.get('metadata_url', 'unknown'))}",
+            f"- Pre-scan canonical metadata: status={md_code(pre_metadata.get('status', 'unknown'))}; modified={md_code(pre_metadata.get('modified'))}; error={md_plain(pre_metadata.get('error'))}",
+            f"- Post-scan canonical metadata: status={md_code(post_metadata.get('status', 'unknown'))}; modified={md_code(post_metadata.get('modified'))}; error={md_plain(post_metadata.get('error'))}",
+            f"- Canonical metadata consistency: status={md_code(metadata_consistency.get('status', 'unknown'))}; transition={md_code(metadata_consistency.get('transition', 'unknown'))}",
+            f"- Database age warning threshold: {md_code(DATABASE_AGE_WARNING_SECONDS)} seconds (warning only)",
+            f"- Database age warning: {md_code(db_validation.get('age_warning', 'unknown'))}",
             f"- Validation max age: {md_code(MAX_PUBLICATION_EVIDENCE_AGE_SECONDS)} seconds",
         ]
     )
@@ -4432,6 +4869,30 @@ def _verify_validation_manifest_for_publication(
     db_validation = _require_mapping(binary_scan.get("database_validation"), "validation database_validation", ArtifactError)
     if db_validation.get("status") != "PASS" or db_validation.get("errors") != []:
         raise ArtifactError("validation database validation is not PASS")
+    if db_validation.get("age_warning_threshold_seconds") != DATABASE_AGE_WARNING_SECONDS:
+        raise ArtifactError("validation database age warning threshold mismatch")
+    warnings = db_validation.get("warnings")
+    if not isinstance(warnings, list) or not all(isinstance(item, str) for item in warnings):
+        raise ArtifactError("validation database warnings are invalid")
+    age_seconds = db_validation.get("age_seconds")
+    expected_age_seconds = int((completion - db_modified).total_seconds())
+    if (
+        type(age_seconds) is not int
+        or expected_age_seconds < 0
+        or age_seconds != expected_age_seconds
+    ):
+        raise ArtifactError("validation database age metadata mismatch")
+    expected_age_warning = expected_age_seconds > DATABASE_AGE_WARNING_SECONDS
+    if db_validation.get("age_warning") is not expected_age_warning:
+        raise ArtifactError("validation database age warning state mismatch")
+    expected_warnings = [DATABASE_AGE_WARNING_MESSAGE] if expected_age_warning else []
+    if warnings != expected_warnings:
+        raise ArtifactError("validation database warning evidence mismatch")
+    _verify_database_metadata_evidence(
+        data.get("database_metadata"),
+        database_last_modified=binary_scan.get("database_last_modified"),
+        error_type=ArtifactError,
+    )
     targets = binary_scan.get("targets")
     if not isinstance(targets, list) or len(targets) != len(TARGET_OBJECTS):
         raise ArtifactError("validation binary scan target inventory mismatch")
@@ -4753,6 +5214,7 @@ def verify_publication_inputs(
                 "evidence_expires_at": validation_manifest_data["validation"]["evidence_expires_at"],
                 "database": CANONICAL_DATABASE,
                 "database_last_modified": validation_manifest_data["binary_scan"]["database_last_modified"],
+                "database_metadata": validation_manifest_data["database_metadata"],
             },
             "expected_evidence": {
                 "ci_run_id": expected_ci_run_id,
@@ -5007,8 +5469,16 @@ def verify_publication_environment(
     }
 
 
-def verify_validation_publication_freshness(binding: Mapping[str, Any], *, now_fn: Callable[[], dt.datetime] = utcnow) -> dict[str, Any]:
+def verify_validation_publication_freshness(
+    binding: Mapping[str, Any],
+    *,
+    database_metadata_fetcher: Callable[..., Mapping[str, Any]] | None = None,
+    now_fn: Callable[[], dt.datetime] = utcnow,
+) -> dict[str, Any]:
     now = now_fn()
+    if not isinstance(now, dt.datetime) or now.tzinfo is None:
+        raise PublicationEligibilityError("publication freshness clock is invalid")
+    now = now.astimezone(dt.timezone.utc)
     validation = _require_mapping(binding.get("validation"), "publication validation binding", PublicationEligibilityError)
     completion = parse_utc_timestamp(
         validation.get("completion_timestamp"), "validation completion_timestamp", PublicationEligibilityError
@@ -5028,14 +5498,47 @@ def verify_validation_publication_freshness(binding: Mapping[str, Any], *, now_f
         raise PublicationEligibilityError("validation evidence is older than 24 hours")
     if db_modified > now:
         raise PublicationEligibilityError("vulnerability database modification timestamp is future-dated")
+    _verify_database_metadata_evidence(
+        validation.get("database_metadata"),
+        database_last_modified=validation.get("database_last_modified"),
+        error_type=PublicationEligibilityError,
+    )
+    fetcher = (
+        fetch_canonical_database_metadata
+        if database_metadata_fetcher is None
+        else database_metadata_fetcher
+    )
+    live_observation, live_error = _capture_database_metadata_observation(
+        fetcher,
+        now_fn=now_fn,
+        failure_status="FAIL",
+    )
+    if live_error is not None or live_observation.get("status") != "PASS":
+        detail = live_observation.get("error") or live_error or "unknown failure"
+        raise PublicationEligibilityError(
+            safe_text(
+                f"live canonical vulnerability database metadata check failed: {detail}",
+                MAX_DIAGNOSTIC_CHARS,
+            )
+        )
+    live_modified = parse_utc_timestamp(
+        live_observation.get("modified"),
+        "live canonical vulnerability database modified",
+        PublicationEligibilityError,
+    )
+    if live_modified != db_modified:
+        raise PublicationEligibilityError(
+            "live canonical vulnerability database metadata does not match validation-bound database timestamp"
+        )
     db_age = (now - db_modified).total_seconds()
-    if db_age > MAX_DB_AGE_SECONDS:
-        raise PublicationEligibilityError("vulnerability database is older than seven days at publication time")
     return {
         "checked_at": format_timestamp(now),
         "validation_age_seconds": validation_age,
         "evidence_expires_at": format_timestamp(expires),
         "database_age_seconds": db_age,
+        "database_age_warning": db_age > DATABASE_AGE_WARNING_SECONDS,
+        "database_age_warning_threshold_seconds": DATABASE_AGE_WARNING_SECONDS,
+        "canonical_database_metadata": live_observation,
     }
 
 
@@ -5389,6 +5892,19 @@ def _verify_published_release_state(
     }
 
 
+def _publication_database_age_warning(result: Mapping[str, Any]) -> str | None:
+    freshness = result.get("database_freshness")
+    warning_active = result.get("database_age_warning") is True or (
+        isinstance(freshness, Mapping) and freshness.get("database_age_warning") is True
+    )
+    if not warning_active:
+        return None
+    message = result.get("database_age_warning_message")
+    if not isinstance(message, str) or not message:
+        message = DATABASE_AGE_WARNING_MESSAGE
+    return safe_text(message, MAX_DIAGNOSTIC_CHARS)
+
+
 def publication_result_summary_markdown(result: Mapping[str, Any]) -> str:
     lines = [
         "## Release publication result",
@@ -5402,6 +5918,9 @@ def publication_result_summary_markdown(result: Mapping[str, Any]) -> str:
         f"- Release ID: {md_code(result.get('release_id', 'unknown'))}",
         f"- Mutations attempted: {md_code(', '.join(result.get('mutations_attempted', [])) or 'none')}",
     ]
+    warning = _publication_database_age_warning(result)
+    if warning is not None:
+        lines.append(f"- Database age warning: {md_plain(warning)}")
     if result.get("error"):
         lines.append(f"- Error: {md_plain(result['error'])}")
     if result.get("observed_remote_state"):
@@ -5438,6 +5957,9 @@ def _publication_result_base(*, semver: SemVer, source_commit: str, source_tree:
         "observed_remote_state": {},
         "release_id": None,
         "checked_at": None,
+        "database_freshness": None,
+        "database_age_warning": False,
+        "database_age_warning_message": None,
     }
 
 
@@ -5464,6 +5986,7 @@ def publish_release_artifact(
     expected_ci_run_attempt: int,
     expected_codeql_run_id: int,
     expected_codeql_analysis_id: int,
+    database_metadata_fetcher: Callable[..., Mapping[str, Any]] | None = None,
     now_fn: Callable[[], dt.datetime] = utcnow,
 ) -> tuple[int, dict[str, Any]]:
     env_id = require_publication_activation()
@@ -5491,6 +6014,22 @@ def publish_release_artifact(
     def assert_no_unexpected_assets(client_obj: Any, release_id: int) -> None:
         assets = _fetch_all_release_assets(client_obj, release_id)
         _verify_asset_inventory(assets, bundle["binding"]["assets"])
+
+    def verify_database_freshness(binding_obj: Mapping[str, Any]) -> dict[str, Any]:
+        freshness = verify_validation_publication_freshness(
+            binding_obj,
+            database_metadata_fetcher=database_metadata_fetcher,
+            now_fn=now_fn,
+        )
+        result["database_freshness"] = freshness
+        age_warning = freshness.get("database_age_warning") is True
+        result["database_age_warning"] = age_warning
+        result["database_age_warning_message"] = (
+            safe_text(DATABASE_AGE_WARNING_MESSAGE, MAX_DIAGNOSTIC_CHARS)
+            if age_warning
+            else None
+        )
+        return freshness
 
     try:
         environment = verify_publication_environment(
@@ -5525,7 +6064,7 @@ def publish_release_artifact(
         assets = bundle["binding"]["assets"]
         release_notes_text = bundle["release_notes"]
         title = semver.title
-        verify_validation_publication_freshness(binding, now_fn=now_fn)
+        verify_database_freshness(binding)
         verify_publication_repository_eligibility(
             client,
             source_commit=source_commit,
@@ -5581,7 +6120,7 @@ def publish_release_artifact(
             verify_publication_environment(
                 client, run_id=run_id, run_attempt=run_attempt, expected_environment_id=env_id, now_fn=now_fn
             )
-        verify_validation_publication_freshness(binding, now_fn=now_fn)
+        verify_database_freshness(binding)
         verify_publication_repository_eligibility(
             client,
             source_commit=source_commit,
@@ -5781,7 +6320,7 @@ def publish_release_artifact(
             if asset_index == 0:
                 recheck_full(expected_tag_present=True, own_release_id=release_id, include_environment=False)
             else:
-                verify_validation_publication_freshness(binding, now_fn=now_fn)
+                verify_database_freshness(binding)
                 verify_publication_repository_eligibility(
                     client,
                     source_commit=source_commit,
@@ -6432,6 +6971,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             if getattr(args, "output", None):
                 with contextlib.suppress(Exception):
                     write_json(Path(args.output).resolve(), result)
+            warning = _publication_database_age_warning(result)
+            if warning is not None:
+                print(f"WARNING [release-security] {warning}")
             if code == 0:
                 print(
                     f"Release publication verified: state={result['state']} release_id={result.get('release_id')} "

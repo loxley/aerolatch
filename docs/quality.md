@@ -371,11 +371,22 @@ require replacement through a new validated release.
   establish source call-graph reachability. PASS requires exit 0, complete
   valid protocol, expected config/SBOM, zero findings, no unexpected stderr and
   bounded execution. Protocol, execution, database and binary-finding failures
-  are reported distinctly. Database identity must be
-  `https://vuln.go.dev`, with identical valid UTC modification timestamps across
-  all six scans, not future-dated and no older than 7 days at validation
-  completion. The scanner JSON stream has no terminal record, so valid-prefix
-  truncation remains a documented residual limitation.
+  are reported distinctly. Database identity must be `https://vuln.go.dev`, with
+  identical valid UTC non-future modification timestamps across all six scans
+  and equality to live canonical `https://vuln.go.dev/index/db.json` metadata
+  at post-scan validation. Metadata fetches use stdlib HTTPS certificate
+  verification, exact HTTP 200, no redirects or credentials, bounded timeout
+  and response size, strict JSON (`modified` only), and cache-revalidating
+  `Cache-Control: no-cache, no-store`/`Pragma: no-cache` headers plus a unique
+  ephemeral query nonce excluded from canonical identity and evidence. Optional
+  pre-scan metadata is recorded as unavailable/malformed without blocking when
+  post-scan matches; if both pre- and post-scan observations are valid, rollback
+  fails and advance passes only when all six scanners match post-scan. Metadata
+  fetch/JSON/schema/mismatch failure is `FAIL_DATABASE` requiring fresh
+  validation; age over seven days is warning-only. The scanner JSON stream has
+  no terminal record, so valid-prefix truncation remains a documented residual
+  limitation. Timestamp equality is metadata consistency, not cryptographic
+  database/scanner integrity or absence of unknown vulnerabilities.
 - **Evidence, preflight retention and freshness.** The preflight job uploads
   exact `release-preflight.json` as the 7-day `release-preflight` artifact. The
   validation job downloads that exact artifact by ID/digest, verifies its
@@ -384,16 +395,19 @@ require replacement through a new validated release.
   publication rejects older manifests lacking mandatory retained preflight
   evidence. The validation manifest binds artifact identity, build manifest,
   source/version/run, archive/member/executable hashes, seven prospective asset
-  hashes, scanner metadata and six target results, completion time and a
-  24-hour maximum future publication evidence age. Raw JSON, stderr, per-target
-  summaries, sanitized `report.md`, retained preflight evidence and manifest are
-  uploaded with `if: always()`/`if-no-files-found: error`, retention 90 days;
-  missing mandatory evidence or upload failure fails validation. The validation
-  job also writes a bounded sanitized `GITHUB_STEP_SUMMARY` with overall result,
-  source identity, artifact/manifest identities, six-target results, database
-  freshness and evidence expiration; untrusted scanner output, changelog text
-  and remote API messages are not rendered unsanitized. Exact main and
-  CI/CodeQL eligibility are rechecked before successful completion.
+  hashes, scanner metadata and six target results, canonical database metadata
+  pre-scan/post-scan observations and consistency/transition evidence,
+  warning-only seven-day age metadata, completion time and a 24-hour maximum
+  future publication evidence age. Raw JSON, stderr, per-target summaries,
+  sanitized `report.md`, retained preflight evidence and manifest are uploaded
+  with `if: always()`/`if-no-files-found: error`, retention 90 days; missing
+  mandatory evidence or upload failure fails validation. The validation job
+  also writes a bounded sanitized `GITHUB_STEP_SUMMARY` with overall result,
+  source identity, artifact/manifest identities, six-target results, canonical
+  metadata consistency/pre/post observations, database age warning state and
+  evidence expiration; untrusted scanner output, changelog text and remote API
+  messages are not rendered unsanitized. Exact main and CI/CodeQL eligibility
+  are rechecked before successful completion.
 - **Prepare binding (read-only).** The `prepare` job downloads and independently
   verifies exact preflight/build/validation artifacts and manifests, then
   computes a canonical sorted-JSON SHA-256 publication authorization binding.
@@ -402,9 +416,10 @@ require replacement through a new validated release.
   CI and CodeQL run/analysis IDs, preflight/build/validation artifact IDs,
   digests, sizes and manifest hashes, validated release-notes hash, validation
   completion/expiration, canonical vulnerability database identity and
-  modification timestamp, and exact seven prospective asset names/sizes/hashes.
-  `prepare` writes the binding digest into a sanitized maintainer summary and
-  job output; it performs no mutation and has no environment reference.
+  modification timestamp with bound pre-scan/post-scan consistency metadata
+  evidence, and exact seven prospective asset names/sizes/hashes. `prepare`
+  writes the binding digest into a sanitized maintainer summary and job output;
+  it performs no mutation and has no environment reference.
 - **Privileged publication state machine.** The active `publish` job verifies
   exact environment identity (`release-publish`, committed numeric ID
   `31557730650`), reviewer `loxley` (User ID `837283`),
@@ -419,8 +434,11 @@ require replacement through a new validated release.
   v0.6.1 release in workflow run `50801603851`; failure/recovery paths remain
   covered by offline regression tests. It rechecks environment/approval,
   current main/tree, production CI/CodeQL, version/tag/release conflicts,
-  validation age `<=24h`, database age `<=7 days`, artifact non-expiration and
-  binding digest after approval and before mutation/final publication. Publication uses only the exact validated asset bytes: explicit
+  validation age `<=24h`, live canonical database metadata equality to the
+  validation-bound timestamp with bound pre/post/consistency evidence
+  (metadata fetch/schema/mismatch fails closed and requires fresh validation),
+  warning-only `>7 day` database age, artifact non-expiration and binding digest
+  after approval and before mutation/final publication. Publication uses only the exact validated asset bytes: explicit
   lightweight tag at exact source SHA, draft release with validated title/body/
   prerelease/`make_latest`, sequential seven-asset upload with exact size/state/
   `sha256:` digest verification, complete draft inventory verification, final
