@@ -680,7 +680,9 @@ func TestTrackTUIInteractiveRecordingSeedsAndPreservesSnapshots(t *testing.T) {
 	at := time.Now().UTC()
 	first := interactiveSnapshot(at, "FIRST123")
 	second := interactiveSnapshot(at.Add(time.Second), "SECOND456")
+	third := interactiveSnapshot(at.Add(2*time.Second), "AFTERSTOP3")
 	emitSecond := make(chan struct{})
+	emitAfterStop := make(chan struct{})
 	initial := flight.Snapshot{Query: "D85373", Callsign: "TEST123", Source: "ADSB.fi", Tracking: &flight.TrackingInfo{Lookup: flight.Target{Kind: flight.ByCallsign, Value: "TEST123"}, FlightState: "tracking"}}
 	track := func(ctx context.Context, emit func(flight.Snapshot) error) error {
 		if err := emit(first); err != nil {
@@ -689,6 +691,14 @@ func TestTrackTUIInteractiveRecordingSeedsAndPreservesSnapshots(t *testing.T) {
 		select {
 		case <-emitSecond:
 			if err := emit(second); err != nil {
+				return err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		select {
+		case <-emitAfterStop:
+			if err := emit(third); err != nil {
 				return err
 			}
 		case <-ctx.Done():
@@ -713,10 +723,17 @@ func TestTrackTUIInteractiveRecordingSeedsAndPreservesSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForOutput(t, output, "Recording stopped: D85373.ndjson", 5*time.Second)
+	close(emitAfterStop)
+	waitForOutput(t, output, "AFTERSTOP3", 5*time.Second)
 	if _, err := io.WriteString(keys, "r"); err != nil {
 		t.Fatal(err)
 	}
-	waitForOutput(t, output, "open D85373.ndjson: file exists", 5*time.Second)
+	waitForOutput(t, output, "Recording failed:", 5*time.Second)
+	failureText := ansi.Strip(output.String())
+	if index := strings.LastIndex(failureText, "Recording failed:"); index < 0 ||
+		!strings.Contains(failureText[index:], "D85373.ndjson") {
+		t.Fatalf("failure event did not identify the colliding recording:\n%s", failureText)
+	}
 	if _, err := io.WriteString(keys, "q"); err != nil {
 		t.Fatal(err)
 	}

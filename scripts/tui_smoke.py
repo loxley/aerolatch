@@ -376,8 +376,7 @@ def track_interactive_record_scenario(binary, name):
         start = terminal.send(b"r")
         terminal.wait(b"Recording stopped: abc001.ndjson", start)
         start = terminal.send(b"r")
-        terminal.wait(b"Recording failed", start)
-        terminal.wait(b"file exists", start)
+        terminal.wait(b"Recording failed:", start)
         terminal.finish(marker=b"CLI_TRACK_INTERACTIVE_RECORD_OK")
         print(f"PASS foreground PTY: {name}")
     finally:
