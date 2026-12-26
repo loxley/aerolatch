@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -295,8 +296,9 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		fmt.Fprintln(os.Stdout, "CLI_NEARBY_LIFECYCLE_OK")
 		return
 	}
+	webMode := mode == "nearby-cli-web"
 	swedavia := mode == "nearby-cli-swedavia" || mode == "nearby-cli-swedavia-slow" || mode == "nearby-cli-swedavia-off"
-	if mode != "nearby-cli" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && mode != "nearby-cli-record" && !swedavia {
+	if mode != "nearby-cli" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && mode != "nearby-cli-record" && !swedavia && !webMode {
 		t.Skip("PTY CLI smoke helper")
 	}
 	recordDir := ""
@@ -381,6 +383,35 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: headers, Request: r}, nil
 	})
+	var webMu sync.Mutex
+	var webURLs []string
+	var webErrors []error
+	if webMode {
+		originalOpener := openTrackLiveBrowser
+		t.Cleanup(func() { openTrackLiveBrowser = originalOpener })
+		openTrackLiveBrowser = func(ctx context.Context, rawURL string) error {
+			webMu.Lock()
+			prior := append([]string(nil), webURLs...)
+			webURLs = append(webURLs, rawURL)
+			webMu.Unlock()
+			var verifyErr error
+			for _, oldURL := range prior {
+				if verifyErr = waitNearbyServerClosed(ctx, oldURL); verifyErr != nil {
+					break
+				}
+			}
+			if verifyErr == nil {
+				verifyErr = waitNearbyLiveTelemetry(ctx, rawURL)
+			}
+			if verifyErr != nil {
+				webMu.Lock()
+				webErrors = append(webErrors, verifyErr)
+				webMu.Unlock()
+				return verifyErr
+			}
+			return nil
+		}
+	}
 	args := []string{"nearby", "--city", "Cambridge", "--tui"}
 	if mode == "nearby-cli-swedavia-off" {
 		args = append(args, "--swedavia", "off")
@@ -410,7 +441,12 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 	if mode == "nearby-cli-cooldown" {
 		wantAreas = 1
 	}
-	if counts["search"] != 1 || counts["area"] != wantAreas || counts["hex"] != cycles || counts["route"] > cycles || ((mode == "nearby-cli" || mode == "nearby-cli-record") && counts["route"] != cycles) {
+	expectedDetails := cycles
+	if webMode {
+		expectedDetails = 2
+	}
+	exactRoute := mode == "nearby-cli" || mode == "nearby-cli-record" || webMode
+	if counts["search"] != 1 || counts["area"] != wantAreas || counts["hex"] != expectedDetails || counts["route"] > expectedDetails || (exactRoute && counts["route"] != expectedDetails) {
 		t.Fatalf("incorrect location or navigation requests: %v", requests)
 	}
 	if mode == "nearby-cli-swedavia" && counts["airport"] != 2 {
@@ -481,7 +517,129 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		fmt.Fprintln(os.Stdout, "CLI_NEARBY_RECORD_OK")
 		return
 	}
+	if webMode {
+		webMu.Lock()
+		urls := append([]string(nil), webURLs...)
+		errs := append([]error(nil), webErrors...)
+		webMu.Unlock()
+		if len(errs) != 0 {
+			t.Fatalf("nearby detail web verification failed: %v", errs)
+		}
+		if len(urls) != 2 || urls[0] == urls[1] {
+			t.Fatalf("expected two distinct detail web URLs: %v", urls)
+		}
+		for _, rawURL := range urls {
+			if !strings.HasPrefix(rawURL, "http://127.0.0.1:") || len(liveCapabilityToken(rawURL)) != 43 {
+				t.Fatalf("invalid detail live URL: %q", rawURL)
+			}
+			closedCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			err := waitNearbyServerClosed(closedCtx, rawURL)
+			cancel()
+			if err != nil {
+				t.Fatalf("detail live server still open after %s: %v", rawURL, err)
+			}
+		}
+		fmt.Fprintln(os.Stdout, "CLI_NEARBY_WEB_OK")
+		return
+	}
 	fmt.Fprintln(os.Stdout, "CLI_NEARBY_LIFECYCLE_OK")
+}
+
+type nearbyWebTelemetry struct {
+	Callsign      string `json:"callsign"`
+	Hex           string `json:"hex"`
+	AltitudeText  string `json:"altitude_text"`
+	SpeedText     string `json:"speed_text"`
+	HeadingText   string `json:"heading_text"`
+	Position      string `json:"position"`
+	HasCurrentFix bool   `json:"has_current_fix"`
+}
+
+func waitNearbyLiveTelemetry(ctx context.Context, rawURL string) error {
+	requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, rawURL+"events", nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("open live SSE: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("live SSE status %d", response.StatusCode)
+	}
+	reader := bufio.NewReader(response.Body)
+	event, data := "", ""
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return fmt.Errorf("read live SSE: %w", err)
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if (event == "state" || event == "update") && data != "" {
+				var payload struct {
+					Schema    string             `json:"schema"`
+					Query     string             `json:"query"`
+					Callsign  string             `json:"callsign"`
+					Telemetry nearbyWebTelemetry `json:"telemetry"`
+				}
+				if err := json.Unmarshal([]byte(data), &payload); err == nil &&
+					payload.Schema == "aerolatch.track-live/v1" && payload.Query == "abc001" &&
+					strings.TrimSpace(payload.Callsign) == "TEST123" {
+					telemetry := payload.Telemetry
+					if telemetry.HasCurrentFix && strings.TrimSpace(telemetry.Callsign) == "TEST123" &&
+						telemetry.Hex == "abc001" && telemetry.AltitudeText == "8000 ft" &&
+						telemetry.SpeedText == "200 kt" && telemetry.HeadingText == "240°" &&
+						telemetry.Position == "60.01000, 18.00000" {
+						return nil
+					}
+				}
+			}
+			event, data = "", ""
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "event:"):
+			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			value := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if data != "" {
+				data += "\n"
+			}
+			data += value
+		}
+	}
+}
+
+func waitNearbyServerClosed(ctx context.Context, rawURL string) error {
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 200 * time.Millisecond}
+	for {
+		request, err := http.NewRequestWithContext(waitCtx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return err
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			if waitCtx.Err() != nil {
+				return fmt.Errorf("live server still open or timed out: %w", err)
+			}
+			return nil
+		}
+		_ = response.Body.Close()
+		timer := time.NewTimer(5 * time.Millisecond)
+		select {
+		case <-waitCtx.Done():
+			timer.Stop()
+			return fmt.Errorf("live server still accepting connections at %s", rawURL)
+		case <-timer.C:
+		}
+	}
 }
 
 func TestNearbySwedaviaConfigurationAndAreaOptOut(t *testing.T) {

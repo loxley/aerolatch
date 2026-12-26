@@ -538,7 +538,11 @@ readiness waits rather than tight wall-clock timing assertions.
 
 Live browser tests use the compiled `internal/cli` test binary
 (`AEROLATCH_CLI_TEST_BIN`) so mocked provider/tracker snapshots remain offline
-and deterministic. The env-gated `TestTrackLiveCLIHelper` is enabled with
+and deterministic. Dashboard and CLI tests also cover the TUI `w` key,
+loopback controller publication/history/cleanup, nearby detail session web
+wiring and recording coexistence; the browser fixture helper needs no live
+browser opener during automated tests. The env-gated
+`TestTrackLiveCLIHelper` is enabled with
 `AEROLATCH_TRACK_WEB_TEST=1`; `AEROLATCH_TRACK_WEB_TEST_SCENARIO` selects
 `live` (default), `no-current`, or `stream`; `AEROLATCH_TRACK_WEB_TEST_STEP_MS`
 sets snapshot cadence; `AEROLATCH_TRACK_WEB_TEST_MAX_FIXES` and

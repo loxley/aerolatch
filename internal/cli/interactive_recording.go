@@ -100,11 +100,24 @@ func runTrackTUI(
 	interactive *interactiveTrackRecorder,
 	track dashboard.Runner,
 ) error {
+	return runTrackTUIWithWeb(ctx, input, output, initial, interval, interactive, nil, track)
+}
+
+func runTrackTUIWithWeb(
+	ctx context.Context,
+	input io.Reader,
+	output io.Writer,
+	initial flight.Snapshot,
+	interval time.Duration,
+	interactive *interactiveTrackRecorder,
+	web dashboard.WebLauncher,
+	track dashboard.Runner,
+) error {
 	var recorder dashboard.Recorder
 	if interactive != nil {
 		recorder = interactive
 	}
-	runErr := dashboard.RunWithRecorder(ctx, input, output, initial, interval, track, recorder)
+	runErr := dashboard.RunWithOptions(ctx, input, output, initial, interval, track, dashboard.RunOptions{Recorder: recorder, Web: web})
 	if interactive != nil {
 		runErr = interactive.finalize(runErr)
 	}

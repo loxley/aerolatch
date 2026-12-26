@@ -18,7 +18,6 @@ import (
 	"aerolatch/internal/recording"
 	"aerolatch/internal/schedule"
 	"aerolatch/internal/tracker"
-	"aerolatch/internal/trackweb"
 
 	"github.com/charmbracelet/x/term"
 )
@@ -291,14 +290,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	var webServer liveBrowserServer
 	if *web {
 		initial := trackInitialSnapshot(initialSchedule.Report, query, callsign, target, route, routeSource, destination, live.Name())
-		webServer, err = newTrackLiveServer(trackweb.LiveOptions{
-			Query:    query,
-			Callsign: callsign,
-			Provider: live.Name(),
-			Interval: *interval,
-			Timeout:  *timeout,
-			Initial:  initial,
-		})
+		webServer, err = newTrackLiveServer(trackLiveWebOptions(query, callsign, live.Name(), *interval, *timeout, initial))
 		if err != nil {
 			return fmt.Errorf("start live browser view: %w", err)
 		}
@@ -345,9 +337,16 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	}
 	if *tui {
 		initial := trackInitialSnapshot(initialSchedule.Report, query, callsign, target, route, routeSource, destination, live.Name())
-		return runTrackTUI(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, func(ctx context.Context, emit func(flight.Snapshot) error) error {
-			return tracker.Run(ctx, live, options, recordEmit(emit))
-		})
+		webController := newLiveWebController(ctx, trackLiveWebOptions(query, callsign, live.Name(), *interval, *timeout, initial))
+		defer webController.Close()
+		var record func(flight.Snapshot) error
+		if recorder != nil {
+			record = recorder.Write
+		}
+		track := func(ctx context.Context, emit func(flight.Snapshot) error) error {
+			return tracker.Run(ctx, live, options, trackTUIWebEmit(record, webController.Publish, emit))
+		}
+		return runTrackTUIWithWeb(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, webController, track)
 	}
 	var emit func(flight.Snapshot) error
 	if *jsonOutput {
@@ -361,6 +360,22 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 
 func normalize(value string) string {
 	return strings.ToUpper(strings.Join(strings.Fields(value), ""))
+}
+
+// trackTUIWebEmit orders explicit --record writes before live web publication
+// and dashboard rendering; recording errors stop tracking before publishing.
+func trackTUIWebEmit(record func(flight.Snapshot) error, publish func(flight.Snapshot), emit func(flight.Snapshot) error) func(flight.Snapshot) error {
+	return func(snapshot flight.Snapshot) error {
+		if record != nil {
+			if err := record(snapshot); err != nil {
+				return err
+			}
+		}
+		if publish != nil {
+			publish(snapshot)
+		}
+		return emit(snapshot)
+	}
 }
 
 // trackInitialSnapshot builds the same initial connecting frame for TUI and

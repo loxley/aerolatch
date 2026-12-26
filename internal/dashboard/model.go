@@ -39,6 +39,8 @@ type model struct {
 	recorder                     Recorder
 	recording                    RecorderStatus
 	recordError                  error
+	web                          WebLauncher
+	webURL                       string
 }
 
 func newModel(initial flight.Snapshot, interval time.Duration) model {
@@ -74,6 +76,10 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 					return m, tea.Quit
 				}
 			}
+		case "w":
+			if m.webEnabled() {
+				return m, launchWebCommand(m.web)
+			}
 		case "?":
 			m.showHelp = !m.showHelp
 			m.bodyOffset = 0
@@ -103,6 +109,17 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.accept(snapshot)
 		if err := m.recordSnapshot(snapshot); err != nil {
 			return m, tea.Quit
+		}
+	case webLaunchMsg:
+		if m.finished {
+			return m, nil
+		}
+		if msg.url != "" && msg.url != m.webURL {
+			m.webURL = msg.url
+			m.addEvent("Web view: " + msg.url)
+		}
+		if msg.err != nil {
+			m.addEvent("Web open warning: " + msg.err.Error())
 		}
 	case tickMsg:
 		m.now = time.Time(msg).UTC()
@@ -266,6 +283,10 @@ func (m *model) accept(s flight.Snapshot) {
 			}
 		}
 	}
+}
+
+func (m model) webEnabled() bool {
+	return m.web != nil && !m.finished
 }
 
 func (m *model) addEvent(text string) {

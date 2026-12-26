@@ -37,6 +37,17 @@ var newTrackLiveServer = func(options trackweb.LiveOptions) (liveBrowserServer, 
 	return trackweb.NewLiveServer(options)
 }
 
+func trackLiveWebOptions(query, callsign, provider string, interval, timeout time.Duration, initial flight.Snapshot) trackweb.LiveOptions {
+	return trackweb.LiveOptions{
+		Query:    query,
+		Callsign: callsign,
+		Provider: provider,
+		Interval: interval,
+		Timeout:  timeout,
+		Initial:  initial,
+	}
+}
+
 var openTrackLiveBrowser liveBrowserOpener = defaultOpenTrackLiveBrowser
 
 var newLiveBrowserCommand = func(ctx context.Context, name string, args ...string) *exec.Cmd {
@@ -81,7 +92,10 @@ func liveCapabilityToken(rawURL string) string {
 	return strings.TrimPrefix(path, "/s/")
 }
 
-func warnLiveBrowserOpenFailure(errOut io.Writer, rawURL string, openErr error) {
+func redactLiveBrowserError(rawURL string, openErr error) error {
+	if openErr == nil {
+		return nil
+	}
 	message := strings.TrimSpace(openErr.Error())
 	if rawURL != "" {
 		message = strings.ReplaceAll(message, rawURL, "the live browser view URL")
@@ -91,6 +105,14 @@ func warnLiveBrowserOpenFailure(errOut io.Writer, rawURL string, openErr error) 
 	}
 	if message == "" {
 		message = "browser opener failed"
+	}
+	return errors.New(message)
+}
+
+func warnLiveBrowserOpenFailure(errOut io.Writer, rawURL string, openErr error) {
+	message := redactLiveBrowserError(rawURL, openErr)
+	if message == nil {
+		message = errors.New("browser opener failed")
 	}
 	_, _ = fmt.Fprintf(errOut, "warning: could not open the live browser view automatically: %s\n", message)
 }

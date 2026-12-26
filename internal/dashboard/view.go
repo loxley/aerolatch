@@ -448,6 +448,11 @@ func (m model) help(width int) string {
 			"Recording writes displayed snapshots only; no API request is made.",
 			"Mid-session start seeds the current displayed snapshot; initial placeholders are not recorded.")
 	}
+	if m.webEnabled() {
+		lines = append(lines, "w            Open live browser view (loopback capability URL)",
+			"Sharing the URL or token grants live access while this session runs; leave or quit to end it.",
+			"No external requests are made until optional OpenFreeMap basemap opt-in.")
+	}
 	lines = append(lines, "↑ / k        Older events", "↓ / j        Newer events", "PgUp/PgDn    Scroll panels in short/narrow terminals", "Home / g     Return to the top and newest events", "? / Esc      Toggle / close this help", "", "Colors: green = live/surface evidence; amber = stale or possible landing.", "Possible landing: airborne-to-surface transition, or approach + coverage loss.", "Likely landed: distinct fresh surface reports with a 3-second debounce.", "Charts show distinct fixes, not evenly spaced time samples; · marks gaps.", "Screen updates do not make API requests. Trend/event history is session-only.", "", "CURRENT DETAILS")
 	if m.canReturn {
 		lines = append([]string{"Esc          Return to nearby list (close help first)", "Aircraft selected by hex. Callsign routes are reference data, not dated legs."}, lines...)
@@ -637,14 +642,18 @@ func (m model) View() tea.View {
 	if m.finished {
 		footer = source + " | TRACKING STOPPED · q to exit"
 	}
-	keys := "q quit · ↑↓ events · PgUp/PgDn panels · ? help"
+	keys := "q quit"
 	if m.recorder != nil {
 		if m.recording.Active {
-			keys = "q quit · r stop rec · ↑↓ events · PgUp/PgDn panels · ? help"
+			keys += " · r stop rec"
 		} else {
-			keys = "q quit · r record · ↑↓ events · PgUp/PgDn panels · ? help"
+			keys += " · r record"
 		}
 	}
+	if m.webEnabled() {
+		keys += " · w web"
+	}
+	keys += " · ↑↓ events · PgUp/PgDn panels · ? help"
 	if m.canReturn {
 		keys = "Esc nearby · " + keys
 	}

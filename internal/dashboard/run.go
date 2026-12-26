@@ -16,31 +16,46 @@ import (
 // Runner must honor cancellation, including while emitting snapshots.
 type Runner func(context.Context, func(flight.Snapshot) error) error
 
+// RunOptions controls optional tracked-flight dashboard hooks.
+type RunOptions struct {
+	// Recorder enables the interactive r recording key when non-nil.
+	Recorder Recorder
+	// Web enables the w loopback live browser view key when non-nil.
+	Web WebLauncher
+}
+
 // Run owns the terminal and joins the tracker before returning. Backpressure
 // preserves status transitions; cancellation unblocks sends and HTTP requests.
 func Run(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner) error {
-	return run(ctx, input, output, initial, interval, track, false, nil)
+	return RunWithOptions(ctx, input, output, initial, interval, track, RunOptions{})
 }
 
 // RunWithRecorder runs a live tracked-flight dashboard with an optional
 // interactive recording controller. A nil recorder disables recording keys.
 func RunWithRecorder(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner, recorder Recorder) error {
-	return run(ctx, input, output, initial, interval, track, false, recorder)
+	return RunWithOptions(ctx, input, output, initial, interval, track, RunOptions{Recorder: recorder})
+}
+
+// RunWithOptions runs a live tracked-flight dashboard with optional recording
+// and live browser-view launcher hooks.
+func RunWithOptions(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner, options RunOptions) error {
+	return run(ctx, input, output, initial, interval, track, false, options.Recorder, options.Web)
 }
 
 // RunReplay runs a finite recorded snapshot stream and exits cleanly after the
 // final snapshot has been rendered and the runner returns. The final view is
 // still flushed by the renderer during shutdown.
 func RunReplay(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner) error {
-	return run(ctx, input, output, initial, interval, track, true, nil)
+	return run(ctx, input, output, initial, interval, track, true, nil, nil)
 }
 
-func run(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner, quitWhenDone bool, recorder Recorder) error {
+func run(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner, quitWhenDone bool, recorder Recorder, web WebLauncher) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	m := newModel(initial, interval)
 	m.quitOnDone = quitWhenDone
 	m.recorder = recorder
+	m.web = web
 	if recorder != nil {
 		m.recording = recorder.Status()
 	}

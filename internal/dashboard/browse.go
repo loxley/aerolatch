@@ -31,26 +31,41 @@ type browserDone struct {
 	err        error
 }
 
+// BrowseOptions controls optional nearby detail hooks.
+type BrowseOptions struct {
+	// NewDetailRecorder creates one interactive recorder per detail session.
+	NewDetailRecorder DetailRecorderFactory
+	// NewDetailWeb creates one live web launcher per detail session.
+	NewDetailWeb DetailWebLauncherFactory
+}
+
 // Browse owns one terminal/input reader for the entire navigation session.
 // A coordinator cancels and joins each poller before starting the next one.
 // Generation tags prevent queued observations from a previous view leaking in.
 func Browse(ctx context.Context, input io.Reader, output io.Writer, initial flight.NearbySnapshot, interval time.Duration, scan NearbyRunner, track DetailRunner) error {
-	return browse(ctx, input, output, initial, interval, scan, track, nil)
+	return BrowseWithOptions(ctx, input, output, initial, interval, scan, track, BrowseOptions{})
 }
 
 // BrowseWithRecorder is Browse with a per-detail-session recorder factory.
 // The factory is invoked only when entering detail and controls interactive
 // track recording independently of any nearby-list recording.
 func BrowseWithRecorder(ctx context.Context, input io.Reader, output io.Writer, initial flight.NearbySnapshot, interval time.Duration, scan NearbyRunner, track DetailRunner, newDetailRecorder DetailRecorderFactory) error {
-	return browse(ctx, input, output, initial, interval, scan, track, newDetailRecorder)
+	return BrowseWithOptions(ctx, input, output, initial, interval, scan, track, BrowseOptions{NewDetailRecorder: newDetailRecorder})
 }
 
-func browse(ctx context.Context, input io.Reader, output io.Writer, initial flight.NearbySnapshot, interval time.Duration, scan NearbyRunner, track DetailRunner, newDetailRecorder DetailRecorderFactory) error {
+// BrowseWithOptions is Browse with optional per-detail recorder and live web
+// launcher factories. Factories are invoked only when entering detail.
+func BrowseWithOptions(ctx context.Context, input io.Reader, output io.Writer, initial flight.NearbySnapshot, interval time.Duration, scan NearbyRunner, track DetailRunner, options BrowseOptions) error {
+	return browse(ctx, input, output, initial, interval, scan, track, options)
+}
+
+func browse(ctx context.Context, input io.Reader, output io.Writer, initial flight.NearbySnapshot, interval time.Duration, scan NearbyRunner, track DetailRunner, options BrowseOptions) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	requests := make(chan browserRequest, 1)
+	webCloser := newWebCloseTracker()
 	m := browserModel{nearby: newNearbyModel(initial, interval), initial: initial, interval: interval, generation: 1,
-		newDetailRecorder: newDetailRecorder}
+		newDetailRecorder: options.NewDetailRecorder, newDetailWeb: options.NewDetailWeb, webCloser: webCloser}
 	m.nearby.detailDisabled = track == nil
 	m.transition = func(req browserRequest) tea.Cmd {
 		return func() tea.Msg {
@@ -123,6 +138,8 @@ func browse(ctx context.Context, input io.Reader, output io.Writer, initial flig
 	finalModel, uiErr := program.Run()
 	cancel()
 	workerErr := <-ended
+	closeBrowserDetailWeb(finalModel)
+	webCloser.wait()
 	recordErr := browserRecordingError(finalModel)
 	if ctx.Err() != nil {
 		if recordErr != nil {
@@ -156,6 +173,21 @@ func browserRecordingError(final tea.Model) error {
 	}
 }
 
+func closeBrowserDetailWeb(final tea.Model) {
+	var closer *webCloseTracker
+	switch m := final.(type) {
+	case browserModel:
+		m.closeDetailWeb()
+		closer = m.webCloser
+	case *browserModel:
+		m.closeDetailWeb()
+		closer = m.webCloser
+	}
+	if closer != nil {
+		closer.wait()
+	}
+}
+
 type browserModel struct {
 	nearby            nearbyModel
 	detail            model
@@ -165,6 +197,41 @@ type browserModel struct {
 	generation        uint64
 	transition        func(browserRequest) tea.Cmd
 	newDetailRecorder DetailRecorderFactory
+	newDetailWeb      DetailWebLauncherFactory
+	detailWeb         WebLauncher
+	detailWebSession  *webCloseSession
+	webCloser         *webCloseTracker
+}
+
+// closeDetailWeb synchronously detaches the current detail launcher so stale
+// w/events cannot remain visible, then schedules its Close asynchronously.
+func (m *browserModel) closeDetailWeb() {
+	if m.detailWebSession != nil {
+		if m.webCloser == nil {
+			m.webCloser = newWebCloseTracker()
+		}
+		m.webCloser.closeAsync(m.detailWebSession)
+		m.detailWebSession = nil
+	} else if m.detailWeb != nil {
+		if m.webCloser == nil {
+			m.webCloser = newWebCloseTracker()
+		}
+		session := m.webCloser.newSession(m.detailWeb)
+		m.webCloser.closeAsync(session)
+	}
+	m.detailWeb = nil
+	m.detail.web = nil
+	m.detail.webURL = ""
+}
+
+func (m *browserModel) attachDetailWeb(web WebLauncher) {
+	if m.webCloser == nil {
+		m.webCloser = newWebCloseTracker()
+	}
+	m.detailWeb = web
+	m.detailWebSession = m.webCloser.newSession(web)
+	m.detail.web = web
+	m.detail.webURL = ""
 }
 
 func (m browserModel) Init() tea.Cmd { return tick() }
@@ -194,12 +261,23 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		message = doneMsg{err: msg.err}
 	}
 	if m.detailMode {
+		if key, ok := message.(tea.KeyPressMsg); ok {
+			switch key.String() {
+			case "q", "ctrl+c":
+				m.closeDetailWeb()
+			}
+		}
 		next, cmd := m.detail.Update(message)
 		m.detail = next.(model)
 		if m.detail.recordError != nil {
+			m.closeDetailWeb()
 			return m, tea.Quit
 		}
+		if m.detail.finished {
+			m.closeDetailWeb()
+		}
 		if m.detail.returnToNearby {
+			m.closeDetailWeb()
 			selected := m.nearby.selected
 			width, height := m.nearby.width, m.nearby.height
 			disabled := m.nearby.detailDisabled
@@ -222,12 +300,18 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 		}
+		m.closeDetailWeb()
 		var recorder Recorder
 		if m.newDetailRecorder != nil {
 			recorder = m.newDetailRecorder(selection)
 		}
+		var web WebLauncher
+		if m.newDetailWeb != nil {
+			web = m.newDetailWeb(selection)
+		}
 		m.detail = newModelWithPalette(nearby.InitialInspection(selection, m.initial.Source), m.interval, m.nearby.styles)
 		m.detail.canReturn = true
+		m.attachDetailWeb(web)
 		m.detail.recorder = recorder
 		if recorder != nil {
 			m.detail.recording = recorder.Status()
