@@ -20,7 +20,7 @@ import (
 // without network access.
 func TestTrackCLITerminalHelper(t *testing.T) {
 	mode := os.Getenv("AEROLATCH_TUI_TEST")
-	if mode == "track-record" || mode == "track-interactive-record" {
+	if mode == "track-record" || mode == "track-interactive-record" || mode == "track-web" {
 		dir := t.TempDir()
 		old, err := os.Getwd()
 		if err != nil {
@@ -38,6 +38,34 @@ func TestTrackCLITerminalHelper(t *testing.T) {
 			}
 			return mockResponse(r, http.StatusOK, liveTrackBody()), nil
 		})
+		if mode == "track-web" {
+			originalOpener := openTrackLiveBrowser
+			t.Cleanup(func() { openTrackLiveBrowser = originalOpener })
+			opened := make(chan string, 1)
+			openTrackLiveBrowser = func(_ context.Context, rawURL string) error {
+				select {
+				case opened <- rawURL:
+				default:
+				}
+				return nil
+			}
+			if err := Run(context.Background(), []string{"track", "--hex", "abc001", "--tui"}, os.Stdout, os.Stderr); err != nil {
+				t.Fatal(err)
+			}
+			var rawURL string
+			select {
+			case rawURL = <-opened:
+			case <-time.After(2 * time.Second):
+				t.Fatal("w key did not launch the live browser view")
+			}
+			client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: time.Second}
+			if response, err := client.Get(rawURL); err == nil {
+				response.Body.Close()
+				t.Fatal("live web server still accepted connections after TUI exit")
+			}
+			fmt.Fprintln(os.Stdout, "CLI_TRACK_WEB_OK")
+			return
+		}
 		if mode == "track-record" {
 			path := filepath.Join(dir, "tui-track.ndjson")
 			if err := Run(context.Background(), []string{"track", "--hex", "abc001", "--record", path, "--tui"}, os.Stdout, os.Stderr); err != nil {

@@ -185,11 +185,23 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 			initial.Interference = &flight.InterferenceAssessment{State: flight.InterferenceInsufficient, Reason: "Awaiting the first nearby poll."}
 		}
 		detailRecorders := &nearbyDetailRecorderSlot{}
-		runErr := dashboard.BrowseWithRecorder(ctx, os.Stdin, out, initial, *interval,
+		detailWebs := &nearbyDetailWebSlot{}
+		defer detailWebs.finalize()
+		runErr := dashboard.BrowseWithOptions(ctx, os.Stdin, out, initial, *interval,
 			scan, func(ctx context.Context, selection flight.Selection, emit func(flight.Snapshot) error) error {
+				controller := detailWebs.current()
 				resolver := provider.Resolver{Client: client, BaseURL: "https://api.adsbdb.com"}
+				if controller != nil {
+					return nearby.Inspect(ctx, source, resolver, selection, *interval, func(snapshot flight.Snapshot) error {
+						controller.Publish(snapshot)
+						return emit(snapshot)
+					}, inspectionOptions)
+				}
 				return nearby.Inspect(ctx, source, resolver, selection, *interval, emit, inspectionOptions)
-			}, newNearbyDetailRecorderFactory(live.Name(), *interval, detailRecorders))
+			}, dashboard.BrowseOptions{
+				NewDetailRecorder: newNearbyDetailRecorderFactory(live.Name(), *interval, detailRecorders),
+				NewDetailWeb:      newNearbyDetailWebFactory(ctx, live.Name(), *interval, *timeout, detailWebs),
+			})
 		return detailRecorders.finalize(runErr)
 	}
 	if *jsonOutput {

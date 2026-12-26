@@ -421,13 +421,18 @@ local offline plot remains usable.
 The optional `track --web` live page is served only on loopback behind a random
 capability URL printed to stderr. Sharing that URL or token grants live access
 to the tracked flight while the command runs; stopping the command ends the
-session. The live page itself keeps state only in memory, writes no recording
-unless `--record FILE` is supplied, and makes no external requests before
-explicit OpenFreeMap basemap opt-in. After opt-in, basemap requests are
-restricted to `https://tiles.openfreemap.org` and reveal the user's IP address
-and viewed map area to OpenFreeMap and its infrastructure; the offline SVG plot
-remains usable if the map fails. Reconnects receive full current live state, and
-live history eviction or browser disconnects never truncate a `--record` file.
+session. The track TUI and nearby detail `w` key launch the same loopback live
+page for that session and show `Web view: <URL>` in the event log. That page is
+bounded to current-session history from session start, ends when the track TUI
+quits or nearby detail is left, receives a new token/port for each new nearby
+detail session, and is not available from replay or the nearby list. The live
+page itself keeps state only in memory, writes no recording unless
+`--record FILE` is supplied, and makes no external requests before explicit
+OpenFreeMap basemap opt-in. After opt-in, basemap requests are restricted to
+`https://tiles.openfreemap.org` and reveal the user's IP address and viewed map
+area to OpenFreeMap and its infrastructure; the offline SVG plot remains usable
+if the map fails. Reconnects receive full current live state, and live history
+eviction or browser disconnects never truncate a `--record` file.
 
 ## Limitations
 
@@ -448,11 +453,14 @@ live history eviction or browser disconnects never truncate a `--record` file.
   snapshot was received, so earlier displayed history is not reconstructed.
   Nearby detail recording captures the selected hex-track session rather than
   nearby-list polls, and nearby list `r` is intentionally disabled.
-- The `track --web` live page retains a bounded in-memory history (default 2000
-  fixes), drops old fixes from its viewport, and resynchronizes full retained
-  state on reconnect. That viewport truncation, SSE coalescing, and browser
-  disconnects never remove snapshots from `--record FILE`; the live page is not
-  a recording and cannot reconstruct snapshots from before it was opened.
+- The `track --web` live page and the TUI `w` key retain a bounded in-memory
+  history (default 2000 fixes) from session start, drop old fixes from their
+  viewport, and resynchronize full retained state on reconnect. That viewport
+  truncation, SSE coalescing, and browser disconnects never remove snapshots
+  from `--record FILE`; the live page is not a recording and cannot reconstruct
+  snapshots from before it was opened. Closing the TUI/detail session cancels
+  the temporary TUI-created server and closes connected SSE clients; nearby
+  detail sessions get a new token/port each time.
 - Nearby resolution is the polling cadence. At 10 seconds, a fast aircraft moves
   roughly 0.5–0.8 nm between points.
 - Use `position_updated` for fix time. `checked_at` is when Aerolatch polled, not

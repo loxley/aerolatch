@@ -171,7 +171,12 @@ return to a freshly polled nearby list. In the selected-aircraft detail view,
 **`r`** starts/stops an independent `<hex>.ndjson` track recording in the current
 working directory (shown as `REC <hex>.ndjson`); Esc closes it cleanly. The
 nearby list itself does not use `r` for recording. `q` or Ctrl+C quits from
-either screen and closes an active detail recording cleanly.
+either screen and closes an active detail recording cleanly. In the detail
+view, **`w`** launches a loopback live browser view for that selected tracking
+session; the capability URL appears in the event log and the temporary server
+closes when leaving detail, selecting a new aircraft, a fatal worker error, or
+quitting. The nearby list itself never starts a live web session. Replay and
+non-TUI modes have no `w` key.
 The selected hex stays selected as rows reorder; if it disappears, explicitly
 select another aircraft. Detail immediately retains the selected observation with
 its original timestamp and resolves a callsign-based reference route in the
@@ -424,6 +429,7 @@ terminal capabilities. The selected provider and its attribution remain visible.
 | --- | --- |
 | `q`, Ctrl+C | Quit and cancel the tracker/request; close active recording cleanly |
 | `r` | Start/stop interactive recording to `<query>.ndjson` (omitted when `--record` or replay owns/limits recording) |
+| `w` | Open the loopback live browser view for this session (omitted in replay and without a web launcher) |
 | ↑ / `k`, ↓ / `j` | Scroll older/newer events |
 | Page Up / Page Down | Scroll dashboard panels |
 | Home / `g` | Return to the top and newest events |
@@ -473,6 +479,18 @@ if the map fails. `--web --record FILE` records every displayed tracker snapshot
 for the full session before publishing to the live page, independently of live
 history eviction and browser disconnects. Interactive `r` recording remains
 TUI-only.
+
+The same loopback live viewer is available from the track TUI and nearby
+detail view with **`w`**. It lazily starts a bounded-history server from the
+session start, shows `Web view: <URL>` in the event log (deduplicated for the
+same URL), and retries opening the browser on repeated `w` presses without
+failing tracking or recording. Browser opener errors appear as non-fatal,
+token-redacted event warnings when the terminal owns the screen. The temporary
+server closes on leaving nearby detail, selecting a new detail session, fatal
+tracking errors, or quitting; replay, non-TUI modes, and the nearby list have
+no `w` key. The live URL remains a bearer capability: sharing it grants live
+access to the current session until it closes, and no external map requests
+occur until explicit basemap opt-in.
 
 ### Estimated touchdown
 

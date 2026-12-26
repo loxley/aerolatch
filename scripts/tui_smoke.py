@@ -383,6 +383,20 @@ def track_interactive_record_scenario(binary, name):
         terminal.close()
 
 
+def track_web_scenario(binary, name):
+    terminal = Terminal(binary, "track-web", sessions=1, test_name="TestTrackCLITerminalHelper")
+    try:
+        terminal.wait(b"AEROLATCH / RADAR VIEW")
+        terminal.queries_allowed = False
+        terminal.wait(b"TEST123")
+        start = terminal.send(b"w")
+        terminal.wait(b"Web view: http://127.0.0.1", start)
+        terminal.finish(marker=b"CLI_TRACK_WEB_OK")
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
 def track_replay_scenario(binary, name):
     terminal = Terminal(binary, "track-replay", sessions=1, test_name="TestTrackCLITerminalHelper")
     try:
@@ -505,6 +519,7 @@ def main():
     replay_scenario(binary, "recorded nearby replay without network access")
     track_record_scenario(binary, "recorded track TUI closes cleanly on quit")
     track_interactive_record_scenario(binary, "track TUI r records, stops, and rejects overwrite")
+    track_web_scenario(binary, "track TUI w launches live web view and closes server on quit")
     track_replay_scenario(binary, "recorded track replay renders final frame and exits without network access")
 
 

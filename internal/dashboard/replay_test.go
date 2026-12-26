@@ -56,4 +56,7 @@ func TestRunReplayRendersFinalSnapshotBeforeCleanExit(t *testing.T) {
 	if !strings.Contains(view, "STOPPED") {
 		t.Fatalf("final replay frame did not show STOPPED:\n%s", view)
 	}
+	if strings.Contains(view, "w web") {
+		t.Fatalf("replay frame advertised live web key:\n%s", view)
+	}
 }
