@@ -296,8 +296,20 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		return
 	}
 	swedavia := mode == "nearby-cli-swedavia" || mode == "nearby-cli-swedavia-slow" || mode == "nearby-cli-swedavia-off"
-	if mode != "nearby-cli" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && !swedavia {
+	if mode != "nearby-cli" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && mode != "nearby-cli-record" && !swedavia {
 		t.Skip("PTY CLI smoke helper")
+	}
+	recordDir := ""
+	if mode == "nearby-cli-record" {
+		recordDir = t.TempDir()
+		old, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(recordDir); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chdir(old)
 	}
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
@@ -373,6 +385,9 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 	if mode == "nearby-cli-swedavia-off" {
 		args = append(args, "--swedavia", "off")
 	}
+	if mode == "nearby-cli-record" {
+		args = append(args, "--record", "nearby.ndjson")
+	}
 	if err := Run(context.Background(), args, os.Stdout, os.Stderr); err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +410,7 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 	if mode == "nearby-cli-cooldown" {
 		wantAreas = 1
 	}
-	if counts["search"] != 1 || counts["area"] != wantAreas || counts["hex"] != cycles || counts["route"] > cycles || (mode == "nearby-cli" && counts["route"] != cycles) {
+	if counts["search"] != 1 || counts["area"] != wantAreas || counts["hex"] != cycles || counts["route"] > cycles || ((mode == "nearby-cli" || mode == "nearby-cli-record") && counts["route"] != cycles) {
 		t.Fatalf("incorrect location or navigation requests: %v", requests)
 	}
 	if mode == "nearby-cli-swedavia" && counts["airport"] != 2 {
@@ -406,6 +421,65 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 	}
 	if mode == "nearby-cli-swedavia-off" && counts["airport"] != 0 {
 		t.Fatal("explicit opt-out made airport requests")
+	}
+	if mode == "nearby-cli-record" {
+		entries, err := os.ReadDir(recordDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		if len(names) != 2 || names[0] != "abc001.ndjson" || names[1] != "nearby.ndjson" {
+			t.Fatalf("unexpected interactive recording files: %v", names)
+		}
+		nearbyReader, err := recording.Open(filepath.Join(recordDir, "nearby.ndjson"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		nearbyCount := 0
+		for {
+			if _, err := nearbyReader.Next(); err != nil {
+				if !errors.Is(err, io.EOF) {
+					t.Fatal(err)
+				}
+				break
+			}
+			nearbyCount++
+		}
+		nearbyComplete, nearbyWarnings := nearbyReader.Complete(), nearbyReader.Warnings()
+		nearbyReader.Close()
+		if nearbyCount < 2 || !nearbyComplete || len(nearbyWarnings) != 0 {
+			t.Fatalf("nearby list recording invalid: count=%d complete=%v warnings=%v", nearbyCount, nearbyComplete, nearbyWarnings)
+		}
+		trackReader, err := recording.OpenTrack(filepath.Join(recordDir, "abc001.ndjson"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		header := trackReader.Header()
+		if header.Schema != recording.TrackSchema || header.Provider != "ADSB.lol" || header.Interval != "10s" ||
+			header.Query != "abc001" || header.Callsign != "" || header.Lookup == nil ||
+			header.Lookup.Kind != flight.ByHex || header.Lookup.Value != "abc001" {
+			t.Fatalf("unexpected detail track header: %+v", header)
+		}
+		trackCount := 0
+		for {
+			if _, err := trackReader.Next(); err != nil {
+				if !errors.Is(err, io.EOF) {
+					t.Fatal(err)
+				}
+				break
+			}
+			trackCount++
+		}
+		trackComplete, trackWarnings := trackReader.Complete(), trackReader.Warnings()
+		trackReader.Close()
+		if trackCount < 1 || !trackComplete || len(trackWarnings) != 0 {
+			t.Fatalf("nearby detail recording invalid: count=%d complete=%v warnings=%v", trackCount, trackComplete, trackWarnings)
+		}
+		fmt.Fprintln(os.Stdout, "CLI_NEARBY_RECORD_OK")
+		return
 	}
 	fmt.Fprintln(os.Stdout, "CLI_NEARBY_LIFECYCLE_OK")
 }

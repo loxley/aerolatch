@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -35,6 +36,9 @@ type model struct {
 	lastState, lastPhase         string
 	styles                       palette
 	canReturn, returnToNearby    bool
+	recorder                     Recorder
+	recording                    RecorderStatus
+	recordError                  error
 }
 
 func newModel(initial flight.Snapshot, interval time.Duration) model {
@@ -60,12 +64,24 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "q", "ctrl+c":
+			if err := m.closeRecording(true, "Recording stopped: "); err != nil {
+				return m, tea.Quit
+			}
 			return m, tea.Quit
+		case "r":
+			if m.recorder != nil && !m.finished {
+				if err := m.toggleRecording(); err != nil {
+					return m, tea.Quit
+				}
+			}
 		case "?":
 			m.showHelp = !m.showHelp
 			m.bodyOffset = 0
 		case "esc":
 			if m.canReturn && !m.showHelp {
+				if err := m.closeRecording(true, "Recording stopped: "); err != nil {
+					return m, tea.Quit
+				}
 				m.returnToNearby = true
 				return m, tea.Quit
 			}
@@ -83,7 +99,11 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.bodyOffset, m.eventOffset = 0, 0
 		}
 	case snapshotMsg:
-		m.accept(flight.Snapshot(msg))
+		snapshot := flight.Snapshot(msg)
+		m.accept(snapshot)
+		if err := m.recordSnapshot(snapshot); err != nil {
+			return m, tea.Quit
+		}
 	case tickMsg:
 		m.now = time.Time(msg).UTC()
 		m.liveDotOn = !m.liveDotOn
@@ -96,12 +116,84 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.addEvent("Tracking finished")
 		}
+		if m.recording.Active {
+			prefix := "Recording stopped: "
+			if msg.err != nil {
+				prefix = "Recording incomplete: "
+			}
+			if err := m.closeRecording(msg.err == nil, prefix); err != nil {
+				m.stateEvent()
+				return m, tea.Quit
+			}
+		}
 		m.stateEvent()
 		if m.quitOnDone {
 			return m, tea.Quit
 		}
 	}
 	return m, nil
+}
+
+func (m *model) toggleRecording() error {
+	previous := m.recording
+	status, err := m.recorder.Toggle(m.snapshot, m.received)
+	m.recording = status
+	if err != nil {
+		m.addEvent("Recording failed: " + err.Error())
+		if status.Faulted || previous.Active {
+			m.recordError = err
+			return err
+		}
+		return nil
+	}
+	if status.Active {
+		m.addEvent("Recording started: " + status.Filename)
+	} else {
+		name := status.Filename
+		if name == "" {
+			name = previous.Filename
+		}
+		m.addEvent("Recording stopped: " + name)
+	}
+	return nil
+}
+
+func (m *model) recordSnapshot(snapshot flight.Snapshot) error {
+	if m.recorder == nil || !m.recording.Active {
+		return nil
+	}
+	if err := m.recorder.Write(snapshot); err != nil {
+		closeErr := m.recorder.CloseIncomplete()
+		if closeErr != nil && !errors.Is(closeErr, err) {
+			err = errors.Join(err, closeErr)
+		}
+		m.recording = m.recorder.Status()
+		m.recording.Active = false
+		m.recordError = err
+		m.addEvent("Recording failed: " + err.Error())
+		return err
+	}
+	return nil
+}
+
+func (m *model) closeRecording(complete bool, prefix string) error {
+	if m.recorder == nil || !m.recording.Active {
+		return nil
+	}
+	var err error
+	if complete {
+		err = m.recorder.CloseComplete()
+	} else {
+		err = m.recorder.CloseIncomplete()
+	}
+	m.recording = m.recorder.Status()
+	if err != nil {
+		m.recordError = err
+		m.addEvent("Recording failed: " + err.Error())
+		return err
+	}
+	m.addEvent(prefix + m.recording.Filename)
+	return nil
 }
 
 func (m *model) accept(s flight.Snapshot) {

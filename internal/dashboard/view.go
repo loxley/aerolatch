@@ -165,7 +165,11 @@ func (m model) header(width int) string {
 			route = "Destination: " + airport(s.Destination.Airport) + " (" + label + ")"
 		}
 	}
-	return m.panel("AEROLATCH / RADAR VIEW", []string{left, airline, clean(route)}, width)
+	lines := []string{left, airline, clean(route)}
+	if m.recording.Active {
+		lines = append(lines, m.styles.good.Render("REC "+clean(m.recording.Filename)))
+	}
+	return m.panel("AEROLATCH / RADAR VIEW", lines, width)
 }
 
 func (m model) telemetry(width int) string {
@@ -432,7 +436,19 @@ func (m model) eventPanel(width, count int) string {
 }
 
 func (m model) help(width int) string {
-	lines := []string{"q / Ctrl+C  Quit and cancel tracking", "↑ / k        Older events", "↓ / j        Newer events", "PgUp/PgDn    Scroll panels in short/narrow terminals", "Home / g     Return to the top and newest events", "? / Esc      Toggle / close this help", "", "Colors: green = live/surface evidence; amber = stale or possible landing.", "Possible landing: airborne-to-surface transition, or approach + coverage loss.", "Likely landed: distinct fresh surface reports with a 3-second debounce.", "Charts show distinct fixes, not evenly spaced time samples; · marks gaps.", "Screen updates do not make API requests. Trend/event history is session-only.", "", "CURRENT DETAILS"}
+	lines := []string{"q / Ctrl+C  Quit and cancel tracking"}
+	if m.recorder != nil {
+		recordingHelp := "r            Start/stop recording"
+		if m.recording.Active {
+			recordingHelp = "r            Stop recording and close " + clean(m.recording.Filename)
+		} else if m.recording.Filename != "" {
+			recordingHelp = "r            Start/stop recording (" + clean(m.recording.Filename) + ")"
+		}
+		lines = append(lines, recordingHelp,
+			"Recording writes displayed snapshots only; no API request is made.",
+			"Mid-session start seeds the current displayed snapshot; initial placeholders are not recorded.")
+	}
+	lines = append(lines, "↑ / k        Older events", "↓ / j        Newer events", "PgUp/PgDn    Scroll panels in short/narrow terminals", "Home / g     Return to the top and newest events", "? / Esc      Toggle / close this help", "", "Colors: green = live/surface evidence; amber = stale or possible landing.", "Possible landing: airborne-to-surface transition, or approach + coverage loss.", "Likely landed: distinct fresh surface reports with a 3-second debounce.", "Charts show distinct fixes, not evenly spaced time samples; · marks gaps.", "Screen updates do not make API requests. Trend/event history is session-only.", "", "CURRENT DETAILS")
 	if m.canReturn {
 		lines = append([]string{"Esc          Return to nearby list (close help first)", "Aircraft selected by hex. Callsign routes are reference data, not dated legs."}, lines...)
 	}
@@ -622,6 +638,13 @@ func (m model) View() tea.View {
 		footer = source + " | TRACKING STOPPED · q to exit"
 	}
 	keys := "q quit · ↑↓ events · PgUp/PgDn panels · ? help"
+	if m.recorder != nil {
+		if m.recording.Active {
+			keys = "q quit · r stop rec · ↑↓ events · PgUp/PgDn panels · ? help"
+		} else {
+			keys = "q quit · r record · ↑↓ events · PgUp/PgDn panels · ? help"
+		}
+	}
 	if m.canReturn {
 		keys = "Esc nearby · " + keys
 	}
