@@ -18,6 +18,7 @@ import (
 	"aerolatch/internal/recording"
 	"aerolatch/internal/schedule"
 	"aerolatch/internal/tracker"
+	"aerolatch/internal/trackweb"
 
 	"github.com/charmbracelet/x/term"
 )
@@ -25,8 +26,8 @@ import (
 const usage = `Usage:
   aerolatch version
   aerolatch --version
-  aerolatch track FLIGHT [options]
-  aerolatch track --callsign CALLSIGN [options]
+  aerolatch track FLIGHT [--web|--no-open] [options]
+  aerolatch track --callsign CALLSIGN [--web|--no-open] [options]
   aerolatch track --hex ICAO24 [options]
   aerolatch track --registration REGISTRATION [options]
   aerolatch departures AIRPORT [--date YYYY-MM-DD] [--json]
@@ -41,6 +42,8 @@ Examples:
   aerolatch track D85373 --interval 60s
   aerolatch track D85373 --once --json
   aerolatch track D85373 --record flight.ndjson
+  aerolatch track D85373 --web
+  aerolatch track D85373 --web --no-open --record flight.ndjson
   aerolatch track --callsign NSZ5373
   aerolatch track RYR9UJ --destination ALC
   aerolatch track RYR9UJ --destination ALC --provider adsb.fi
@@ -55,6 +58,14 @@ Examples:
   aerolatch replay flight.ndjson --tui --speed 10
   aerolatch replay flight.ndjson --html flight.html
   aerolatch replay flight.ndjson --html flight.html --basemap openfreemap
+
+Live browser view: --web serves a loopback-only capability page, leaves stdout
+empty, prints "Live browser view: URL" once on stderr, and opens the default
+browser unless --no-open is supplied. It works without a TTY and is incompatible
+with --tui, --json and --once. --record works with --web and records every
+displayed snapshot independently of live history truncation. Sharing the URL or
+token grants live access while the command runs; optional OpenFreeMap basemap
+tile requests are opt-in and external.
 
 Free live data: adsbdb, ADSB.lol or ADSB.fi. Optional airport data: SWEDAVIA_API_KEY.
 Route mappings are reference data; codeshares and operational callsigns may differ.
@@ -95,6 +106,8 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	once := fs.Bool("once", false, "print one result and exit")
 	jsonOutput := fs.Bool("json", false, "emit newline-delimited JSON snapshots")
 	tui := fs.Bool("tui", false, "show the interactive radar-style terminal dashboard")
+	web := fs.Bool("web", false, "serve a loopback-only live browser view and print its capability URL to stderr")
+	noOpen := fs.Bool("no-open", false, "do not open the live browser view automatically (requires --web)")
 	callsignFlag := fs.String("callsign", "", "track an operational callsign directly, skipping flight lookup")
 	hexFlag := fs.String("hex", "", "track a six-digit ICAO hex address directly, skipping flight lookup")
 	registrationFlag := fs.String("registration", "", "track an aircraft registration directly, skipping flight lookup")
@@ -119,6 +132,12 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 			return nil
 		}
 		return err
+	}
+	if *web && (*tui || *jsonOutput || *once) {
+		return errors.New("--web requires continuous tracking; it cannot be combined with --tui, --json, or --once")
+	}
+	if *noOpen && !*web {
+		return errors.New("--no-open requires --web")
 	}
 	if *tui && (*jsonOutput || *once) {
 		return errors.New("--tui requires continuous interactive tracking; it cannot be combined with --json or --once")
@@ -267,6 +286,28 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	if watcher != nil {
 		options.Schedule = watcher
 	}
+	// Bind the live server before recording or browser side effects so a
+	// listener failure leaves no recording file, opener call or tracker poll.
+	var webServer liveBrowserServer
+	if *web {
+		initial := trackInitialSnapshot(initialSchedule.Report, query, callsign, target, route, routeSource, destination, live.Name())
+		webServer, err = newTrackLiveServer(trackweb.LiveOptions{
+			Query:    query,
+			Callsign: callsign,
+			Provider: live.Name(),
+			Interval: *interval,
+			Timeout:  *timeout,
+			Initial:  initial,
+		})
+		if err != nil {
+			return fmt.Errorf("start live browser view: %w", err)
+		}
+		defer func() {
+			if closeErr := webServer.Close(); err == nil && closeErr != nil {
+				err = closeErr
+			}
+		}()
+	}
 	var recorder *recording.TrackWriter
 	if set["record"] {
 		recorder, err = recording.CreateTrack(*recordPath, trackRecordingMetadata(live.Name(), *interval, query, callsign, target))
@@ -289,18 +330,21 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 			return emit(snapshot)
 		}
 	}
+	if *web {
+		var liveRecorder liveSnapshotRecorder
+		if recorder != nil {
+			liveRecorder = recorder
+		}
+		var opener liveBrowserOpener
+		if !*noOpen {
+			opener = openTrackLiveBrowser
+		}
+		return runTrackWeb(ctx, errOut, webServer, liveRecorder, opener, func(ctx context.Context, emit func(flight.Snapshot) error) error {
+			return tracker.Run(ctx, live, options, emit)
+		})
+	}
 	if *tui {
-		initial := flight.Snapshot{Query: query, Callsign: callsign, Route: route, Source: live.Name()}
-		initial.RouteSource, initial.AirportReport = routeSource, initialSchedule.Report
-		initial.Tracking = &flight.TrackingInfo{Lookup: target, FlightState: "tracking"}
-		if target.Kind == flight.ByHex {
-			initial.Tracking.LockedHex = target.Value
-		}
-		if destination != nil {
-			initial.Destination = &flight.Destination{Airport: *destination, Source: "user_override", DataSource: "OurAirports"}
-		} else if route != nil {
-			initial.Destination = &flight.Destination{Airport: route.Destination, Source: "adsbdb", DataSource: "adsbdb"}
-		}
+		initial := trackInitialSnapshot(initialSchedule.Report, query, callsign, target, route, routeSource, destination, live.Name())
 		return runTrackTUI(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, func(ctx context.Context, emit func(flight.Snapshot) error) error {
 			return tracker.Run(ctx, live, options, recordEmit(emit))
 		})
@@ -317,4 +361,21 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 
 func normalize(value string) string {
 	return strings.ToUpper(strings.Join(strings.Fields(value), ""))
+}
+
+// trackInitialSnapshot builds the same initial connecting frame for TUI and
+// live-browser sessions.
+func trackInitialSnapshot(report *flight.AirportReport, query, callsign string, target flight.Target, route *flight.Route, routeSource string, destination *flight.Airport, source string) flight.Snapshot {
+	initial := flight.Snapshot{Query: query, Callsign: callsign, Route: route, Source: source}
+	initial.RouteSource, initial.AirportReport = routeSource, report
+	initial.Tracking = &flight.TrackingInfo{Lookup: target, FlightState: "tracking"}
+	if target.Kind == flight.ByHex {
+		initial.Tracking.LockedHex = target.Value
+	}
+	if destination != nil {
+		initial.Destination = &flight.Destination{Airport: *destination, Source: "user_override", DataSource: "OurAirports"}
+	} else if route != nil {
+		initial.Destination = &flight.Destination{Airport: route.Destination, Source: "adsbdb", DataSource: "adsbdb"}
+	}
+	return initial
 }

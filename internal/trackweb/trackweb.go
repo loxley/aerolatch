@@ -56,17 +56,21 @@ type Options struct {
 }
 
 type trackHTMLPoint struct {
-	Hex               string
-	Callsign          string
-	Registration      string
-	FixTime           time.Time
-	Latitude          float64
-	Longitude         float64
-	AltitudeFeet      *float64
-	SpeedKnots        *float64
-	CalculatedSpeed   bool
-	HeadingDeg        *float64
-	CalculatedHeading bool
+	Hex                    string
+	Callsign               string
+	Registration           string
+	Type                   string
+	FixTime                time.Time
+	Latitude               float64
+	Longitude              float64
+	AltitudeFeet           *float64
+	SpeedKnots             *float64
+	CalculatedSpeed        bool
+	HeadingDeg             *float64
+	CalculatedHeading      bool
+	VerticalRateFPM        *float64
+	CalculatedVerticalRate bool
+	OnGround               *bool
 }
 
 type projectedTrackPoint struct {
@@ -179,15 +183,15 @@ type trackHTMLAttribution struct {
 }
 
 type trackHTMLGridLine struct {
-	X1      string
-	Y1      string
-	X2      string
-	Y2      string
-	Label   string
-	LabelX  string
-	LabelY  string
-	Anchor  string
-	HasText bool
+	X1      string `json:"x1"`
+	Y1      string `json:"y1"`
+	X2      string `json:"x2"`
+	Y2      string `json:"y2"`
+	Label   string `json:"label"`
+	LabelX  string `json:"label_x"`
+	LabelY  string `json:"label_y"`
+	Anchor  string `json:"anchor"`
+	HasText bool   `json:"has_text"`
 }
 
 type trackHTMLSegmentView struct {
@@ -423,7 +427,7 @@ func collectTrack(ctx context.Context, reader *recording.TrackReader) (trackData
 				continue
 			}
 			snapshotHasValidFix = true
-			key := point.Hex + "|" + strconv.FormatInt(point.FixTime.UnixNano(), 10)
+			key := trackFixKey(point)
 			if _, duplicate := seen[key]; duplicate {
 				continue
 			}
@@ -431,18 +435,7 @@ func collectTrack(ctx context.Context, reader *recording.TrackReader) (trackData
 			index := len(data.Points)
 			reason := ""
 			if index > 0 {
-				previous := data.Points[index-1]
-				delta := point.FixTime.Sub(previous.FixTime)
-				switch {
-				case pendingGap:
-					reason = "missing_fix"
-				case point.Hex != previous.Hex:
-					reason = "aircraft_change"
-				case delta <= 0:
-					reason = "non_positive_interval"
-				case delta > 2*interval:
-					reason = "long_gap"
-				}
+				reason = classifyTrackGap(pendingGap, data.Points[index-1], point, interval)
 			}
 			startSegment := index == 0 || reason != ""
 			if reason != "" {
@@ -479,13 +472,23 @@ func makeTrackHTMLPoint(aircraft flight.Aircraft) (trackHTMLPoint, bool) {
 	if aircraft.PositionUpdated == nil || aircraft.PositionUpdated.IsZero() {
 		return trackHTMLPoint{}, false
 	}
+	point := trackHTMLPointFields(aircraft)
+	point.FixTime = aircraft.PositionUpdated.UTC()
+	point.Latitude = latitude
+	point.Longitude = longitude
+	return point, true
+}
+
+func trackHTMLPointFields(aircraft flight.Aircraft) trackHTMLPoint {
 	point := trackHTMLPoint{
 		Hex:          aircraft.Hex,
 		Callsign:     aircraft.Callsign,
 		Registration: aircraft.Registration,
-		FixTime:      aircraft.PositionUpdated.UTC(),
-		Latitude:     latitude,
-		Longitude:    longitude,
+		Type:         aircraft.Type,
+	}
+	if aircraft.OnGround != nil {
+		onGround := *aircraft.OnGround
+		point.OnGround = &onGround
 	}
 	if altitude, ok := finiteValue(aircraft.AltitudeFeet); ok {
 		point.AltitudeFeet = &altitude
@@ -506,7 +509,35 @@ func makeTrackHTMLPoint(aircraft flight.Aircraft) (trackHTMLPoint, bool) {
 			point.CalculatedHeading = true
 		}
 	}
-	return point, true
+	if vertical, ok := finiteValue(aircraft.VerticalRate); ok {
+		point.VerticalRateFPM = &vertical
+	} else if aircraft.Calculated != nil && aircraft.Calculated.VerticalRate != nil {
+		if vertical, ok := finiteValue(&aircraft.Calculated.VerticalRate.Value); ok {
+			point.VerticalRateFPM = &vertical
+			point.CalculatedVerticalRate = true
+		}
+	}
+	return point
+}
+
+func trackFixKey(point trackHTMLPoint) string {
+	return point.Hex + "|" + strconv.FormatInt(point.FixTime.UnixNano(), 10)
+}
+
+func classifyTrackGap(pendingGap bool, previous, point trackHTMLPoint, interval time.Duration) string {
+	delta := point.FixTime.Sub(previous.FixTime)
+	switch {
+	case pendingGap:
+		return "missing_fix"
+	case point.Hex != previous.Hex:
+		return "aircraft_change"
+	case delta <= 0:
+		return "non_positive_interval"
+	case delta > 2*interval:
+		return "long_gap"
+	default:
+		return ""
+	}
 }
 
 func finiteCoordinate(value *float64, minimum, maximum float64) (float64, bool) {
@@ -790,32 +821,43 @@ func splitTrackHTMLMapSegment(segment []trackHTMLPoint) [][][2]float64 {
 	if len(segment) < 2 {
 		return nil
 	}
+	coordinates := make([][2]float64, 0, len(segment))
+	for _, point := range segment {
+		coordinates = append(coordinates, [2]float64{point.Longitude, point.Latitude})
+	}
+	return splitTrackHTMLMapCoordinates(coordinates)
+}
+
+func splitTrackHTMLMapCoordinates(coordinates [][2]float64) [][][2]float64 {
+	if len(coordinates) < 2 {
+		return nil
+	}
 	lines := make([][][2]float64, 0, 1)
-	current := [][2]float64{{segment[0].Longitude, segment[0].Latitude}}
-	for index := 1; index < len(segment); index++ {
-		previous, next := segment[index-1], segment[index]
-		delta := next.Longitude - previous.Longitude
+	current := [][2]float64{{coordinates[0][0], coordinates[0][1]}}
+	for index := 1; index < len(coordinates); index++ {
+		previous, next := coordinates[index-1], coordinates[index]
+		delta := next[0] - previous[0]
 		if delta > 180 || delta < -180 {
 			edge, otherEdge := 180.0, -180.0
-			adjustedNext := next.Longitude + 360
+			adjustedNext := next[0] + 360
 			if delta > 180 {
 				edge, otherEdge = -180.0, 180.0
-				adjustedNext = next.Longitude - 360
+				adjustedNext = next[0] - 360
 			}
-			span := adjustedNext - previous.Longitude
+			span := adjustedNext - previous[0]
 			fraction := 0.0
 			if span != 0 {
-				fraction = (edge - previous.Longitude) / span
+				fraction = (edge - previous[0]) / span
 			}
-			crossingLatitude := previous.Latitude + fraction*(next.Latitude-previous.Latitude)
+			crossingLatitude := previous[1] + fraction*(next[1]-previous[1])
 			current = append(current, [2]float64{edge, crossingLatitude})
 			if len(current) >= 2 {
 				lines = append(lines, current)
 			}
-			current = [][2]float64{{otherEdge, crossingLatitude}, {next.Longitude, next.Latitude}}
+			current = [][2]float64{{otherEdge, crossingLatitude}, {next[0], next[1]}}
 			continue
 		}
-		current = append(current, [2]float64{next.Longitude, next.Latitude})
+		current = append(current, [2]float64{next[0], next[1]})
 	}
 	if len(current) >= 2 {
 		lines = append(lines, current)

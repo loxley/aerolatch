@@ -86,11 +86,18 @@ fields remain omitted.
 ```sh
 aerolatch track D85373 --record flight.ndjson
 aerolatch track --hex 4aca87 --provider adsb.fi --tui --record flight.ndjson
+aerolatch track D85373 --web --no-open --record flight.ndjson
 ```
 
 `track --record FILE` writes a new `aerolatch.track/v1` recording. It works with
-plain, `--json`, `--once`, and `--tui` tracking. The file must not already exist,
-and a bad output path fails before any aircraft request is made.
+plain, `--json`, `--once`, `--tui`, and `--web` tracking. The file must not
+already exist, and a bad output path fails before any aircraft request is made.
+With `track --web --record FILE`, each tracker snapshot is written to the
+recording before it is published to the loopback live page. Recording covers the
+full session independently of the live page's bounded history eviction and
+browser disconnects: the live page may show only its retained window while the
+recording keeps every emitted snapshot. `--web` adds no extra recording files
+and interactive `r` recording remains TUI-only.
 
 Each displayed `flight.Snapshot` emitted by the tracker is recorded unchanged:
 the target/query and callsign, route and destination, current aircraft, retained
@@ -411,6 +418,17 @@ infrastructure; before opt-in the HTML makes no external requests. The optional
 basemap depends on the external OpenFreeMap service and may fail offline; the
 local offline plot remains usable.
 
+The optional `track --web` live page is served only on loopback behind a random
+capability URL printed to stderr. Sharing that URL or token grants live access
+to the tracked flight while the command runs; stopping the command ends the
+session. The live page itself keeps state only in memory, writes no recording
+unless `--record FILE` is supplied, and makes no external requests before
+explicit OpenFreeMap basemap opt-in. After opt-in, basemap requests are
+restricted to `https://tiles.openfreemap.org` and reveal the user's IP address
+and viewed map area to OpenFreeMap and its infrastructure; the offline SVG plot
+remains usable if the map fails. Reconnects receive full current live state, and
+live history eviction or browser disconnects never truncate a `--record` file.
+
 ## Limitations
 
 - Recordings contain post-filter displayed snapshots, not raw provider
@@ -430,6 +448,11 @@ local offline plot remains usable.
   snapshot was received, so earlier displayed history is not reconstructed.
   Nearby detail recording captures the selected hex-track session rather than
   nearby-list polls, and nearby list `r` is intentionally disabled.
+- The `track --web` live page retains a bounded in-memory history (default 2000
+  fixes), drops old fixes from its viewport, and resynchronizes full retained
+  state on reconnect. That viewport truncation, SSE coalescing, and browser
+  disconnects never remove snapshots from `--record FILE`; the live page is not
+  a recording and cannot reconstruct snapshots from before it was opened.
 - Nearby resolution is the polling cadence. At 10 seconds, a fast aircraft moves
   roughly 0.5–0.8 nm between points.
 - Use `position_updated` for fix time. `checked_at` is when Aerolatch polled, not

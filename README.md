@@ -98,6 +98,10 @@ Alternatively, run directly with `go run . track D85373` or install with
 ./aerolatch track NSZ4366 --provider adsb.fi --tui
 ./aerolatch track --callsign RYR9UJ --destination ALC --provider adsb.fi --tui
 
+# Loopback-only live browser view; capability URL is printed to stderr only.
+./aerolatch track D85373 --web
+./aerolatch track D85373 --web --no-open --record flight.ndjson
+
 # Optional Swedavia airport boards and dated tracking (SWEDAVIA_API_KEY).
 ./aerolatch departures ARN --date 2026-10-21
 ./aerolatch arrivals ARN --date 2026-10-21 --json
@@ -434,6 +438,41 @@ presses do not trigger API calls: the existing tracker controls polling and retr
 After a fatal tracking error the dashboard displays **STOPPED** for inspection;
 press `q` to exit and return the error status. Exiting, cancellation, and signals
 restore the terminal's normal screen, cursor, and input settings.
+
+### Live browser view
+
+Add **`--web`** to serve a live browser view on a loopback-only (`127.0.0.1`)
+ephemeral port with a random capability URL. `--web` works without a terminal,
+leaves **stdout empty**, and prints `Live browser view: <URL>` once to
+**stderr** after route and Swedavia resolution and the same initial connecting
+frame used by `--tui`. It is incompatible with `--tui`, `--json`, and `--once`,
+and composes with the existing tracking, lookup, provider, destination,
+origin, date, Swedavia, interval, timeout, and `--record` options.
+
+By default the capability URL is opened with an argument-only OS launcher
+(`xdg-open`, `open`, or Windows `rundll32 url.dll,FileProtocolHandler`), never
+a shell. `--no-open` suppresses opening. An opener failure prints a non-fatal
+warning to stderr and never echoes the capability token; tracking continues.
+
+The URL path contains a bearer capability token: anyone with the URL can view
+the tracked flight while the command runs, and stopping the command ends the
+session. The page is loopback-only and rejects foreign Host headers. It updates
+over Server-Sent Events: the UI becomes **Live** only after a valid state/update
+event, shows telemetry, UTC fix/poll times, freshness and stale warnings, keeps
+the last recorded fix when no current fix exists, preserves missing-fix gaps and
+segments, bounds retained history, and resynchronizes full state on reconnect.
+Fix details are selectable by click or keyboard; reduced-motion preferences are
+honored; narrow/mobile layouts avoid horizontal overflow.
+
+No external requests are made before the user explicitly clicks **Load
+OpenFreeMap basemap**. The optional basemap is bundled locally and risks
+external style/tile/glyph/sprite requests only after opt-in to
+`https://tiles.openfreemap.org`, disclosing the user's IP address and viewed map
+area to OpenFreeMap and its infrastructure; the offline SVG plot remains usable
+if the map fails. `--web --record FILE` records every displayed tracker snapshot
+for the full session before publishing to the live page, independently of live
+history eviction and browser disconnects. Interactive `r` recording remains
+TUI-only.
 
 ### Estimated touchdown
 
@@ -840,29 +879,40 @@ an authenticated airport request. All airport tests use mocked data and dummy ke
 Live smoke tests can be run separately using the usage commands above.
 
 Node.js 22+ (built-in `WebSocket` and `fetch`) and Chromium or Google Chrome are
-needed for the HTML playback and browser tests; no npm packages, `package.json`,
-or bundler are used:
+needed for the HTML playback and live browser tests; no npm packages,
+`package.json`, or bundler are used:
 
 ```sh
 node --test scripts/trackweb_playback_core.test.cjs
+node --test scripts/trackweb_live_core.test.cjs
 go build -o /tmp/aerolatch-browser .
-AEROLATCH_BIN=/tmp/aerolatch-browser node --test scripts/trackweb_browser.test.mjs
+go test -c -o /tmp/aerolatch-cli.test ./internal/cli
+AEROLATCH_BIN=/tmp/aerolatch-browser \
+AEROLATCH_CLI_TEST_BIN=/tmp/aerolatch-cli.test \
+  node --test scripts/trackweb_browser.test.mjs
 ```
 
 The browser suite launches headless Chromium/Chrome with isolated temporary
-profiles, uses deterministic local CLI exports, blocks or intercepts all
-HTTP(S) traffic, and mocks the optional OpenFreeMap style with a blank local
-style; it makes no live provider or OpenFreeMap requests. Set
-`AEROLATCH_SCREENSHOT_DIR` to save optional PNG screenshots without committing
-them. See [quality gates and local validation](docs/quality.md#html-playback-and-browser-tests).
+profiles, uses deterministic local CLI exports, blocks or intercepts external
+HTTP(S) traffic, allows only loopback capability requests for the live page, and
+mocks the optional OpenFreeMap style with a blank local style; it makes no live
+provider or OpenFreeMap requests. Set `AEROLATCH_SCREENSHOT_DIR` to save optional
+PNG screenshots without committing them. The live browser fixture is the
+env-gated `TestTrackLiveCLIHelper` in the compiled `internal/cli` test binary:
+`AEROLATCH_TRACK_WEB_TEST=1` enables it, `AEROLATCH_TRACK_WEB_TEST_SCENARIO`
+selects `live`, `no-current`, or `stream`, `AEROLATCH_TRACK_WEB_TEST_STEP_MS`
+sets snapshot cadence, `AEROLATCH_TRACK_WEB_TEST_MAX_FIXES` and
+`AEROLATCH_TRACK_WEB_TEST_STALE_AFTER_MS` override live retention/freshness, and
+`AEROLATCH_TRACK_WEB_TEST_RECORD` writes an optional full-session NDJSON
+recording. See [quality gates and local validation](docs/quality.md#html-playback-and-browser-tests).
 
 ### CI and releases
 
 GitHub Actions runs formatting, `go mod verify`/`go mod tidy` checks, workflow
 linting with actionlint and ShellCheck, `go vet`, staticcheck, zizmor, Gitleaks,
-Node built-in playback-core and headless Chromium browser tests for exported
-HTML playback, cross-package unit and race tests with coverage, and the PTY
-smoke suite.
+Node built-in playback-core and live-core tests, headless Chromium browser tests
+for exported HTML playback and the live browser view, cross-package unit and
+race tests with coverage, and the PTY smoke suite.
 `govulncheck v1.11.0` scans source-mode for all six release targets (Linux,
 macOS, and Windows on amd64 and arm64) with release-compatible `CGO_ENABLED=0`
 and structured JSON validation; reachable symbol findings fail the mandatory
