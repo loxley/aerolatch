@@ -1019,3 +1019,55 @@ func TestLiveAssetsUseSharedCoreAndBoundedCallHistory(t *testing.T) {
 		t.Error("live assets must not use innerHTML")
 	}
 }
+
+func TestLiveServerUnexpectedServeErrorSignalsClosedAndStopsHandlers(t *testing.T) {
+	server, err := NewLiveServer(liveTestOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	server.shutdownTimeout = 2 * time.Second
+
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- server.Serve(context.Background())
+	}()
+	response, reader, closeSSE := openLiveSSE(t, server.URL())
+	defer closeSSE()
+	assertLiveSecurityHeaders(t, response.Header, true)
+	_ = readLiveStateEvent(t, reader)
+
+	// Fail the underlying HTTP listener unexpectedly while SSE is connected.
+	if err := server.listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closedBlock, err := readLiveSSEBlock(reader, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closedBlock.Event != "closed" {
+		t.Fatalf("unexpected serve error SSE block = %+v", closedBlock)
+	}
+	var closedPayload map[string]any
+	if err := json.Unmarshal([]byte(closedBlock.Data), &closedPayload); err != nil {
+		t.Fatal(err)
+	}
+	if closedPayload["reason"] != "session_closed" || closedPayload["schema"] != liveStateSchema {
+		t.Fatalf("unexpected closed payload: %+v", closedPayload)
+	}
+	var serveErr error
+	select {
+	case serveErr = <-serveDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve did not return after unexpected listener error")
+	}
+	if serveErr == nil || errors.Is(serveErr, http.ErrServerClosed) {
+		t.Fatalf("Serve error = %v, want unexpected listener error", serveErr)
+	}
+	if !errors.Is(serveErr, net.ErrClosed) {
+		t.Fatalf("Serve error = %v, want wrapped net.ErrClosed", serveErr)
+	}
+	if count := server.subscriberCount(); count != 0 {
+		t.Fatalf("subscribers after Serve returned = %d, want 0", count)
+	}
+}

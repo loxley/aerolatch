@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -508,6 +510,9 @@ func TestTrackWebNoOpenAndOpenerFailureWarning(t *testing.T) {
 				case <-time.After(2 * time.Second):
 					t.Fatal("opener was not called")
 				}
+			}
+			if tc.openerErr {
+				waitForOutput(t, &stderr, "warning: could not open the live browser view automatically:", 2*time.Second)
 			}
 			cancel()
 			select {
@@ -1415,5 +1420,133 @@ func TestTrackWebNoOpenSkipsBlockingOpener(t *testing.T) {
 	}
 	if out.String() != "" || strings.Count(stderr.String(), "Live browser view: ") != 1 || strings.Contains(stderr.String(), "warning:") {
 		t.Fatalf("unexpected output with --no-open: out=%q stderr=%q", out.String(), stderr.String())
+	}
+}
+
+func TestRunTrackWebSuppressesNonContextOpenerErrorOnShutdown(t *testing.T) {
+	openerStarted := make(chan struct{})
+	openerDone := make(chan struct{})
+	openerErr := errors.New("signal: killed")
+	opener := func(ctx context.Context, _ string) error {
+		close(openerStarted)
+		<-ctx.Done()
+		close(openerDone)
+		return openerErr
+	}
+	serveStarted := make(chan struct{})
+	serveStopped := make(chan struct{})
+	trackerStarted := make(chan struct{})
+	trackerStopped := make(chan struct{})
+	server := &fakeLiveBrowserServer{
+		url: "http://127.0.0.1:9000/s/canceled-opener-error/",
+		serve: func(ctx context.Context) error {
+			close(serveStarted)
+			<-ctx.Done()
+			close(serveStopped)
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stderr syncBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- runTrackWeb(ctx, &stderr, server, nil, opener, func(ctx context.Context, _ func(flight.Snapshot) error) error {
+			close(trackerStarted)
+			<-ctx.Done()
+			close(trackerStopped)
+			return ctx.Err()
+		})
+	}()
+	waitTestSignal(t, openerStarted, "opener start")
+	waitTestSignal(t, serveStarted, "server start")
+	waitTestSignal(t, trackerStarted, "tracker start")
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancellation error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runTrackWeb did not return after cancellation")
+	}
+	waitTestSignal(t, openerDone, "opener cleanup")
+	select {
+	case <-serveStopped:
+	default:
+		t.Fatal("server did not stop")
+	}
+	select {
+	case <-trackerStopped:
+	default:
+		t.Fatal("tracker did not stop")
+	}
+	if stderr.String() != "Live browser view: "+server.url+"\n" {
+		t.Fatalf("canceled opener error produced unexpected stderr: %q", stderr.String())
+	}
+}
+
+func TestLiveBrowserOpenerHelperProcess(t *testing.T) {
+	if os.Getenv("AEROLATCH_LIVE_OPENER_HELPER") != "1" {
+		t.Skip("live browser opener helper process")
+	}
+	_, _ = fmt.Fprintln(os.Stdout, "AEROLATCH_OPENER_READY")
+	time.Sleep(time.Hour)
+}
+
+func TestDefaultOpenTrackLiveBrowserCancellationNormalizesError(t *testing.T) {
+	originalCommand := newLiveBrowserCommand
+	t.Cleanup(func() { newLiveBrowserCommand = originalCommand })
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = reader.Close()
+		_ = writer.Close()
+	})
+	ready := make(chan bool, 1)
+	go func() {
+		scanner := bufio.NewScanner(reader)
+		for scanner.Scan() {
+			if strings.Contains(scanner.Text(), "AEROLATCH_OPENER_READY") {
+				ready <- true
+				return
+			}
+		}
+		ready <- false
+	}()
+	newLiveBrowserCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLiveBrowserOpenerHelperProcess$")
+		command.Env = append(os.Environ(), "AEROLATCH_LIVE_OPENER_HELPER=1")
+		command.Stdout = writer
+		return command
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- defaultOpenTrackLiveBrowser(ctx, "http://127.0.0.1:9000/s/secret-opener-token/")
+	}()
+	select {
+	case ok := <-ready:
+		if !ok {
+			t.Fatal("opener helper exited before signaling readiness")
+		}
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatal("opener helper did not signal readiness")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled default opener error = %v, want context.Canceled", err)
+		}
+		if strings.Contains(err.Error(), "secret-opener-token") {
+			t.Fatalf("canceled default opener error leaked token: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("default opener did not return after cancellation")
 	}
 }

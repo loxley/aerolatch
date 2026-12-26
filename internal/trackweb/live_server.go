@@ -133,6 +133,20 @@ func (s *LiveServer) signalClosed() {
 	})
 }
 
+func (s *LiveServer) shutdown() {
+	s.signalClosed()
+	shutdownTimeout := s.shutdownTimeout
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = liveShutdownTimeout
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	shutdownErr := s.server.Shutdown(shutdownCtx)
+	cancel()
+	if shutdownErr != nil {
+		_ = s.server.Close()
+	}
+}
+
 // Serve serves until ctx is cancelled, sends the final closed SSE event, and
 // shuts down active handlers gracefully.
 func (s *LiveServer) Serve(ctx context.Context) error {
@@ -145,23 +159,14 @@ func (s *LiveServer) Serve(ctx context.Context) error {
 	}()
 	select {
 	case <-ctx.Done():
-		s.signalClosed()
-		shutdownTimeout := s.shutdownTimeout
-		if shutdownTimeout <= 0 {
-			shutdownTimeout = liveShutdownTimeout
-		}
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-		shutdownErr := s.server.Shutdown(shutdownCtx)
-		cancel()
-		if shutdownErr != nil {
-			_ = s.server.Close()
-		}
+		s.shutdown()
 		err := <-serveErr
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
 		return nil
 	case err := <-serveErr:
+		s.shutdown()
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}

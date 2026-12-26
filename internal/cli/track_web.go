@@ -39,6 +39,10 @@ var newTrackLiveServer = func(options trackweb.LiveOptions) (liveBrowserServer, 
 
 var openTrackLiveBrowser liveBrowserOpener = defaultOpenTrackLiveBrowser
 
+var newLiveBrowserCommand = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, name, args...)
+}
+
 // liveBrowserOpenCommand selects an argument-only OS browser launcher. It
 // never uses a shell, so capability URLs are passed as single arguments.
 func liveBrowserOpenCommand(goos, rawURL string) (string, []string) {
@@ -52,9 +56,17 @@ func liveBrowserOpenCommand(goos, rawURL string) (string, []string) {
 	}
 }
 
+func runLiveBrowserCommand(ctx context.Context, command *exec.Cmd) error {
+	err := command.Run()
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 func defaultOpenTrackLiveBrowser(ctx context.Context, rawURL string) error {
 	name, args := liveBrowserOpenCommand(runtime.GOOS, rawURL)
-	return exec.CommandContext(ctx, name, args...).Run()
+	return runLiveBrowserCommand(ctx, newLiveBrowserCommand(ctx, name, args...))
 }
 
 func liveCapabilityToken(rawURL string) string {
@@ -165,10 +177,7 @@ func runTrackWeb(
 
 	handleOpenerResult := func(err error) {
 		openerDone = true
-		if err == nil {
-			return
-		}
-		if openCtx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		if err == nil || openCtx.Err() != nil {
 			return
 		}
 		warnLiveBrowserOpenFailure(errOut, liveURL, err)
