@@ -184,11 +184,13 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 		if *gnssMonitor {
 			initial.Interference = &flight.InterferenceAssessment{State: flight.InterferenceInsufficient, Reason: "Awaiting the first nearby poll."}
 		}
-		return dashboard.Browse(ctx, os.Stdin, out, initial, *interval,
+		detailRecorders := &nearbyDetailRecorderSlot{}
+		runErr := dashboard.BrowseWithRecorder(ctx, os.Stdin, out, initial, *interval,
 			scan, func(ctx context.Context, selection flight.Selection, emit func(flight.Snapshot) error) error {
 				resolver := provider.Resolver{Client: client, BaseURL: "https://api.adsbdb.com"}
 				return nearby.Inspect(ctx, source, resolver, selection, *interval, emit, inspectionOptions)
-			})
+			}, newNearbyDetailRecorderFactory(live.Name(), *interval, detailRecorders))
+		return detailRecorders.finalize(runErr)
 	}
 	if *jsonOutput {
 		encoder := json.NewEncoder(out)

@@ -163,7 +163,11 @@ No geocoding API key is needed for non-commercial use.
 
 The dashboard shows distance, compass bearing, altitude, speed, and position age.
 Use **↑↓ / j k** to select an aircraft, **Enter** to track it by hex, and **Esc** to
-return to a freshly polled nearby list. `q` or Ctrl+C quits from either screen.
+return to a freshly polled nearby list. In the selected-aircraft detail view,
+**`r`** starts/stops an independent `<hex>.ndjson` track recording in the current
+working directory (shown as `REC <hex>.ndjson`); Esc closes it cleanly. The
+nearby list itself does not use `r` for recording. `q` or Ctrl+C quits from
+either screen and closes an active detail recording cleanly.
 The selected hex stays selected as rows reorder; if it disappears, explicitly
 select another aircraft. Detail immediately retains the selected observation with
 its original timestamp and resolves a callsign-based reference route in the
@@ -204,7 +208,15 @@ NDJSON file, then replay it locally:
 `track ... --record FILE` saves the displayed tracked-flight snapshots in a
 separate `aerolatch.track/v1` format, including route, tracking state, landing
 estimates, arrival assessments, and airport reports. Replay preserves those
-recorded values without recomputing ETA or arrival results.
+recorded values without recomputing ETA or arrival results. In a live `track
+--tui` session without `--record`, press **`r`** to start/stop recording to
+`<query>.ndjson` in the current working directory; the dashboard shows
+`REC <filename>` while active, and an existing file fails cleanly without
+overwrite. Interactive and `--record` recordings never run as two writers for
+the same TUI session. Nearby detail `r` records its hex-track session separately
+without changing an independent nearby-list `--record` file. See
+[recording and replay](docs/recording.md) for interactive TUI recording rules,
+mid-session seeding, close/error semantics, and limitations.
 
 `replay` supports `--plain` (default), `--json`, `--tui`, and `--summary`
 output for both formats, plus tracked-flight `--html OUTPUT` export to a
@@ -390,7 +402,8 @@ terminal capabilities. The selected provider and its attribution remain visible.
 
 | Key | Action |
 | --- | --- |
-| `q`, Ctrl+C | Quit and cancel the tracker/request |
+| `q`, Ctrl+C | Quit and cancel the tracker/request; close active recording cleanly |
+| `r` | Start/stop interactive recording to `<query>.ndjson` (omitted when `--record` or replay owns/limits recording) |
 | ↑ / `k`, ↓ / `j` | Scroll older/newer events |
 | Page Up / Page Down | Scroll dashboard panels |
 | Home / `g` | Return to the top and newest events |

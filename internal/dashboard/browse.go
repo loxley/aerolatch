@@ -35,10 +35,22 @@ type browserDone struct {
 // A coordinator cancels and joins each poller before starting the next one.
 // Generation tags prevent queued observations from a previous view leaking in.
 func Browse(ctx context.Context, input io.Reader, output io.Writer, initial flight.NearbySnapshot, interval time.Duration, scan NearbyRunner, track DetailRunner) error {
+	return browse(ctx, input, output, initial, interval, scan, track, nil)
+}
+
+// BrowseWithRecorder is Browse with a per-detail-session recorder factory.
+// The factory is invoked only when entering detail and controls interactive
+// track recording independently of any nearby-list recording.
+func BrowseWithRecorder(ctx context.Context, input io.Reader, output io.Writer, initial flight.NearbySnapshot, interval time.Duration, scan NearbyRunner, track DetailRunner, newDetailRecorder DetailRecorderFactory) error {
+	return browse(ctx, input, output, initial, interval, scan, track, newDetailRecorder)
+}
+
+func browse(ctx context.Context, input io.Reader, output io.Writer, initial flight.NearbySnapshot, interval time.Duration, scan NearbyRunner, track DetailRunner, newDetailRecorder DetailRecorderFactory) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	requests := make(chan browserRequest, 1)
-	m := browserModel{nearby: newNearbyModel(initial, interval), initial: initial, interval: interval, generation: 1}
+	m := browserModel{nearby: newNearbyModel(initial, interval), initial: initial, interval: interval, generation: 1,
+		newDetailRecorder: newDetailRecorder}
 	m.nearby.detailDisabled = track == nil
 	m.transition = func(req browserRequest) tea.Cmd {
 		return func() tea.Msg {
@@ -108,26 +120,51 @@ func Browse(ctx context.Context, input io.Reader, output io.Writer, initial flig
 			}
 		}
 	}()
-	_, uiErr := program.Run()
+	finalModel, uiErr := program.Run()
 	cancel()
 	workerErr := <-ended
+	recordErr := browserRecordingError(finalModel)
 	if ctx.Err() != nil {
+		if recordErr != nil {
+			return errors.Join(ctx.Err(), recordErr)
+		}
 		return ctx.Err()
 	}
 	if uiErr != nil {
+		if recordErr != nil {
+			return errors.Join(uiErr, recordErr)
+		}
 		return uiErr
+	}
+	if recordErr != nil {
+		if workerErr != nil && !errors.Is(workerErr, context.Canceled) {
+			return errors.Join(workerErr, recordErr)
+		}
+		return recordErr
 	}
 	return workerErr
 }
 
+func browserRecordingError(final tea.Model) error {
+	switch m := final.(type) {
+	case browserModel:
+		return m.detail.recordError
+	case *browserModel:
+		return m.detail.recordError
+	default:
+		return nil
+	}
+}
+
 type browserModel struct {
-	nearby     nearbyModel
-	detail     model
-	detailMode bool
-	initial    flight.NearbySnapshot
-	interval   time.Duration
-	generation uint64
-	transition func(browserRequest) tea.Cmd
+	nearby            nearbyModel
+	detail            model
+	detailMode        bool
+	initial           flight.NearbySnapshot
+	interval          time.Duration
+	generation        uint64
+	transition        func(browserRequest) tea.Cmd
+	newDetailRecorder DetailRecorderFactory
 }
 
 func (m browserModel) Init() tea.Cmd { return tick() }
@@ -159,6 +196,9 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if m.detailMode {
 		next, cmd := m.detail.Update(message)
 		m.detail = next.(model)
+		if m.detail.recordError != nil {
+			return m, tea.Quit
+		}
 		if m.detail.returnToNearby {
 			selected := m.nearby.selected
 			width, height := m.nearby.width, m.nearby.height
@@ -182,8 +222,16 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 		}
+		var recorder Recorder
+		if m.newDetailRecorder != nil {
+			recorder = m.newDetailRecorder(selection)
+		}
 		m.detail = newModelWithPalette(nearby.InitialInspection(selection, m.initial.Source), m.interval, m.nearby.styles)
 		m.detail.canReturn = true
+		m.detail.recorder = recorder
+		if recorder != nil {
+			m.detail.recording = recorder.Status()
+		}
 		m.detail.width, m.detail.height = m.nearby.width, m.nearby.height
 		m.detailMode = true
 		m.generation++

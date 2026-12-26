@@ -357,7 +357,27 @@ def track_record_scenario(binary, name):
         terminal.wait(b"AEROLATCH / RADAR VIEW")
         terminal.queries_allowed = False
         terminal.wait(b"TEST123")
+        # With --record active, r must not start a second interactive recording.
+        terminal.send(b"r")
         terminal.finish(marker=b"CLI_TRACK_LIFECYCLE_OK")
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
+def track_interactive_record_scenario(binary, name):
+    terminal = Terminal(binary, "track-interactive-record", sessions=1, test_name="TestTrackCLITerminalHelper")
+    try:
+        terminal.wait(b"AEROLATCH / RADAR VIEW")
+        terminal.queries_allowed = False
+        terminal.wait(b"TEST123")
+        start = terminal.send(b"r")
+        terminal.wait(b"REC abc001.ndjson", start)
+        start = terminal.send(b"r")
+        terminal.wait(b"Recording stopped: abc001.ndjson", start)
+        start = terminal.send(b"r")
+        terminal.wait(b"Recording failed:", start)
+        terminal.finish(marker=b"CLI_TRACK_INTERACTIVE_RECORD_OK")
         print(f"PASS foreground PTY: {name}")
     finally:
         terminal.close()
@@ -427,6 +447,32 @@ def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
         terminal.close()
 
 
+def nearby_record_scenario(binary, name):
+    terminal = Terminal(binary, "nearby-cli-record", sessions=2)
+    try:
+        terminal.wait(b"CHOOSE LOCATION")
+        terminal.queries_allowed = False
+        start = terminal.send(b"j\r")
+        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"TEST123", start)
+        # List r must not start recording; only nearby detail owns a track controller.
+        terminal.send(b"r")
+        start = terminal.send(b"\r")
+        terminal.wait(b"RADAR VIEW", start)
+        terminal.wait(b"TEST123", start)
+        terminal.wait(b"ARN", start)
+        terminal.wait(b"Phase: descent", start)
+        start = terminal.send(b"r")
+        terminal.wait(b"REC abc001.ndjson", start)
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"TEST123", start)
+        terminal.finish(marker=b"CLI_NEARBY_RECORD_OK")
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
 def replay_scenario(binary, name):
     terminal = Terminal(binary, "nearby-replay", sessions=1)
     try:
@@ -435,6 +481,7 @@ def replay_scenario(binary, name):
         terminal.wait(b"REPLAY1")
         terminal.wait(b"REPLAY2")
         assert not terminal.ever_displayed(b"CLOCK SKEW"), "compressed nearby playback produced a false clock-skew state"
+        terminal.send(b"r")
         terminal.finish()
         print(f"PASS foreground PTY: {name}")
     finally:
@@ -454,8 +501,10 @@ def main():
     scenario(binary, "SFT/ARN airport arrival after ADS-B loss; shared board cache", "nearby-cli-swedavia", cycles=2)
     scenario(binary, "Esc during a stalled authenticated airport request", "nearby-cli-swedavia-slow")
     scenario(binary, "exported key with explicit Swedavia opt-out", "nearby-cli-swedavia-off")
+    nearby_record_scenario(binary, "nearby list and detail interactive recordings stay independent")
     replay_scenario(binary, "recorded nearby replay without network access")
     track_record_scenario(binary, "recorded track TUI closes cleanly on quit")
+    track_interactive_record_scenario(binary, "track TUI r records, stops, and rejects overwrite")
     track_replay_scenario(binary, "recorded track replay renders final frame and exits without network access")
 
 

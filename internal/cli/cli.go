@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"aerolatch/internal/dashboard"
 	"aerolatch/internal/flight"
 	"aerolatch/internal/provider"
 	"aerolatch/internal/recording"
@@ -270,14 +269,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	}
 	var recorder *recording.TrackWriter
 	if set["record"] {
-		var lookup *flight.Target
-		if target.Value != "" {
-			copied := target
-			lookup = &copied
-		}
-		recorder, err = recording.CreateTrack(*recordPath, recording.TrackMetadata{
-			Provider: live.Name(), Interval: *interval, Query: query, Callsign: callsign, Lookup: lookup,
-		})
+		recorder, err = recording.CreateTrack(*recordPath, trackRecordingMetadata(live.Name(), *interval, query, callsign, target))
 		if err != nil {
 			return err
 		}
@@ -285,6 +277,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 			err = finishRecordingExit(err, recorder.Close, recorder.CloseIncomplete)
 		}()
 	}
+	interactiveRecorder := newTrackTUIInteractiveRecorder(*tui, set["record"], trackRecordingMetadata(live.Name(), *interval, query, callsign, target))
 	recordEmit := func(emit func(flight.Snapshot) error) func(flight.Snapshot) error {
 		if recorder == nil {
 			return emit
@@ -308,7 +301,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		} else if route != nil {
 			initial.Destination = &flight.Destination{Airport: route.Destination, Source: "adsbdb", DataSource: "adsbdb"}
 		}
-		return dashboard.Run(ctx, os.Stdin, out, initial, *interval, func(ctx context.Context, emit func(flight.Snapshot) error) error {
+		return runTrackTUI(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, func(ctx context.Context, emit func(flight.Snapshot) error) error {
 			return tracker.Run(ctx, live, options, recordEmit(emit))
 		})
 	}

@@ -106,6 +106,47 @@ Crashes, `SIGKILL`, terminal closes, and write failures leave no footer, just as
 for nearby recordings. Recording writes are serialized, so concurrent emissions
 cannot interleave partial lines.
 
+### Interactive TUI recording
+
+In a live `track --tui` session without `--record`, press **`r`** to start or
+stop an interactive track recording. The default output is `<query>.ndjson` in
+the current working directory. The query is converted to one safe filename
+component in the current working directory: path separators, traversal names,
+leading-dot names, control characters, and empty, overly long, or otherwise
+invalid sanitized names are rejected with an error. Other characters outside
+ASCII letters, digits, hyphen, underscore, and dot are replaced with '_'. The
+result cannot escape the directory. Existing files are never overwritten.
+
+The dashboard shows `REC <filename>` while active, adds recording events to the
+event log, and lists the recording key in help and footer keys. Starting
+mid-session seeds sequence 1 with the currently displayed tracker snapshot only
+after a tracker snapshot has been received; the synthetic initial placeholder is
+not recorded. Each subsequent displayed tracker snapshot is recorded unchanged.
+The fixed header metadata (provider, interval, query, callsign and lookup)
+matches `track --record FILE` for the same session.
+
+Pressing `r` again closes the recording cleanly with a complete footer. Pressing
+`r` a third time retries the same default path and fails cleanly if that file
+exists while tracking continues. Start failures (existing file, unusable or
+invalid default filename) show an error and leave tracking running. Active write
+or close failures do not claim a complete recording: recording stops with an
+error and attempts the existing incomplete/close-failure semantics. `q`, Ctrl+C,
+normal completion, and Esc when leaving nearby detail close an active recording
+cleanly; fatal tracking errors close it with `complete: false`. Recording and
+toggling it write only local files and make no API requests. When `--record FILE`
+already owns a TUI recording, `r` does not start a second interactive recording
+or overwrite its path.
+
+In nearby detail, `r` starts/stops a separate `aerolatch.track/v1` recording to
+`<hex>.ndjson` in the current working directory. Its header represents that
+hex-track detail session (provider, interval, query/lookup equal to the selected
+hex, no callsign), analogous to `track --hex <hex> --record`. Each detail
+session has its own controller; returning to the nearby list with Esc closes an
+active detail recording cleanly, and nearby list `r` does nothing. Nearby list
+`--record FILE` remains an independent `aerolatch.nearby/v1` recording; detail
+snapshots do not enter it, and detail track files use their own controller and
+path. Replay and non-TUI modes do not offer interactive recording.
+
 Track replay preserves the displayed derived values; it does **not** recompute
 landing estimates or arrival assessments.
 
@@ -331,6 +372,14 @@ local offline plot remains usable.
   assessments, and other derived fields are replayed as recorded and are not
   recomputed. Algorithm or threshold changes do not retroactively alter a
   recorded flight; recomputing them would require a separate input-replay mode.
+- Interactive `r` recording requires a live interactive tracking dashboard or
+  nearby detail view. Default `<query>.ndjson` and `<hex>.ndjson` paths are fixed
+  for the session and in the current working directory; there is no arbitrary
+  interactive output path prompt, path rotation, or overwrite. Mid-session start
+  records the currently displayed snapshot as sequence 1 only after a tracker
+  snapshot was received, so earlier displayed history is not reconstructed.
+  Nearby detail recording captures the selected hex-track session rather than
+  nearby-list polls, and nearby list `r` is intentionally disabled.
 - Nearby resolution is the polling cadence. At 10 seconds, a fast aircraft moves
   roughly 0.5–0.8 nm between points.
 - Use `position_updated` for fix time. `checked_at` is when Aerolatch polled, not
