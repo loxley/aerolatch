@@ -451,6 +451,24 @@ jobs:
         run: go vet ./...
       - name: Coverage and Go policy gate unit tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+      - name: Node playback core tests
+        run: node --test scripts/trackweb_playback_core.test.cjs
+      - name: Build CLI for browser tests
+        run: go build -trimpath -o "$RUNNER_TEMP/aerolatch-browser" .
+      - name: Verify browser test prerequisites
+        run: |
+          node --version
+          node -e 'if (typeof WebSocket !== "function" || typeof fetch !== "function") { console.error("Node.js 22+ with WebSocket and fetch is required"); process.exit(1); }'
+          browser="$(command -v chromium || command -v chromium-browser || command -v google-chrome || command -v google-chrome-stable || true)"
+          if [[ -z "$browser" ]]; then
+            echo "Chromium or Google Chrome is required for trackweb browser tests" >&2
+            exit 1
+          fi
+          "$browser" --version
+      - name: Browser playback tests
+        env:
+          AEROLATCH_BIN: ${{ runner.temp }}/aerolatch-browser
+        run: node --test scripts/trackweb_browser.test.mjs
       - name: Race tests and cross-package coverage
         run: |
           go test -race -covermode=atomic -count=1 -timeout=5m \

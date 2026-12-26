@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "overall_min_percent": "88.5",
+  "overall_min_percent": "89.0",
   "ratchet_increment_percent": "0.5",
   "changed_line_min_percent": "80",
   "new_package_min_percent": "80",
@@ -20,7 +20,8 @@
     "aerolatch/internal/provider",
     "aerolatch/internal/recording",
     "aerolatch/internal/schedule",
-    "aerolatch/internal/tracker"
+    "aerolatch/internal/tracker",
+    "aerolatch/internal/trackweb"
   ],
-  "measured_percent": "88.56"
+  "measured_percent": "89.17"
 }

@@ -231,32 +231,82 @@ recorded) in SVG tooltips and a fix table. It derives points only from current
 `position_updated`, excludes retained `last_observed` rows, collapses repeated
 fixes, breaks the line at missing observations and fix-time jumps exceeding
 twice the recorded polling interval, and unwraps antimeridian crossings so no
-line spans the world. Recording-derived text is HTML-escaped. The output uses
-only inline local CSS and SVG, includes source attribution, and makes no
-external requests; sharing the HTML shares the recorded flight and location
-data. Export reads the existing track format without changing its schema,
-preserves original observation times and reader validation, prints
-incomplete-recording warnings to standard error, and leaves no partial output
-on cancellation or read/write errors. It reports a clear error when the
-recording has no plottable fix. `--html` cannot be combined with `--plain`,
-`--json`, `--tui`, `--summary`, `--speed` or `--gnss-monitor`.
+line spans the world. Recording-derived text is HTML-escaped, and playback
+state is rendered through text/DOM APIs rather than HTML injection. The output
+uses only inline local CSS, SVG, JSON playback data, and JavaScript, includes
+source attribution, and makes no external requests; sharing the HTML shares the
+recorded flight and location data. Export reads the existing track format
+without changing its schema, preserves original observation times and reader
+validation, prints incomplete-recording warnings to standard error, and leaves
+no partial output on cancellation or read/write errors. It reports a clear
+error when the recording has no plottable fix. `--html` cannot be combined with
+`--plain`, `--json`, `--tui`, `--summary`, `--speed` or `--gnss-monitor`.
 
-Default `--html` exports remain completely offline: they contain no scripts,
-external styles, fonts, images or network requests. `--basemap openfreemap` is
-accepted only with tracked-flight `--html` exports and adds an optional
+### HTML animated playback
+
+The offline HTML viewer opens paused at the first recorded fix. Play, pause,
+restart, timeline scrub (which pauses playback), a speed selector
+(1×, 2×, 5×, 10×, 30×), a route mode selector (progressive trail up to the
+playhead or complete recorded route), and an optional camera-follow checkbox
+drive the same playback state for the SVG plot and any loaded basemap. Keyboard
+shortcuts include `Space` to play/pause, `R` to restart and pause, `Home`/`End`
+for the timeline bounds, and left/right arrows to step between recorded fixes.
+Global shortcuts are suppressed while focus is in interactive or focusable
+elements, including inputs, textareas, selects, buttons, summaries, links,
+contenteditable regions, `role="button"` controls, and focusable SVG fix
+markers. Native range, select, summary, link, editable and button behavior is
+preserved; pressing `Space` or `Enter` on a fix marker selects that fix without
+toggling playback. The status and aircraft panels update with the playhead,
+showing callsign/registration/hex, altitude, ground speed, heading, recorded fix
+time in UTC, and whether the position is a recorded fix, interpolated, in a gap,
+or at a discontinuity. Interpolated timeline values in the playback status line
+are labeled `playback/display time (UTC, interpolated)` rather than as a
+recorded timestamp; the aircraft panel's `Recorded fix time (UTC)` remains the
+recorded source fix timestamp. Interpolation occurs only between adjacent fixes in a
+continuous recorded segment and uses the shortest longitude arc across the
+antimeridian; no marker or trail is drawn across gaps or discontinuities.
+Non-positive timestamp deltas keep playback monotonic and enter an explicit
+discontinuity state. Positive recorded gaps consume elapsed playback time and
+hide the moving marker with a no-current-fix status. Heading uses recorded
+`Track` when present, otherwise calculated `GroundTrack` marked with `~`;
+missing headings use a neutral, unrotated marker. The info panel labels
+interpolated and unavailable values. With `prefers-reduced-motion: reduce` (or
+the matching media query), playback never autoplays, CSS transitions and
+animations are disabled, marker and trail updates step through recorded fixes
+instead of interpolating, and camera follow jumps instantly when used on a
+map. The viewer is keyboard-accessible and responsive on narrow screens.
+
+Camera follow centers the optional basemap on the moving marker; the offline
+SVG overview has no pan/zoom follow and says so in its status note. MapLibre
+builds the full route geometry and per-fix edge features once as static sources.
+Progressive completed-trail visibility/filter changes happen only when playback
+crosses recorded fixes or segments, scrubs, or toggles route mode; each
+animation frame updates only a lightweight current-tail source (a short line
+from the latest recorded fix to the interpolated marker, split at the
+antimeridian when needed) plus the marker. Backward scrubs, gaps,
+discontinuities, segment changes, and complete/progressive toggles recompute
+from the current playback snapshot without stale geometry, and loading the
+basemap preserves the current playhead.
+
+Default `--html` exports remain completely offline: they contain inline
+scripts and styles only, with no external scripts, stylesheets, fonts, images
+or network requests, and the offline Content-Security-Policy keeps
+`default-src 'none'` while allowing only inline scripts/styles. Map assets and
+OpenFreeMap URLs are not embedded in the default export. `--basemap openfreemap`
+is accepted only with tracked-flight `--html` exports and adds an optional
 opt-in basemap view. The pinned MapLibre GL JS 5.24.2 assets (BSD-3-Clause) are
 embedded locally in the generated HTML; no external renderer assets are
 fetched. The map is not initialized until the user clicks the explicit load
 control. The notice and control disclose that loading the basemap makes
 external requests to `https://tiles.openfreemap.org` for the OpenFreeMap style,
 vector tiles, glyphs and sprites, revealing the user's IP address and viewed
-map area to OpenFreeMap and its infrastructure. Map attribution shows
-OpenFreeMap, OpenMapTiles and OpenStreetMap. The offline SVG plot remains
-visible and usable if basemap loading or tile requests fail. Fix markers in both
-the offline plot and the map select the same local fix details panel, and
-recording-derived details are rendered as plain text. The map-enabled export's
-Content-Security-Policy restricts external resources to
-`https://tiles.openfreemap.org`; the default offline export keeps the stricter
+map area to OpenFreeMap and its infrastructure, both before and after opt-in.
+Map attribution shows OpenFreeMap, OpenMapTiles and OpenStreetMap. The offline
+SVG plot remains visible and usable if basemap loading or tile requests fail.
+Fix markers in both the offline plot and the map select the same local fix
+details panel, and recording-derived details are rendered as plain text. The
+map-enabled export's Content-Security-Policy restricts external resources to
+`https://tiles.openfreemap.org`; the default offline export keeps its stricter
 no-external-resources policy. `--basemap` requires `--html`, supports only
 `openfreemap`, and is rejected for nearby recordings and other replay modes.
 

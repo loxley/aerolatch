@@ -22,7 +22,9 @@ unrelated changes in the same pull request.
   smoke tooling.
 - Git and a shell environment. GitHub CLI (`gh`) is optional for opening pull
   requests and inspecting checks.
-- No Node.js or additional build system is required.
+- Node.js 22+ with built-in `WebSocket` and `fetch`, plus Chromium or Google
+  Chrome, for the HTML playback-core and headless browser tests. No npm
+  packages, `package.json`, or bundler are required.
 
 ### Maintainers with repository write access
 
