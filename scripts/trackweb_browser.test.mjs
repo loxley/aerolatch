@@ -744,6 +744,12 @@ test("offline viewer loads offline and supports playback, interpolation, gaps, d
     assert.equal(await page.evaluate("document.getElementById('playback-pause').disabled"), true);
     assert.equal(await page.evaluate("document.getElementById('playback-follow-note').textContent.includes('Camera follow is unavailable in the offline SVG overview')"), true);
     assert.equal(await page.evaluate("document.getElementById('playback-reduced-motion-note').hidden"), true);
+    const hiddenDetails = await page.evaluate(`(() => {
+      const node = document.getElementById("fix-details-values");
+      return { hidden: node.hidden, display: getComputedStyle(node).display };
+    })()`);
+    assert.equal(hiddenDetails.hidden, true, "fix details must start hidden");
+    assert.equal(hiddenDetails.display, "none", "hidden fix details must not render in offline exports");
 
     const speedOptions = await page.evaluate("Array.from(document.querySelectorAll('#playback-speed option')).map((option) => option.value)");
     assert.deepEqual(speedOptions, ["1", "2", "5", "10", "30"]);
@@ -960,6 +966,7 @@ test("keyboard shortcuts preserve interactive focus, native controls, summary to
     assert.equal(state.player.playing, false, "Space on fix marker must not start playback");
     assert.equal(state.player.playhead_ms, 5000, "Space on fix marker must not scrub");
     assert.equal(await page.evaluate("document.getElementById('fix-details-values').hidden"), false);
+    assert.equal(await page.evaluate("getComputedStyle(document.getElementById('fix-details-values')).display"), "grid");
     assert.equal(await textOf(page, "#fix-detail-number"), "2");
     await page.pressKey("r");
     assert.equal((await getState(page)).player.playhead_ms, 5000, "R on fix marker must not restart playback");
@@ -1077,6 +1084,42 @@ test("keyboard shortcuts preserve interactive focus, native controls, summary to
 
     assert.equal(page.externalUrls.size, 0);
     assertNoPageErrors(page, "keyboard focus scenario");
+  } finally {
+    if (page) await page.close();
+    await browser.close();
+  }
+});
+
+test("natural completion replay starts fresh without an idle-time jump", { timeout: 45000 }, async (t) => {
+  const browser = await ChromiumBrowser.launch({ webgl: true });
+  let page;
+  try {
+    page = await openOffline(browser);
+    await selectValue(page, "playback-speed", "30");
+    await scrub(page, 39700);
+    assert.equal((await getState(page)).player.playing, false);
+    await clickID(page, "playback-play");
+    await page.waitFor(
+      "window.__aerolatchPlayback.getPlayerState().playing === false && window.__aerolatchPlayback.getPlayerState().playhead_ms === 40000",
+      { description: "playback finishes naturally", timeoutMs: 3000 }
+    );
+    await delay(700);
+    await clickID(page, "playback-play");
+    await page.waitFor(
+      "window.__aerolatchPlayback.getPlayerState().playing === true && window.__aerolatchPlayback.getPlayerState().playhead_ms > 0",
+      { description: "replay starts advancing", timeoutMs: 1500 }
+    );
+    let state = await getState(page);
+    assert.equal(state.player.playing, true, "replay after natural completion must be playing");
+    assert.ok(state.player.playhead_ms > 0);
+    assert.ok(state.player.playhead_ms < 5000, `replay jumped to ${state.player.playhead_ms}ms after idle time`);
+    await page.waitFrames(2);
+    state = await getState(page);
+    assert.equal(state.player.playing, true, "replay must not immediately end after natural completion");
+    assert.ok(state.player.playhead_ms < 5000);
+    assert.equal(page.externalUrls.size, 0);
+    assertNoPageErrors(page, "natural completion replay");
+    t.diagnostic(`browser=${browserInfo.version}`);
   } finally {
     if (page) await page.close();
     await browser.close();
@@ -1370,6 +1413,40 @@ test("basemap synchronizes with mocked OpenFreeMap style, preserves playhead and
       return Math.abs(center.lng - (${state.snapshot.position.lon})) < 0.01 &&
         Math.abs(center.lat - (${state.snapshot.position.lat})) < 0.01;
     })()`, { description: "normal camera follow reaches marker", timeoutMs: 4000 });
+    await page.waitFor("typeof window.__trackHTMLMap.map.isEasing !== 'function' || !window.__trackHTMLMap.map.isEasing()", {
+      description: "normal camera follow easing settled",
+    });
+
+    // Re-enabling follow must recenter on the unchanged marker even after a manual pan while paused.
+    assert.equal((await getState(page)).player.playing, false, "follow re-enable test must be paused");
+    await page.evaluate(`(() => {
+      const box = document.getElementById("playback-follow");
+      box.checked = false;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    assert.equal((await getState(page)).player.follow, false);
+    await page.evaluate("(() => { window.__trackHTMLMap.map.jumpTo({ center: [0, 0] }); return true; })()");
+    await page.waitFor(`(() => {
+      const center = window.__trackHTMLMap.map.getCenter();
+      return Math.abs(center.lng) < 0.01 && Math.abs(center.lat) < 0.01;
+    })()`, { description: "manual map pan", timeoutMs: 2000 });
+    await page.evaluate("window.__trackCameraCalls = []");
+    await page.evaluate(`(() => {
+      const box = document.getElementById("playback-follow");
+      box.checked = true;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    assert.equal((await getState(page)).player.follow, true);
+    const reenabledCameraCalls = await page.evaluate("window.__trackCameraCalls.slice()");
+    assert.ok(reenabledCameraCalls.some((call) => call.type === "ease" && call.center), "re-enabling follow must recenter on unchanged marker");
+    await page.waitFor(`(() => {
+      const center = window.__trackHTMLMap.map.getCenter();
+      return Math.abs(center.lng - (${state.snapshot.position.lon})) < 0.01 &&
+        Math.abs(center.lat - (${state.snapshot.position.lat})) < 0.01;
+    })()`, { description: "re-enabled camera follow reaches unchanged marker", timeoutMs: 4000 });
+    await page.waitFor("typeof window.__trackHTMLMap.map.isEasing !== 'function' || !window.__trackHTMLMap.map.isEasing()", {
+      description: "re-enabled camera follow easing settled",
+    });
 
     await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     await page.waitFor("window.__aerolatchPlayback.isReducedMotion() === true", { description: "reduced motion media change" });

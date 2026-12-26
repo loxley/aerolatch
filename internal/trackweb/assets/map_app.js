@@ -27,6 +27,7 @@
     appliedTrailKey: null,
     currentTailSignature: "",
     lastFollowCenterKey: null,
+    lastFollowActive: false,
     metrics: emptyMetrics(),
   };
   window.__trackHTMLMap = state;
@@ -178,6 +179,7 @@
     state.appliedTrailKey = null;
     state.currentTailSignature = "";
     state.lastFollowCenterKey = null;
+    state.lastFollowActive = false;
     state.metrics = emptyMetrics();
     const fullRoute = routeFeatures();
     const edges = routeEdgeFeatures();
@@ -374,9 +376,18 @@
     state.metrics.currentTailMaxCoordinateCount = Math.max(state.metrics.currentTailMaxCoordinateCount, coordinateCount);
   }
 
-  function syncMapPlayback(snapshot, route) {
+  function syncMapPlayback(snapshot, route, playerState) {
     if (!state.map || !state.mapReady) return;
     const map = state.map;
+    const followState = playerState || (playback ? playback.getPlayerState() : null);
+    const follow = Boolean(followState && followState.follow === true);
+    if (!follow) {
+      state.lastFollowCenterKey = null;
+      state.lastFollowActive = false;
+    } else if (!state.lastFollowActive) {
+      state.lastFollowCenterKey = null;
+      state.lastFollowActive = true;
+    }
     state.metrics.mapSyncCalls += 1;
     if (map.getLayer("track-route-line")) {
       updateMapRouteLayers(map, route, snapshot);
@@ -399,19 +410,16 @@
             : "rotate(" + (Math.round(heading.deg * 100) / 100) + "deg)";
         }
       }
-      if (playback && snapshot.marker_visible && snapshot.position) {
-        const playerState = playback.getPlayerState();
-        if (playerState.follow) {
-          const center = [snapshot.position.lon, snapshot.position.lat];
-          const centerKey = center[0] + "," + center[1];
-          if (state.lastFollowCenterKey !== centerKey) {
-            if (playback.isReducedMotion()) {
-              map.jumpTo({ center: center });
-              state.lastFollowCenterKey = centerKey;
-            } else if (typeof map.isEasing !== "function" || !map.isEasing()) {
-              map.easeTo({ center: center, duration: 180, essential: true });
-              state.lastFollowCenterKey = centerKey;
-            }
+      if (follow && snapshot.marker_visible && snapshot.position) {
+        const center = [snapshot.position.lon, snapshot.position.lat];
+        const centerKey = center[0] + "," + center[1];
+        if (state.lastFollowCenterKey !== centerKey) {
+          if (playback && playback.isReducedMotion()) {
+            map.jumpTo({ center: center });
+            state.lastFollowCenterKey = centerKey;
+          } else if (typeof map.isEasing !== "function" || !map.isEasing()) {
+            map.easeTo({ center: center, duration: 180, essential: true });
+            state.lastFollowCenterKey = centerKey;
           }
         }
       }
@@ -419,8 +427,8 @@
   }
 
   if (playback && typeof playback.subscribe === "function") {
-    playback.subscribe(function (snapshot, route) {
-      syncMapPlayback(snapshot, route);
+    playback.subscribe(function (snapshot, route, playerState) {
+      syncMapPlayback(snapshot, route, playerState);
     });
   }
 
@@ -434,6 +442,7 @@
     state.appliedTrailKey = null;
     state.currentTailSignature = "";
     state.lastFollowCenterKey = null;
+    state.lastFollowActive = false;
     if (playback) playback.setBasemapReady(false);
     if (state.mapMarker && typeof state.mapMarker.remove === "function") {
       try { state.mapMarker.remove(); } catch (ignored) {}
@@ -480,7 +489,7 @@
           fitBasemap(map, playbackData && playbackData.fixes ? playbackData.fixes : data.points);
           if (playback) {
             playback.setBasemapReady(true);
-            syncMapPlayback(playback.getSnapshot(), playback.getRouteState());
+            syncMapPlayback(playback.getSnapshot(), playback.getRouteState(), playback.getPlayerState());
             if (state.selectedFixID !== null) highlightFix(state.selectedFixID);
           } else if (state.selectedFixID !== null) {
             highlightFix(state.selectedFixID);

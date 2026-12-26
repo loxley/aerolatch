@@ -356,12 +356,6 @@
       };
     }
     const time = clamp(playheadMs, 0, timeline.duration_ms);
-    if (time <= 0) {
-      const first = makeFixState(fixes[0], 0, timeline, { playheadMs: 0, reducedMotion: false });
-      first.playhead_ms = time;
-      return first;
-    }
-
     const discontinuities = timeline.gaps.filter(function (gap) {
       return gap.non_positive_time && Math.abs(gap.to_playback_ms - time) < 1e-6;
     });
@@ -378,6 +372,11 @@
       fixState.status_message = "Discontinuity: " + reasonLabel(gap.reason) +
         "; playback remains monotonic at fix " + fix.id + " (" + fix.time_utc + ")";
       return fixState;
+    }
+    if (time <= 0) {
+      const first = makeFixState(fixes[0], 0, timeline, { playheadMs: 0, reducedMotion: false });
+      first.playhead_ms = time;
+      return first;
     }
 
     const exactIndex = upperBound(timeline.playback_ms, time) - 1;

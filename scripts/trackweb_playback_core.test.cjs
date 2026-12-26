@@ -345,3 +345,44 @@ test("timeline helpers handle empty and single-fix recordings", function () {
   assert.equal(core.formatDuration(65000), "1m 5s");
   assert.equal(core.formatUTC(null), "unavailable");
 });
+
+test("non-positive first timestamp delta produces discontinuity state at playback time zero", function () {
+  const data = sampleData(
+    [
+      fix(1, 1000, 10, 20, 0),
+      fix(2, 500, 11, 21, 1),
+      fix(3, 2500, 12, 22, 1),
+    ],
+    [
+      { index: 0, start_fix: 0, end_fix: 0 },
+      { index: 1, start_fix: 1, end_fix: 2 },
+    ],
+    [
+      { after_fix: 0, before_fix: 1, reason: "non_positive_interval", recorded_delta_ms: -500 },
+    ]
+  );
+  const timeline = core.buildTimeline(data);
+  assert.deepEqual(timeline.playback_ms, [0, 0, 2000]);
+  assert.equal(timeline.duration_ms, 2000);
+  assert.equal(timeline.gaps[0].duration_ms, 0);
+  assert.equal(timeline.gaps[0].non_positive_time, true);
+
+  const start = core.stateAt(data, timeline, 0);
+  assert.equal(start.state, "discontinuity");
+  assert.equal(start.fix_index, 1);
+  assert.equal(start.position.lat, 11);
+  assert.equal(start.marker_visible, true);
+  assert.equal(start.discontinuity.reason, "non_positive_interval");
+  assert.match(start.status_message, /playback remains monotonic/);
+
+  const after = core.stateAt(data, timeline, 1000);
+  assert.equal(after.state, "interpolated");
+  assert.equal(after.from_fix_index, 1);
+  assert.equal(after.to_fix_index, 2);
+  assert.equal(after.fraction, 0.5);
+  assert.equal(after.position.lat, 11.5);
+
+  const end = core.stateAt(data, timeline, 2000);
+  assert.equal(end.state, "fix");
+  assert.equal(end.fix_index, 2);
+});

@@ -254,13 +254,20 @@
     if (animationFrame !== null || typeof requestAnimationFrame !== "function") return;
     const frame = function (timestamp) {
       animationFrame = null;
-      if (!playerState.playing) return;
+      if (!playerState.playing) {
+        lastFrameTime = null;
+        return;
+      }
       if (lastFrameTime === null) lastFrameTime = timestamp;
       const wallDelta = Math.max(0, timestamp - lastFrameTime);
       lastFrameTime = timestamp;
       playerState = core.playerTransition(playerState, { type: "tick", wall_delta_ms: wallDelta }, timeline);
       render();
-      if (playerState.playing) animationFrame = requestAnimationFrame(frame);
+      if (playerState.playing) {
+        animationFrame = requestAnimationFrame(frame);
+      } else {
+        lastFrameTime = null;
+      }
     };
     animationFrame = requestAnimationFrame(frame);
   }

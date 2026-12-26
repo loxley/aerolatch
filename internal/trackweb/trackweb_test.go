@@ -105,6 +105,7 @@ func TestReplayTrackHTMLSuccessAndOfflineAssets(t *testing.T) {
 		"8000 ft", "400 kt", "8400 ft", "420 kt",
 		"Start", "End", "ADSB.fi", "https://adsb.fi",
 		"Sharing this HTML file shares recorded flight identity and query, positions, timestamps, altitude, speed, and other location data.",
+		"[hidden] { display: none !important; }", `<dl id="fix-details-values" hidden>`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("HTML missing %q", want)
@@ -1173,8 +1174,11 @@ func TestReplayTrackHTMLBasemapPlaybackSynchronizationContracts(t *testing.T) {
 	if strings.Contains(mapAppJS, "buildActiveTrail") || strings.Contains(mapAppJS, "activeTrailCache") {
 		t.Error("map script still rebuilds the full active segment trail per frame")
 	}
-	if !strings.Contains(mapAppJS, "if (playback.isReducedMotion())") || !strings.Contains(mapAppJS, "map.jumpTo") {
+	if !strings.Contains(mapAppJS, "playback && playback.isReducedMotion()") || !strings.Contains(mapAppJS, "map.jumpTo") {
 		t.Error("map follow does not honor reduced-motion instant camera jump")
+	}
+	if !strings.Contains(mapAppJS, "lastFollowActive") || !strings.Contains(mapAppJS, "lastFollowCenterKey = null") {
+		t.Error("map follow must reset recenter state when disabled or re-enabled")
 	}
 	if !strings.Contains(html, "External style, tile, glyph and sprite requests reveal your IP address and viewed map area to OpenFreeMap.") {
 		t.Error("map HTML does not disclose viewed area/IP before and after opt-in")

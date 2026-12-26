@@ -13,6 +13,7 @@ var trackHTMLTemplate = template.Must(template.New("track-html").Parse(`<!DOCTYP
 <style>
 :root { color-scheme: light dark; }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; padding: 1.5rem; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.45; background: #f7f8fa; color: #17212b; }
 main { max-width: 1000px; margin: 0 auto; }
 header, section, footer { background: #ffffff; border: 1px solid #d8dee6; border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
@@ -90,7 +91,6 @@ tr.end td:first-child { border-left: 4px solid #c92a2a; }
 html.reduced-motion *, html.reduced-motion *::before, html.reduced-motion *::after { transition: none !important; animation: none !important; }
 </style>
 {{if .MapEnabled}}<style>
-[hidden] { display: none !important; }
 .notice { border-left: 4px solid #c57a00; background: #fff8e6; padding: .65rem .8rem; border-radius: 4px; margin: .5rem 0 .75rem; color: #17212b; }
 #load-basemap { border: 1px solid #145a86; background: #176da3; color: #ffffff; border-radius: 6px; padding: .55rem .8rem; font: inherit; font-weight: 600; cursor: pointer; }
 #load-basemap:disabled { opacity: .65; cursor: default; }
