@@ -40,10 +40,10 @@ closed on missing or malformed `docs_only`.
 
 ## Coverage baseline and ratchet
 
-The measured cross-package baseline on `main` was **89.17%** statements
-(4422/4959). `.github/coverage-baseline.json` records:
+The measured cross-package baseline on `main` was **90.04%** statements
+(5055/5614). `.github/coverage-baseline.json` records:
 
-- enforced overall floor: **89.00%**
+- enforced overall floor: **90.00%**
 - ratchet increment: **0.5 percentage points**
 - target band over time: **85–90%**
 - changed-line minimum: **80%**
@@ -276,8 +276,9 @@ The `quality` job also runs:
   exist. There are currently no `.sh` files; inline workflow shell is checked.
 - `actionlint` v1.7.12
 - mandatory Python coverage-gate and Go-version-policy unit tests
-- mandatory Node built-in playback-core tests and headless Chromium/Chrome
-  browser tests for tracked-flight HTML playback
+- mandatory Node built-in playback-core and live-core tests and headless
+  Chromium/Chrome browser tests for tracked-flight HTML playback and the live
+  browser view
 - mandatory unit tests, race detection, and cross-package coverage
 - the PTY smoke suite
 
@@ -517,24 +518,48 @@ browser autodetection (`chromium`, `chromium-browser`, `google-chrome`,
 The browser suite (`scripts/trackweb_browser.test.mjs`) launches headless
 Chromium in isolated temporary profiles, uses deterministic local track
 fixtures exported by a built CLI binary (`AEROLATCH_BIN`), intercepts all
-HTTP(S) traffic, and mocks the OpenFreeMap style URL with a minimal local blank
-style only for the WebGL-available map test. It makes no live provider or
-OpenFreeMap network requests. It covers offline initial state, controls, speeds,
-scrub auto-pause, keyboard focus/conflicts, interpolation and antimeridian
+external HTTP(S) traffic while allowing loopback capability requests for the
+live page, and mocks the OpenFreeMap style URL with a minimal local blank style
+only for WebGL-available map tests. It makes no live provider or OpenFreeMap
+network requests. It covers offline HTML initial state, controls, speeds, scrub
+auto-pause, keyboard focus/conflicts, interpolation and antimeridian
 heading/UTC info, gaps and discontinuities, route modes, responsive desktop and
 mobile layout, reduced motion, WebGL-unavailable graceful fallback, mocked
 WebGL synchronization and camera follow, long-recording responsiveness/static
-route geometry, and optional PNG screenshots via `AEROLATCH_SCREENSHOT_DIR`.
-The browser test artificially enables WebGL/software rendering when needed and
-uses explicit readiness waits rather than tight wall-clock timing assertions.
+route geometry, optional PNG screenshots via `AEROLATCH_SCREENSHOT_DIR`, and
+the live loopback view: capability URL/token shape, connecting only after valid
+state events, telemetry/UTC/freshness/stale states, bounded eviction and client
+reprojection, no-current-fix with retained last recorded fix, click/keyboard
+fix selection, reconnect full-state resync with continued tracking, reduced
+motion, optional mocked OpenFreeMap opt-in/map sync/follow/recenter and bounded
+camera-call history, and desktop/mobile overflow. The browser test
+artificially enables WebGL/software rendering when needed and uses explicit
+readiness waits rather than tight wall-clock timing assertions.
+
+Live browser tests use the compiled `internal/cli` test binary
+(`AEROLATCH_CLI_TEST_BIN`) so mocked provider/tracker snapshots remain offline
+and deterministic. The env-gated `TestTrackLiveCLIHelper` is enabled with
+`AEROLATCH_TRACK_WEB_TEST=1`; `AEROLATCH_TRACK_WEB_TEST_SCENARIO` selects
+`live` (default), `no-current`, or `stream`; `AEROLATCH_TRACK_WEB_TEST_STEP_MS`
+sets snapshot cadence; `AEROLATCH_TRACK_WEB_TEST_MAX_FIXES` and
+`AEROLATCH_TRACK_WEB_TEST_STALE_AFTER_MS` override live retention and freshness;
+and `AEROLATCH_TRACK_WEB_TEST_RECORD` writes an optional full-session NDJSON
+recording that closes complete on SIGTERM. Tests stop the helper process and
+remove browser/temp resources in failure paths.
 
 ```sh
 node --test scripts/trackweb_playback_core.test.cjs
+node --test scripts/trackweb_live_core.test.cjs
 go build -o /tmp/aerolatch-browser .
-AEROLATCH_BIN=/tmp/aerolatch-browser node --test scripts/trackweb_browser.test.mjs
+go test -c -o /tmp/aerolatch-cli.test ./internal/cli
+AEROLATCH_BIN=/tmp/aerolatch-browser \
+AEROLATCH_CLI_TEST_BIN=/tmp/aerolatch-cli.test \
+  node --test scripts/trackweb_browser.test.mjs
 # Optional screenshots, not committed:
 AEROLATCH_SCREENSHOT_DIR=/tmp/aerolatch-browser-shots \
-  AEROLATCH_BIN=/tmp/aerolatch-browser node --test scripts/trackweb_browser.test.mjs
+AEROLATCH_BIN=/tmp/aerolatch-browser \
+AEROLATCH_CLI_TEST_BIN=/tmp/aerolatch-cli.test \
+  node --test scripts/trackweb_browser.test.mjs
 ```
 
 ## Local validation
@@ -593,8 +618,12 @@ go mod tidy -diff
 go vet ./...
 python3 -m unittest discover -s scripts -p 'test_*.py' -v
 node --test scripts/trackweb_playback_core.test.cjs
+node --test scripts/trackweb_live_core.test.cjs
 go build -o /tmp/aerolatch-browser .
-AEROLATCH_BIN=/tmp/aerolatch-browser node --test scripts/trackweb_browser.test.mjs
+go test -c -o /tmp/aerolatch-cli.test ./internal/cli
+AEROLATCH_BIN=/tmp/aerolatch-browser \
+AEROLATCH_CLI_TEST_BIN=/tmp/aerolatch-cli.test \
+  node --test scripts/trackweb_browser.test.mjs
 go test -race -covermode=atomic -count=1 -timeout=5m \
   -coverpkg=./... -coverprofile=coverage.out ./...
 go tool cover -func=coverage.out > coverage.txt

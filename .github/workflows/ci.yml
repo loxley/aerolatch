@@ -453,8 +453,12 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
       - name: Node playback core tests
         run: node --test scripts/trackweb_playback_core.test.cjs
+      - name: Node live core tests
+        run: node --test scripts/trackweb_live_core.test.cjs
       - name: Build CLI for browser tests
         run: go build -trimpath -o "$RUNNER_TEMP/aerolatch-browser" .
+      - name: Build CLI test helper for browser tests
+        run: go test -c -o "$RUNNER_TEMP/aerolatch-cli.test" ./internal/cli
       - name: Verify browser test prerequisites
         run: |
           node --version
@@ -468,6 +472,7 @@ jobs:
       - name: Browser playback tests
         env:
           AEROLATCH_BIN: ${{ runner.temp }}/aerolatch-browser
+          AEROLATCH_CLI_TEST_BIN: ${{ runner.temp }}/aerolatch-cli.test
         run: node --test scripts/trackweb_browser.test.mjs
       - name: Race tests and cross-package coverage
         run: |

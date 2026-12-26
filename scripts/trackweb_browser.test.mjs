@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -55,6 +55,32 @@ function cliBinary() {
     throw new Error(`AEROLATCH_BIN does not exist: ${resolved}`);
   }
   return resolved;
+}
+
+function cliTestBinary() {
+  const configured = process.env.AEROLATCH_CLI_TEST_BIN;
+  if (!configured) {
+    throw new Error(
+      "Set AEROLATCH_CLI_TEST_BIN to the compiled internal/cli test binary before running live browser tests. " +
+      "Example: go test -c -o /tmp/aerolatch-cli.test ./internal/cli"
+    );
+  }
+  const resolved = path.resolve(configured);
+  if (!existsSync(resolved)) {
+    throw new Error(`AEROLATCH_CLI_TEST_BIN does not exist: ${resolved}`);
+  }
+  return resolved;
+}
+
+function isLoopbackURL(rawURL) {
+  let parsed;
+  try {
+    parsed = new URL(rawURL);
+  } catch (error) {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  return parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]";
 }
 
 function iso(ms) {
@@ -452,6 +478,7 @@ class Page {
     this.consoleErrors = [];
     this.logErrors = [];
     this.externalUrls = new Set();
+    this.loopbackUrls = new Set();
     this.blockedExternalUrls = [];
     this.mockedExternalUrls = [];
     this.closed = false;
@@ -478,7 +505,8 @@ class Page {
         if (entry.level === "error") this.logErrors.push(`${entry.source || "log"}: ${entry.text || ""}`);
       } else if (message.method === "Network.requestWillBeSent") {
         const url = message.params.request && message.params.request.url || "";
-        if (/^https?:\/\//i.test(url)) this.externalUrls.add(url);
+        if (isLoopbackURL(url)) this.loopbackUrls.add(url);
+        else if (/^https?:\/\//i.test(url)) this.externalUrls.add(url);
       } else if (message.method === "Fetch.requestPaused") {
         this.handleFetchPaused(message.params).catch((error) => {
           this.errors.push(`Fetch interception error: ${error.message}`);
@@ -513,6 +541,16 @@ class Page {
 
   async handleFetchPaused(event) {
     const url = event.request.url;
+    if (isLoopbackURL(url)) {
+      this.loopbackUrls.add(url);
+      const action = this.options.loopbackHandler ? await this.options.loopbackHandler(url, event) : undefined;
+      if (action === "fail") {
+        await this.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "ConnectionRefused" });
+        return;
+      }
+      await this.send("Fetch.continueRequest", { requestId: event.requestId });
+      return;
+    }
     if (/^https?:\/\//i.test(url)) this.externalUrls.add(url);
     const rule = this.options.externalHandler ? this.options.externalHandler(url) : null;
     if (rule && rule.mockBody !== undefined) {
@@ -542,12 +580,17 @@ class Page {
   }
 
   async evaluate(expression, options = {}) {
-    const result = await this.send("Runtime.evaluate", {
-      expression,
-      awaitPromise: options.awaitPromise === true,
-      returnByValue: options.returnByValue !== false,
-      userGesture: true,
-    });
+    let result;
+    try {
+      result = await this.send("Runtime.evaluate", {
+        expression,
+        awaitPromise: options.awaitPromise === true,
+        returnByValue: options.returnByValue !== false,
+        userGesture: true,
+      });
+    } catch (error) {
+      throw new Error(`Page evaluation failed: ${error.message}\nExpression: ${expression}`);
+    }
     if (result.exceptionDetails) {
       const details = result.exceptionDetails;
       const description = (details.exception && details.exception.description) || details.text || "evaluation failed";
@@ -1566,6 +1609,794 @@ test("long recording remains responsive while route geometry stays static and tr
   } finally {
     if (page) await page.close();
     await browser.close();
+  }
+});
+
+function liveRecordingSnapshotCount(filePath) {
+  let text;
+  try {
+    text = readFileSync(filePath, "utf8");
+  } catch (error) {
+    return 0;
+  }
+  let count = 0;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const record = JSON.parse(line);
+      if (record.kind === "snapshot") count += 1;
+    } catch (error) {
+      // The writer may be in the middle of appending its latest flushed line.
+    }
+  }
+  return count;
+}
+
+async function startLiveHelper(options = {}) {
+  const binary = cliTestBinary();
+  const env = {
+    ...process.env,
+    AEROLATCH_TRACK_WEB_TEST: "1",
+    AEROLATCH_TRACK_WEB_TEST_SCENARIO: options.scenario || "live",
+  };
+  if (options.stepMs) env.AEROLATCH_TRACK_WEB_TEST_STEP_MS = String(options.stepMs);
+  if (options.maxFixes) env.AEROLATCH_TRACK_WEB_TEST_MAX_FIXES = String(options.maxFixes);
+  if (options.staleAfterMs) env.AEROLATCH_TRACK_WEB_TEST_STALE_AFTER_MS = String(options.staleAfterMs);
+  if (options.recordPath) env.AEROLATCH_TRACK_WEB_TEST_RECORD = options.recordPath;
+  const child = spawn(binary, ["-test.run=^TestTrackLiveCLIHelper$"], {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  let stopped = false;
+  let resolved = false;
+  let exitInfo = null;
+  const waitForURL = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out waiting for live helper capability URL. stdout=${stdout} stderr=${stderr}`));
+    }, 20000);
+    const inspect = () => {
+      const match = stderr.match(/^Live browser view: (http:\/\/127\.0\.0\.1:\d+\/s\/[A-Za-z0-9_-]{43}\/)\r?$/m);
+      if (match && !resolved) {
+        resolved = true;
+        clearTimeout(timer);
+        resolve(match[1]);
+      }
+    };
+    child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+      inspect();
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      if (!resolved) reject(error);
+    });
+    child.on("exit", (code, signal) => {
+      exitInfo = { code, signal };
+      if (!resolved) {
+        clearTimeout(timer);
+        reject(new Error(`Live helper exited before URL (code=${code}, signal=${signal}). stdout=${stdout} stderr=${stderr}`));
+      }
+    });
+    inspect();
+  });
+  async function stop(signal = "SIGTERM") {
+    if (stopped) return { code: exitInfo && exitInfo.code, signal: exitInfo && exitInfo.signal, stdout, stderr };
+    stopped = true;
+    if (exitInfo === null && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => {
+        child.once("exit", (code, sig) => resolve({ code, signal: sig }));
+      });
+      try { child.kill(signal); } catch (error) {}
+      const result = await Promise.race([exited, delay(4000).then(() => null)]);
+      if (result === null) {
+        const killed = new Promise((resolve) => {
+          child.once("exit", (code, sig) => resolve({ code, signal: sig }));
+        });
+        try { child.kill("SIGKILL"); } catch (error) {}
+        await Promise.race([killed, delay(1500)]);
+      }
+    }
+    if (exitInfo === null && child.exitCode !== null) {
+      exitInfo = { code: child.exitCode, signal: child.signalCode };
+    }
+    return { code: exitInfo && exitInfo.code, signal: exitInfo && exitInfo.signal, stdout, stderr };
+  }
+  let url;
+  try {
+    url = await waitForURL;
+  } catch (error) {
+    await stop("SIGKILL");
+    throw error;
+  }
+  return { url, child, stop, stdout: () => stdout, stderr: () => stderr };
+}
+
+async function liveSnapshot(page) {
+  return page.evaluate(`(() => {
+    const live = window.__aerolatchLive;
+    if (!live) return null;
+    return {
+      connection: live.getConnection(),
+      revision: live.getRevision(),
+      state: live.getState(),
+      snapshot: live.getSnapshot(),
+      selectedFixId: live.getSelectedFixId(),
+      closes: live.getCloses(),
+      reducedMotion: live.isReducedMotion(),
+      follow: live.getFollow(),
+    };
+  })()`);
+}
+
+async function readLiveDom(page) {
+  return page.evaluate(`(() => {
+    const ids = [
+      "live-connection", "live-flight-status", "live-flight-error", "live-retry-at",
+      "live-last-update", "live-last-poll", "live-last-fix", "live-fix-age",
+      "live-data-age", "live-stale-note", "live-no-current-fix", "live-history-note",
+      "live-tracking-state", "live-tracking-reason",
+      "live-telemetry-callsign", "live-telemetry-registration", "live-telemetry-hex",
+      "live-telemetry-type", "live-telemetry-on-ground", "live-telemetry-altitude",
+      "live-telemetry-speed", "live-telemetry-heading", "live-telemetry-vertical-rate",
+      "live-telemetry-position", "live-telemetry-fix-time",
+      "live-fix-details-empty", "live-fix-details-values",
+      "live-fix-detail-number", "live-fix-detail-time", "live-fix-detail-aircraft",
+      "live-fix-detail-position", "live-fix-detail-altitude", "live-fix-detail-speed",
+      "live-fix-detail-heading", "live-fix-detail-vertical-rate",
+      "live-follow-note", "live-reduced-motion-note",
+      "basemap-notice", "basemap-status", "load-basemap",
+    ];
+    const text = {};
+    const hidden = {};
+    for (const id of ids) {
+      const node = document.getElementById(id);
+      if (!node) throw new Error("missing element " + id);
+      text[id] = node.textContent;
+      hidden[id] = node.hidden === true;
+    }
+    const marker = document.getElementById("live-marker");
+    const connection = document.getElementById("live-connection");
+    return {
+      text,
+      hidden,
+      connectionState: connection.getAttribute("data-state"),
+      markerHidden: marker.hasAttribute("hidden"),
+      markerDisplay: marker.style.display,
+      markerVisibility: marker.getAttribute("visibility"),
+      markerTransform: marker.getAttribute("transform"),
+      markerHeading: marker.getAttribute("data-heading"),
+      markerNeutral: marker.classList.contains("neutral"),
+      points: Array.from(document.querySelectorAll("#live-route-points circle.point")).map((node) => ({
+        id: Number(node.getAttribute("data-fix-id")),
+        cx: Number(node.getAttribute("cx")),
+        cy: Number(node.getAttribute("cy")),
+        selected: node.classList.contains("selected"),
+      })),
+      lines: document.querySelectorAll("#live-route-lines polyline.track-line").length,
+      gridLines: document.querySelectorAll("#live-grid line.grid-line").length,
+      gridLabels: document.querySelectorAll("#live-grid text.grid-label").length,
+      overflow: {
+        innerWidth: window.innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        bodyWidth: document.body.scrollWidth,
+      },
+    };
+  })()`);
+}
+
+async function clickSelector(page, selector) {
+  return page.evaluate(`(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    if (!element) throw new Error(${JSON.stringify(`missing selector ${selector}`)});
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+    return true;
+  })()`);
+}
+
+test("live viewer connects after state event, shows telemetry/freshness/eviction/reprojection, selects fixes and fits mobile", { timeout: 90000 }, async (t) => {
+  const helper = await startLiveHelper({ scenario: "live", stepMs: 100, maxFixes: 3, staleAfterMs: 600 });
+  let browser;
+  let page;
+  try {
+    const parsed = new URL(helper.url);
+    assert.equal(parsed.protocol, "http:");
+    assert.equal(parsed.hostname, "127.0.0.1");
+    assert.ok(parsed.port, "loopback live URL must include an ephemeral port");
+    const token = parsed.pathname.slice("/s/".length, -1);
+    assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+    assert.ok(parsed.pathname.endsWith("/"));
+
+    browser = await ChromiumBrowser.launch({ webgl: true });
+    let releaseEvents;
+    const eventsGate = new Promise((resolve) => { releaseEvents = resolve; });
+    let gated = false;
+    page = await browser.newPage({
+      loopbackHandler: async (url) => {
+        if (!gated && url.endsWith("/events")) {
+          gated = true;
+          await eventsGate;
+        }
+      },
+    });
+    await page.navigate(helper.url);
+    await page.waitFor("window.__aerolatchLive !== undefined && window.__aerolatchLive.getConnection() === 'connecting'", {
+      description: "live page connecting before SSE state event",
+      timeoutMs: 15000,
+    });
+    assert.equal(await textOf(page, "#live-connection"), "Connecting");
+    assert.equal(await page.evaluate("document.getElementById('live-connection').getAttribute('data-state')"), "connecting");
+    assert.equal(await page.evaluate(`document.documentElement.outerHTML.includes(${JSON.stringify(token)})`), false, "capability token must not appear in page markup");
+    assert.equal(page.externalUrls.size, 0, "live page made external requests before basemap opt-in");
+    assert.equal(page.blockedExternalUrls.length, 0);
+    assert.equal(page.mockedExternalUrls.length, 0);
+    assert.ok(page.loopbackUrls.size > 0, "live page must serve its own capability page/assets over loopback");
+
+    releaseEvents();
+    await page.waitFor("window.__aerolatchLive && window.__aerolatchLive.getConnection() === 'live'", {
+      description: "connection becomes live only after valid state event",
+      timeoutMs: 15000,
+    });
+    await page.waitFor("(() => { const s = window.__aerolatchLive.getState(); return s && s.latest_fix_id === 6 && s.fixes.length === 3 && s.history_truncated === true; })()", {
+      description: "final evicted live state",
+      timeoutMs: 15000,
+    });
+    assert.equal(await textOf(page, "#live-connection"), "Live");
+
+    const live = await liveSnapshot(page);
+    const state = live.state;
+    assert.equal(live.connection, "live");
+    assert.equal(state.schema, "aerolatch.track-live/v1");
+    assert.equal(state.latest_fix_id, 6);
+    assert.equal(state.max_fixes, 3);
+    assert.equal(state.history_truncated, true);
+    assert.equal(state.evicted_before_fix_id, 4);
+    assert.deepEqual(state.fixes.map((fix) => fix.id), [4, 5, 6]);
+    assert.equal(state.telemetry.has_current_fix, true);
+    assert.equal(state.telemetry.current_fix_id, 6);
+    assert.equal(state.telemetry.callsign, "TEST123");
+    assert.equal(state.telemetry.registration, "SE-TST");
+    assert.equal(state.telemetry.hex, "abc001");
+    assert.equal(state.telemetry.type, "B738");
+    assert.equal(state.telemetry.altitude_text, "9500 ft");
+    assert.equal(state.telemetry.speed_text, "440 kt");
+    assert.equal(state.telemetry.heading_text, "225°");
+    assert.equal(state.telemetry.vertical_rate_text, "-500 ft/min");
+    assert.equal(state.telemetry.position, "59.70000, 18.40000");
+    assert.match(state.updated_at_utc, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/);
+    assert.match(state.fixes[2].time_utc, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/);
+
+    let dom = await readLiveDom(page);
+    assert.equal(dom.connectionState, "live");
+    assert.equal(dom.text["live-flight-status"], "visible");
+    assert.equal(dom.text["live-flight-error"], "unavailable");
+    assert.equal(dom.text["live-retry-at"], "unavailable");
+    assert.equal(dom.text["live-last-update"], state.updated_at_utc);
+    assert.equal(dom.text["live-last-poll"], state.checked_at_utc);
+    assert.equal(dom.text["live-last-fix"], state.fixes[2].time_utc);
+    assert.equal(dom.text["live-telemetry-fix-time"], state.telemetry.fix_time_utc);
+    assert.notEqual(dom.text["live-fix-age"], "unavailable");
+    assert.notEqual(dom.text["live-data-age"], "unavailable");
+    assert.match(dom.text["live-fix-age"], /^(<1 s|\d+ s|\d+m \d+s)$/);
+    assert.match(dom.text["live-data-age"], /^(<1 s|\d+ s|\d+m \d+s)$/);
+    assert.equal(dom.text["live-tracking-state"], "tracking");
+    assert.equal(dom.text["live-tracking-reason"], "fixture");
+    assert.equal(dom.text["live-telemetry-callsign"], "TEST123");
+    assert.equal(dom.text["live-telemetry-registration"], "SE-TST");
+    assert.equal(dom.text["live-telemetry-hex"], "abc001");
+    assert.equal(dom.text["live-telemetry-type"], "B738");
+    assert.equal(dom.text["live-telemetry-on-ground"], "airborne");
+    assert.equal(dom.text["live-telemetry-altitude"], "9500 ft");
+    assert.equal(dom.text["live-telemetry-speed"], "440 kt");
+    assert.equal(dom.text["live-telemetry-heading"], "225°");
+    assert.equal(dom.text["live-telemetry-vertical-rate"], "-500 ft/min");
+    assert.equal(dom.text["live-telemetry-position"], "59.70000, 18.40000");
+    assert.equal(dom.hidden["live-no-current-fix"], true);
+    assert.equal(dom.hidden["live-history-note"], false);
+    assert.match(dom.text["live-history-note"], /3 retained fixes.*before 4 were evicted/);
+    assert.equal(dom.hidden["live-reduced-motion-note"], true);
+    assert.equal(dom.hidden["live-fix-details-empty"], false);
+    assert.equal(dom.hidden["live-fix-details-values"], true);
+    assert.equal(dom.markerHidden, false);
+    assert.equal(dom.markerDisplay, "");
+    assert.equal(dom.markerVisibility, "visible");
+    assert.match(dom.markerTransform, /translate\(/);
+    assert.match(dom.markerTransform, /rotate\(225\)/);
+    assert.equal(dom.markerHeading, "225");
+    assert.equal(dom.markerNeutral, false);
+    assert.deepEqual(dom.points.map((point) => point.id), [4, 5, 6]);
+    assert.ok(dom.gridLines > 0 && dom.gridLabels > 0, "grid must render");
+    assert.equal(dom.lines, 1, "evicted retained segments must draw only the continuous segment");
+    assert.equal(dom.text["basemap-status"], "Basemap not loaded; the offline plot remains available.");
+    assert.match(dom.text["basemap-notice"], /Load OpenFreeMap basemap/);
+    assert.equal(await page.evaluate("window.__trackLiveMap.map === null && window.__trackLiveMap.mapInitialized === false"), true);
+
+    // Client reprojection must match server coordinates for evicted/retained fixes.
+    const projection = state.projection;
+    assert.equal(projection.fitted, true);
+    for (let index = 0; index < state.fixes.length; index++) {
+      const fix = state.fixes[index];
+      const expectedX = projection.center_x + (fix.lon - projection.mid_lon) * projection.cos_lat * projection.scale;
+      const expectedY = projection.center_y - (fix.lat - projection.mid_lat) * projection.scale;
+      assert.ok(Math.abs(fix.svg_x - expectedX) < 1e-6, `fix ${fix.id} reprojected svg_x`);
+      assert.ok(Math.abs(fix.svg_y - expectedY) < 1e-6, `fix ${fix.id} reprojected svg_y`);
+      const point = dom.points.find((item) => item.id === fix.id);
+      assert.ok(Math.abs(point.cx - Number(fix.svg_x.toFixed(2))) < 0.011, `fix ${fix.id} circle cx`);
+      assert.ok(Math.abs(point.cy - Number(fix.svg_y.toFixed(2))) < 0.011, `fix ${fix.id} circle cy`);
+    }
+
+    // Waiting without updates must surface the stale-data note.
+    await page.waitFor("document.getElementById('live-stale-note').hidden === false", {
+      description: "stale freshness note appears after update window",
+      timeoutMs: 8000,
+    });
+    dom = await readLiveDom(page);
+    assert.equal(dom.hidden["live-stale-note"], false);
+    assert.match(dom.text["live-stale-note"], /Data is stale: no live update within <1 s\./);
+    assert.equal(state.stale_after_ms, 600);
+
+    // Click selection and keyboard selection update fix details and selected marker.
+    await clickSelector(page, '#live-route-points circle.point[data-fix-id="5"]');
+    assert.equal((await liveSnapshot(page)).selectedFixId, 5);
+    dom = await readLiveDom(page);
+    assert.equal(dom.hidden["live-fix-details-empty"], true);
+    assert.equal(dom.hidden["live-fix-details-values"], false);
+    assert.equal(dom.text["live-fix-detail-number"], "5");
+    assert.equal(dom.text["live-fix-detail-time"], state.fixes[1].time_utc);
+    assert.equal(dom.text["live-fix-detail-position"], "59.68000, 18.30000");
+    assert.equal(dom.text["live-fix-detail-altitude"], "9000 ft");
+    assert.equal(dom.text["live-fix-detail-speed"], "430 kt");
+    assert.equal(dom.text["live-fix-detail-heading"], "180°");
+    assert.equal(dom.text["live-fix-detail-vertical-rate"], "-700 ft/min");
+    assert.deepEqual(dom.points.filter((point) => point.selected).map((point) => point.id), [5]);
+
+    assert.equal(await focusSelector(page, '#live-route-points circle.point[data-fix-id="4"]'), true);
+    await page.pressKey("Enter");
+    assert.equal((await liveSnapshot(page)).selectedFixId, 4);
+    dom = await readLiveDom(page);
+    assert.equal(dom.text["live-fix-detail-number"], "4");
+    assert.equal(dom.text["live-fix-detail-altitude"], "9000 ft");
+    assert.equal(dom.text["live-fix-detail-speed"], "unavailable");
+    assert.equal(dom.text["live-fix-detail-heading"], "unavailable");
+    assert.equal(dom.text["live-fix-detail-vertical-rate"], "unavailable");
+    assert.deepEqual(dom.points.filter((point) => point.selected).map((point) => point.id), [4]);
+
+    assert.equal(await focusSelector(page, '#live-route-points circle.point[data-fix-id="6"]'), true);
+    await page.pressKey(" ");
+    assert.equal((await liveSnapshot(page)).selectedFixId, 6);
+    dom = await readLiveDom(page);
+    assert.equal(dom.text["live-fix-detail-number"], "6");
+    assert.equal(dom.text["live-fix-detail-position"], "59.70000, 18.40000");
+
+    const desktopScreenshot = await page.screenshot("trackweb-live-desktop.png");
+    if (desktopScreenshot) t.diagnostic(`screenshot: ${desktopScreenshot}`);
+    await page.setViewport({ width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
+    await page.waitFrames(2);
+    const mobileDom = await readLiveDom(page);
+    assert.ok(mobileDom.overflow.documentWidth <= mobileDom.overflow.innerWidth + 1, `live desktop-to-mobile overflow: ${JSON.stringify(mobileDom.overflow)}`);
+    assert.ok(mobileDom.overflow.bodyWidth <= mobileDom.overflow.innerWidth + 1, `live body overflow: ${JSON.stringify(mobileDom.overflow)}`);
+    const mobileScreenshot = await page.screenshot("trackweb-live-mobile.png");
+    if (mobileScreenshot) t.diagnostic(`screenshot: ${mobileScreenshot}`);
+
+    assert.equal(page.externalUrls.size, 0, "live viewer made external request(s) without opt-in");
+    assert.equal(page.blockedExternalUrls.length, 0);
+    assert.equal(page.mockedExternalUrls.length, 0);
+    assertNoPageErrors(page, "live viewer scenario");
+    t.diagnostic(`browser=${browserInfo.version}`);
+  } finally {
+    try {
+      if (page) await page.close();
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await helper.stop();
+      }
+    }
+  }
+});
+
+test("live viewer shows no-current-fix with retained last recorded fix and graceful clean recording", { timeout: 60000 }, async (t) => {
+  const recordPath = path.join(tempRoot, "live-no-current.ndjson");
+  const helper = await startLiveHelper({ scenario: "no-current", stepMs: 60, recordPath });
+  let browser;
+  let page;
+  let stopped;
+  try {
+    browser = await ChromiumBrowser.launch({ webgl: true });
+    page = await browser.newPage();
+    await page.navigate(helper.url);
+    await page.waitFor("window.__aerolatchLive && window.__aerolatchLive.getState() && window.__aerolatchLive.getState().status === 'retrying' && window.__aerolatchLive.getState().latest_fix_id === 6 && window.__aerolatchLive.getState().telemetry.has_current_fix === false", {
+      description: "final no-current error state",
+      timeoutMs: 20000,
+    });
+    const live = await liveSnapshot(page);
+    const state = live.state;
+    assert.equal(live.connection, "live");
+    assert.equal(state.latest_fix_id, 6);
+    assert.equal(state.fixes.length, 6);
+    assert.equal(state.gaps.length, 1);
+    assert.equal(state.gaps[0].reason, "missing_fix");
+    assert.equal(state.segments.length, 2);
+    assert.equal(state.status, "retrying");
+    assert.equal(state.error, "fixture feed error");
+    assert.equal(state.telemetry.has_current_fix, false);
+    assert.equal(state.telemetry.last_recorded_fix_time_utc, state.fixes[5].time_utc);
+    assert.match(state.retry_at_utc, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/);
+
+    const dom = await readLiveDom(page);
+    assert.equal(dom.hidden["live-no-current-fix"], false);
+    assert.match(dom.text["live-no-current-fix"], /No current fix — latest status: retrying \(fixture feed error\)/);
+    assert.equal(dom.text["live-flight-status"], "retrying");
+    assert.equal(dom.text["live-flight-error"], "fixture feed error");
+    assert.equal(dom.text["live-retry-at"], state.retry_at_utc);
+    assert.equal(dom.text["live-last-fix"], state.telemetry.last_recorded_fix_time_utc);
+    assert.equal(dom.text["live-telemetry-fix-time"], state.telemetry.last_recorded_fix_time_utc);
+    assert.notEqual(dom.text["live-last-fix"], "unavailable");
+    assert.notEqual(dom.text["live-fix-age"], "unavailable");
+    assert.equal(dom.text["live-telemetry-position"], "unavailable");
+    assert.equal(dom.hidden["live-history-note"], true);
+    assert.equal(dom.markerHidden, true);
+    assert.equal(dom.markerDisplay, "none");
+    assert.equal(dom.markerVisibility, "hidden");
+    assert.equal(dom.markerHeading, "none");
+    assert.equal(dom.markerNeutral, true);
+    assert.deepEqual(dom.points.map((point) => point.id), [1, 2, 3, 4, 5, 6]);
+    assert.equal(dom.lines, 2, "missing-fix gap must break the rendered route");
+    assert.equal(page.externalUrls.size, 0);
+    assertNoPageErrors(page, "live no-current scenario");
+
+    // The optional recording must contain all tracker snapshots, including the
+    // final no-current error, and close with a complete footer on SIGTERM.
+    stopped = await helper.stop();
+    assert.equal(stopped.code, 0, `live helper did not exit cleanly on SIGTERM: ${stopped.stderr}`);
+    const lines = readFileSync(recordPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    const header = lines[0];
+    assert.equal(header.kind, "header");
+    assert.equal(header.schema, "aerolatch.track/v1");
+    assert.equal(header.provider, "ADSB.lol");
+    assert.equal(header.interval, "10s");
+    assert.equal(header.query, "abc001");
+    assert.deepEqual(header.lookup, { kind: "hex", value: "abc001" });
+    const footer = lines[lines.length - 1];
+    assert.equal(footer.kind, "footer");
+    assert.equal(footer.complete, true);
+    assert.equal(footer.snapshots, lines.length - 2);
+    assert.ok(footer.snapshots >= 8, `recording snapshots=${footer.snapshots}`);
+    assert.ok(lines.slice(1, -1).every((line, index) => line.kind === "snapshot" && line.seq === index + 1));
+    assert.equal(lines[lines.length - 2].snapshot.status, "retrying");
+  } finally {
+    try {
+      if (page) await page.close();
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        if (!stopped) await helper.stop();
+      }
+    }
+  }
+  t.diagnostic(`browser=${browserInfo.version}`);
+});
+
+test("live viewer reconnects with full retained state after a failed connection while tracking continues", { timeout: 90000 }, async (t) => {
+  const recordPath = path.join(tempRoot, "live-reconnect.ndjson");
+  const helper = await startLiveHelper({ scenario: "stream", stepMs: 40, maxFixes: 5, recordPath });
+  let browser;
+  let page;
+  let stopped;
+  try {
+    browser = await ChromiumBrowser.launch({ webgl: true });
+    let eventsAttempts = 0;
+    page = await browser.newPage({
+      loopbackHandler: async (url) => {
+        if (url.endsWith("/events")) {
+          eventsAttempts += 1;
+          if (eventsAttempts === 1) return "fail";
+        }
+        return undefined;
+      },
+    });
+    await page.navigate(helper.url);
+    await page.waitFor("window.__aerolatchLive !== undefined && window.__aerolatchLive.getConnection() === 'reconnecting'", {
+      description: "live connection enters reconnecting after failed SSE request",
+      timeoutMs: 10000,
+    });
+    assert.equal(await textOf(page, "#live-connection"), "Reconnecting");
+    assert.equal(await page.evaluate("window.__aerolatchLive.getState() === null && window.__aerolatchLive.getRevision() === 0"), true);
+    const disconnectStartCount = liveRecordingSnapshotCount(recordPath);
+    // Tracking and full-session recording continue while the initial SSE connection is down.
+    await delay(400);
+    const disconnectEndCount = liveRecordingSnapshotCount(recordPath);
+    assert.ok(disconnectEndCount > disconnectStartCount, `recording did not grow during disconnect: ${disconnectStartCount} -> ${disconnectEndCount}`);
+    assert.equal(eventsAttempts, 1, "EventSource must wait for its retry interval");
+    await page.waitFor("window.__aerolatchLive && window.__aerolatchLive.getConnection() === 'live'", {
+      description: "live connection reconnects and receives full state",
+      timeoutMs: 15000,
+    });
+    assert.ok(eventsAttempts >= 2, "EventSource must retry the SSE connection");
+    assert.equal(await textOf(page, "#live-connection"), "Live");
+    const live = await liveSnapshot(page);
+    const reconnectedLatest = live.state.latest_fix_id;
+    assert.equal(live.connection, "live");
+    assert.equal(live.closes, 0, "reconnect must not receive a closed event");
+    assert.ok(live.revision > 0, "reconnected state must be a full state event");
+    assert.ok(live.state.latest_fix_id > 8, `full-state reconnect did not include snapshots emitted while disconnected: ${live.state.latest_fix_id}`);
+    assert.equal(live.state.fixes.length, 5);
+    assert.equal(live.state.history_truncated, true);
+    assert.ok(live.state.evicted_before_fix_id > 2);
+    const expectedIDs = [];
+    for (let offset = 4; offset >= 0; offset--) expectedIDs.push(live.state.latest_fix_id - offset);
+    assert.deepEqual(live.state.fixes.map((fix) => fix.id), expectedIDs, "full-state reconnect must include the current retained window");
+    assert.equal(live.state.telemetry.has_current_fix, true);
+    assert.equal(live.state.telemetry.current_fix_id, live.state.latest_fix_id);
+    const dom = await readLiveDom(page);
+    assert.equal(dom.points.length, 5);
+    assert.equal(dom.hidden["live-history-note"], false);
+    assert.equal(dom.markerHidden, false);
+    assert.equal(page.externalUrls.size, 0);
+
+    // Reloading the page disconnects the live EventSource; the new connection
+    // must replace its full state with a newer retained window.
+    const beforeReload = await liveSnapshot(page);
+    await page.navigate(helper.url);
+    await page.waitFor("window.__aerolatchLive && window.__aerolatchLive.getConnection() === 'live' && window.__aerolatchLive.getState().latest_fix_id > " + beforeReload.state.latest_fix_id, {
+      description: "reloaded live page gets newer full state",
+      timeoutMs: 15000,
+    });
+    const afterReload = await liveSnapshot(page);
+    const reloadedLatest = afterReload.state.latest_fix_id;
+    assert.equal(afterReload.connection, "live");
+    assert.equal(afterReload.closes, 0);
+    assert.ok(afterReload.revision > 0);
+    assert.ok(afterReload.state.latest_fix_id > beforeReload.state.latest_fix_id);
+    assert.equal(afterReload.state.fixes.length, 5);
+    assert.equal(afterReload.state.history_truncated, true);
+    const reloadedIDs = [];
+    for (let offset = 4; offset >= 0; offset--) reloadedIDs.push(afterReload.state.latest_fix_id - offset);
+    assert.deepEqual(afterReload.state.fixes.map((fix) => fix.id), reloadedIDs);
+    assert.equal(page.externalUrls.size, 0);
+    assertNoPageErrors(page, "live reconnect scenario", { allowConsoleErrors: true });
+
+    stopped = await helper.stop();
+    assert.equal(stopped.code, 0, `live reconnect helper did not exit cleanly on SIGTERM: ${stopped.stderr}`);
+    const lines = readFileSync(recordPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    const header = lines[0];
+    assert.equal(header.kind, "header");
+    assert.equal(header.schema, "aerolatch.track/v1");
+    assert.equal(header.provider, "ADSB.lol");
+    assert.equal(header.interval, "10s");
+    assert.equal(header.query, "abc001");
+    assert.deepEqual(header.lookup, { kind: "hex", value: "abc001" });
+    const footer = lines[lines.length - 1];
+    assert.equal(footer.kind, "footer");
+    assert.equal(footer.complete, true);
+    const snapshots = lines.slice(1, -1);
+    assert.equal(footer.snapshots, snapshots.length);
+    assert.ok(snapshots.every((line, index) => line.kind === "snapshot" && line.seq === index + 1));
+    assert.ok(snapshots.length >= disconnectEndCount, `recording lost disconnect snapshots: kept ${snapshots.length} < ${disconnectEndCount}`);
+    assert.ok(snapshots.length >= reloadedLatest + 3, `recording incomplete for streamed fixes: ${snapshots.length} snapshots, latest fix ${reloadedLatest}`);
+    for (const [label, fixID] of [["reconnected", reconnectedLatest], ["reloaded", reloadedLatest]]) {
+      const record = snapshots[fixID + 2];
+      assert.ok(record, `${label} snapshot seq ${fixID + 3} missing from recording`);
+      assert.equal(record.kind, "snapshot");
+      assert.equal(record.seq, fixID + 3);
+      assert.equal(record.snapshot.aircraft.length, 1);
+      const aircraft = record.snapshot.aircraft[0];
+      assert.equal(aircraft.hex, "abc001");
+      assert.equal(aircraft.callsign, "TEST123");
+      const expectedLat = 59.70 + (fixID - 6) * 0.01;
+      const expectedLon = 18.40 + (fixID - 6) * 0.02;
+      assert.ok(Math.abs(aircraft.latitude - expectedLat) < 1e-9, `${label} snapshot latitude ${aircraft.latitude} != ${expectedLat}`);
+      assert.ok(Math.abs(aircraft.longitude - expectedLon) < 1e-9, `${label} snapshot longitude ${aircraft.longitude} != ${expectedLon}`);
+    }
+    t.diagnostic(`reconnect attempts=${eventsAttempts}, latest ${beforeReload.state.latest_fix_id} -> ${afterReload.state.latest_fix_id}, recorded snapshots=${snapshots.length}, disconnect ${disconnectStartCount} -> ${disconnectEndCount}`);
+  } finally {
+    try {
+      if (page) await page.close();
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        if (!stopped) await helper.stop();
+      }
+    }
+  }
+});
+
+test("live OpenFreeMap opt-in synchronizes marker, follows and recenters, respects reduced motion and bounds camera calls", { timeout: 120000 }, async (t) => {
+  const helper = await startLiveHelper({ scenario: "live", stepMs: 50 });
+  let browser;
+  let page;
+  let reducedPage;
+  try {
+    browser = await ChromiumBrowser.launch({ webgl: true });
+    page = await browser.newPage({ externalHandler: mockedStyleHandler });
+    await page.navigate(helper.url);
+    await page.waitFor("window.__aerolatchLive && window.__aerolatchLive.getState() && window.__aerolatchLive.getState().latest_fix_id === 6", {
+      description: "live state ready for map test",
+      timeoutMs: 20000,
+    });
+    assert.equal(page.externalUrls.size, 0, "no external requests before basemap opt-in");
+    assert.equal(await page.evaluate("window.__trackLiveMap.map === null && window.__trackLiveMap.mapReady === false && window.__trackLiveMap.mapInitialized === false"), true);
+    assert.equal(await page.evaluate("document.getElementById('live-follow-note').textContent.includes('Camera follow is unavailable in the offline SVG overview')"), true);
+
+    await clickID(page, "load-basemap");
+    await page.waitFor("window.__trackLiveMap && window.__trackLiveMap.mapReady === true && document.getElementById('basemap-status').textContent.startsWith('OpenFreeMap basemap loaded.')", {
+      description: "mocked live OpenFreeMap basemap ready",
+      timeoutMs: 30000,
+    });
+    assert.equal(page.blockedExternalUrls.length, 0, "unexpected blocked external live map requests");
+    for (const url of page.externalUrls) assert.equal(url, styleURL, `unexpected external live map URL: ${url}`);
+    assert.ok(Array.from(new Set(page.mockedExternalUrls)).includes(styleURL));
+    assert.equal(await page.evaluate("document.getElementById('live-follow-note').textContent"), "Camera follow centers the loaded basemap on the current marker without changing live tracking.");
+
+    let metrics = await page.evaluate("Object.assign({}, window.__trackLiveMap.metrics)");
+    assert.equal(metrics.routeSourceBuilds, 1, "live route source must be built once");
+    assert.equal(metrics.routeSourceSetDataCalls, 0, "static live route source must not be replaced without changes");
+    assert.ok(metrics.mapSyncCalls >= 1);
+    assert.ok(metrics.markerUpdates >= 1);
+    const markerState = await page.evaluate(`(() => {
+      const marker = window.__trackLiveMap.mapMarker;
+      const position = marker.getLngLat();
+      return {
+        visible: marker.getElement().style.display !== "none",
+        position: { lat: position.lat, lon: position.lng },
+        layers: {
+          route: Boolean(window.__trackLiveMap.map.getSource("live-route")),
+          line: Boolean(window.__trackLiveMap.map.getLayer("live-route-line")),
+          points: Boolean(window.__trackLiveMap.map.getLayer("live-fix-points")),
+        },
+      };
+    })()`);
+    assert.equal(markerState.visible, true);
+    assert.ok(Math.abs(markerState.position.lat - 59.7) < 1e-6);
+    assert.ok(Math.abs(markerState.position.lon - 18.4) < 1e-6);
+    assert.deepEqual(markerState.layers, { route: true, line: true, points: true });
+
+    // Select a fix: map highlight must synchronize with the SVG/details selection.
+    await page.evaluate("window.__aerolatchLive.selectFix(5)");
+    const paintAfterSelect = await page.evaluate("JSON.stringify(window.__trackLiveMap.map.getPaintProperty('live-fix-points', 'circle-stroke-width'))");
+    assert.match(paintAfterSelect, /5/);
+
+    await page.evaluate(`(() => {
+      const box = document.getElementById("live-follow");
+      box.checked = true;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    assert.equal((await liveSnapshot(page)).follow, true);
+    await page.waitFor("(() => { const c = window.__trackLiveMap.map.getCenter(); return Math.abs(c.lng - 18.4) < 0.01 && Math.abs(c.lat - 59.7) < 0.01; })()", {
+      description: "live camera follow reaches current marker",
+      timeoutMs: 5000,
+    });
+    await page.waitFor("typeof window.__trackLiveMap.map.isEasing !== 'function' || !window.__trackLiveMap.map.isEasing()", {
+      description: "live camera follow easing settled",
+    });
+    let calls = await page.evaluate("window.__trackLiveMap.calls.slice()");
+    assert.ok(calls.some((call) => call.type === "ease" && Array.isArray(call.center) && call.center[0] === 18.4 && call.center[1] === 59.7), "normal follow must ease to marker");
+    metrics = await page.evaluate("Object.assign({}, window.__trackLiveMap.metrics)");
+    assert.ok(metrics.cameraEaseCalls >= 1);
+    assert.equal(metrics.cameraJumpCalls, 0);
+
+    // Manual pan and follow off/on recenters on the unchanged marker.
+    await page.evaluate("(() => { window.__trackLiveMap.map.jumpTo({ center: [0, 0] }); return true; })()");
+    await page.waitFor("(() => { const c = window.__trackLiveMap.map.getCenter(); return Math.abs(c.lng) < 0.01 && Math.abs(c.lat) < 0.01; })()", {
+      description: "manual live map pan",
+      timeoutMs: 2000,
+    });
+    await page.evaluate(`(() => {
+      const box = document.getElementById("live-follow");
+      box.checked = false;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await page.evaluate(`(() => {
+      const box = document.getElementById("live-follow");
+      box.checked = true;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    assert.equal((await liveSnapshot(page)).follow, true);
+    await page.waitFor("(() => { const c = window.__trackLiveMap.map.getCenter(); return Math.abs(c.lng - 18.4) < 0.01 && Math.abs(c.lat - 59.7) < 0.01; })()", {
+      description: "re-enabled live follow recenters on marker",
+      timeoutMs: 5000,
+    });
+    calls = await page.evaluate("window.__trackLiveMap.calls.slice()");
+    assert.ok(calls.filter((call) => call.type === "ease").length >= 2, "re-enabling follow must ease to unchanged marker");
+    assert.ok(calls.length <= 200, `live camera call history exceeded bound: ${calls.length}`);
+
+    // Shared bounded-call ring helper caps history at 200 in-browser.
+    const bounded = await page.evaluate(`(() => {
+      const core = window.AerolatchLiveCore;
+      const state = window.__trackLiveMap;
+      const limit = core.CALL_HISTORY_LIMIT;
+      for (let index = 0; index < 250; index++) {
+        core.pushBoundedCall(state.calls, { type: "fixture", center: [index, -index] }, limit || 200);
+      }
+      return {
+        limit,
+        count: state.calls.length,
+        first: state.calls[0],
+        last: state.calls[state.calls.length - 1],
+      };
+    })()`);
+    assert.equal(bounded.limit, 200);
+    assert.equal(bounded.count, 200);
+    assert.equal(bounded.first.type, "fixture");
+    assert.equal(bounded.first.center[0], 50);
+    assert.equal(bounded.last.center[0], 249);
+    const mapScreenshot = await page.screenshot("trackweb-live-map.png");
+    if (mapScreenshot) t.diagnostic(`screenshot: ${mapScreenshot}`);
+    assertNoPageErrors(page, "live map synchronization scenario");
+
+    // Reduced-motion page: follow jumps instantly and animations/transitions are disabled.
+    reducedPage = await browser.newPage({ reducedMotion: true, externalHandler: mockedStyleHandler });
+    await reducedPage.navigate(helper.url);
+    await reducedPage.waitFor("window.__aerolatchLive && window.__aerolatchLive.getState() && window.__aerolatchLive.getState().latest_fix_id === 6", {
+      description: "reduced-motion live state ready",
+      timeoutMs: 20000,
+    });
+    assert.equal((await liveSnapshot(reducedPage)).reducedMotion, true);
+    assert.equal(await reducedPage.evaluate("window.matchMedia('(prefers-reduced-motion: reduce)').matches"), true);
+    assert.equal(await reducedPage.evaluate("document.documentElement.classList.contains('reduced-motion')"), true);
+    assert.equal(await reducedPage.evaluate("document.getElementById('live-reduced-motion-note').hidden"), false);
+    const reducedStyle = await reducedPage.evaluate(`(() => {
+      const probe = document.createElement("div");
+      probe.style.transition = "opacity 2s linear";
+      probe.style.animation = "probe 2s linear";
+      document.body.appendChild(probe);
+      const style = getComputedStyle(probe);
+      const result = { duration: style.transitionDuration, animation: style.animationName };
+      probe.remove();
+      return result;
+    })()`);
+    assert.equal(reducedStyle.duration, "0s", "reduced motion must disable CSS transitions on live page");
+    assert.equal(reducedStyle.animation, "none", "reduced motion must disable CSS animations on live page");
+    await clickID(reducedPage, "load-basemap");
+    await reducedPage.waitFor("window.__trackLiveMap && window.__trackLiveMap.mapReady === true", {
+      description: "reduced-motion live map ready",
+      timeoutMs: 30000,
+    });
+    assert.equal(reducedPage.blockedExternalUrls.length, 0);
+    for (const url of reducedPage.externalUrls) assert.equal(url, styleURL, `unexpected reduced-motion external URL: ${url}`);
+    await reducedPage.evaluate(`(() => {
+      const box = document.getElementById("live-follow");
+      box.checked = true;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    const reducedCenter = await reducedPage.evaluate(`(() => {
+      const center = window.__trackLiveMap.map.getCenter();
+      const marker = window.__trackLiveMap.mapMarker.getLngLat();
+      return {
+        center: { lat: center.lat, lng: center.lng },
+        marker: { lat: marker.lat, lng: marker.lng },
+        calls: window.__trackLiveMap.calls.slice(),
+        metrics: Object.assign({}, window.__trackLiveMap.metrics),
+      };
+    })()`);
+    assert.ok(Math.abs(reducedCenter.center.lng - 18.4) < 0.001, `reduced motion jump longitude ${JSON.stringify(reducedCenter.center)}`);
+    assert.ok(Math.abs(reducedCenter.center.lat - 59.7) < 0.001, `reduced motion jump latitude ${JSON.stringify(reducedCenter.center)}`);
+    assert.ok(reducedCenter.calls.some((call) => call.type === "jump" && call.center), "reduced motion follow must use jump");
+    assert.equal(reducedCenter.calls.some((call) => call.type === "ease"), false, "reduced motion follow must not animate with ease");
+    assert.ok(reducedCenter.metrics.cameraJumpCalls >= 1);
+    assert.equal(reducedCenter.metrics.cameraEaseCalls, 0);
+    assert.ok(reducedCenter.calls.length <= 200);
+    assertNoPageErrors(reducedPage, "reduced-motion live map scenario");
+    t.diagnostic(`browser=${browserInfo.version}`);
+  } finally {
+    try {
+      if (reducedPage) await reducedPage.close();
+    } finally {
+      try {
+        if (page) await page.close();
+      } finally {
+        try {
+          if (browser) await browser.close();
+        } finally {
+          await helper.stop();
+        }
+      }
+    }
   }
 });
 
