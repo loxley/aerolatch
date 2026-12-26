@@ -220,15 +220,31 @@ mid-session seeding, close/error semantics, and limitations.
 
 `replay` supports `--plain` (default), `--json`, `--tui`, and `--summary`
 output for both formats, plus tracked-flight `--html OUTPUT` export to a
-self-contained offline HTML viewer. Only one of `--plain`, `--json`, `--tui`,
-`--summary`, or `--html` may be used; any combination is rejected. `--html` is
-rejected for nearby recordings and refuses to overwrite existing output.
-`--basemap` requires `--html` and accepts only `openfreemap`; using
-`--html OUTPUT --basemap openfreemap` embeds locally bundled MapLibre GL JS
-5.24.2 assets for an opt-in OpenFreeMap basemap that requests approved external
-tiles only after an explicit click, while the default HTML export stays offline.
-`--tui` requires interactive terminal stdin and stdout; `--speed` is valid only
-with `--tui`, defaults to `1`, and must be a finite number greater than zero.
+self-contained offline HTML viewer. The HTML viewer includes animated playback:
+play/pause/restart controls, a timeline that pauses playback when scrubbed,
+1×/2×/5×/10×/30× speeds, a progressive trail or complete-route toggle, optional
+basemap camera follow, keyboard shortcuts (`Space`, `R`, `Home`, `End`,
+arrow keys), an aircraft info panel with recorded UTC fix time and
+interpolated/recorded state, and reduced-motion behavior. The timeline status
+labels interpolated timeline values as playback/display time (UTC,
+interpolated) and keeps the aircraft panel's recorded fix timestamp separate
+and UTC. Global shortcuts are suppressed while focus is in form controls,
+buttons, summaries, links, editable text, or focusable fix markers; Space/Enter
+on a fix marker selects that fix. Playback starts paused at the first fix,
+interpolates only within continuous recorded segments, hides the marker during
+gaps, remains monotonic across non-positive timestamp deltas, and uses
+antimeridian shortest-arc interpolation. Headings use recorded track, then
+calculated ground track marked with `~`; missing headings use a neutral
+marker. Only one of `--plain`, `--json`, `--tui`, `--summary`, or `--html` may
+be used; any combination is rejected. `--html` is rejected for nearby recordings
+and refuses to overwrite existing output. `--basemap` requires `--html` and
+accepts only `openfreemap`; using `--html OUTPUT --basemap openfreemap` embeds
+locally bundled MapLibre GL JS 5.24.2 assets for an opt-in OpenFreeMap basemap
+that requests approved external tiles only after an explicit click and
+discloses the IP address and viewed-area impact, while the default HTML export
+stays offline and makes no external requests. `--tui` requires interactive
+terminal stdin and stdout; `--speed` is valid only with `--tui`, defaults to
+`1`, and must be a finite number greater than zero.
 `--gnss-monitor` is nearby-only: nearby plain, JSON, and TUI replay recompute
 the monitor from recorded observations only when it is supplied, nearby
 `--summary` always computes it internally, and track replay has no monitor
@@ -823,11 +839,30 @@ loss, shared board caching across selections, opt-out, and cancellation during
 an authenticated airport request. All airport tests use mocked data and dummy keys.
 Live smoke tests can be run separately using the usage commands above.
 
+Node.js 22+ (built-in `WebSocket` and `fetch`) and Chromium or Google Chrome are
+needed for the HTML playback and browser tests; no npm packages, `package.json`,
+or bundler are used:
+
+```sh
+node --test scripts/trackweb_playback_core.test.cjs
+go build -o /tmp/aerolatch-browser .
+AEROLATCH_BIN=/tmp/aerolatch-browser node --test scripts/trackweb_browser.test.mjs
+```
+
+The browser suite launches headless Chromium/Chrome with isolated temporary
+profiles, uses deterministic local CLI exports, blocks or intercepts all
+HTTP(S) traffic, and mocks the optional OpenFreeMap style with a blank local
+style; it makes no live provider or OpenFreeMap requests. Set
+`AEROLATCH_SCREENSHOT_DIR` to save optional PNG screenshots without committing
+them. See [quality gates and local validation](docs/quality.md#html-playback-and-browser-tests).
+
 ### CI and releases
 
 GitHub Actions runs formatting, `go mod verify`/`go mod tidy` checks, workflow
 linting with actionlint and ShellCheck, `go vet`, staticcheck, zizmor, Gitleaks,
-cross-package unit and race tests with coverage, and the PTY smoke suite.
+Node built-in playback-core and headless Chromium browser tests for exported
+HTML playback, cross-package unit and race tests with coverage, and the PTY
+smoke suite.
 `govulncheck v1.11.0` scans source-mode for all six release targets (Linux,
 macOS, and Windows on amd64 and arm64) with release-compatible `CGO_ENABLED=0`
 and structured JSON validation; reachable symbol findings fail the mandatory

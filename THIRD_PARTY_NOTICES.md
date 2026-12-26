@@ -108,9 +108,9 @@ Aerolatch embeds pinned MapLibre GL JS v5.24.2 assets in its binary and includes
 them in tracked-flight HTML exports created with
 `replay --html OUTPUT --basemap openfreemap`:
 
-- `internal/cli/assets/maplibre-gl.js` — MapLibre GL JS v5.24.2
-- `internal/cli/assets/maplibre-gl.css` — MapLibre GL JS v5.24.2
-- `internal/cli/assets/LICENSE-maplibre-gl.txt` — upstream redistribution notices
+- `internal/trackweb/assets/maplibre-gl.js` — MapLibre GL JS v5.24.2
+- `internal/trackweb/assets/maplibre-gl.css` — MapLibre GL JS v5.24.2
+- `internal/trackweb/assets/LICENSE-maplibre-gl.txt` — upstream redistribution notices
 - Source package: https://registry.npmjs.org/maplibre-gl/-/maplibre-gl-5.24.2.tgz
 - Source package SHA-256: `9acd4870b0f816917054f45f2a8bf9525712a04bd3c1f75ed1c48a8ec0d1c00b`
 - License: BSD-3-Clause (includes notices for MapLibre GL JS, Mapbox GL JS

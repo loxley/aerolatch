@@ -40,10 +40,10 @@ closed on missing or malformed `docs_only`.
 
 ## Coverage baseline and ratchet
 
-The measured cross-package baseline on `main` was **88.56%** statements
-(4101/4631). `.github/coverage-baseline.json` records:
+The measured cross-package baseline on `main` was **89.17%** statements
+(4422/4959). `.github/coverage-baseline.json` records:
 
-- enforced overall floor: **88.50%**
+- enforced overall floor: **89.00%**
 - ratchet increment: **0.5 percentage points**
 - target band over time: **85–90%**
 - changed-line minimum: **80%**
@@ -276,6 +276,8 @@ The `quality` job also runs:
   exist. There are currently no `.sh` files; inline workflow shell is checked.
 - `actionlint` v1.7.12
 - mandatory Python coverage-gate and Go-version-policy unit tests
+- mandatory Node built-in playback-core tests and headless Chromium/Chrome
+  browser tests for tracked-flight HTML playback
 - mandatory unit tests, race detection, and cross-package coverage
 - the PTY smoke suite
 
@@ -501,6 +503,40 @@ visible in the Security tab.
   added and required owner review can be enabled then without weakening the
   existing protections.
 
+## HTML playback and browser tests
+
+The trackweb tests use only the Node.js built-in test runner, built-in
+`WebSocket`/`fetch`, and an installed Chromium or Google Chrome executable; no
+npm packages, `package.json`, or bundler are used. The `quality` CI job uses the
+Node.js and Chromium/Chrome already present on `ubuntu-latest` and verifies
+their versions before running the browser suite. Node.js 22+ is required for the
+built-in `WebSocket` and `fetch` globals. Set `AEROLATCH_CHROME` to override
+browser autodetection (`chromium`, `chromium-browser`, `google-chrome`,
+`google-chrome-stable`, `chrome`).
+
+The browser suite (`scripts/trackweb_browser.test.mjs`) launches headless
+Chromium in isolated temporary profiles, uses deterministic local track
+fixtures exported by a built CLI binary (`AEROLATCH_BIN`), intercepts all
+HTTP(S) traffic, and mocks the OpenFreeMap style URL with a minimal local blank
+style only for the WebGL-available map test. It makes no live provider or
+OpenFreeMap network requests. It covers offline initial state, controls, speeds,
+scrub auto-pause, keyboard focus/conflicts, interpolation and antimeridian
+heading/UTC info, gaps and discontinuities, route modes, responsive desktop and
+mobile layout, reduced motion, WebGL-unavailable graceful fallback, mocked
+WebGL synchronization and camera follow, long-recording responsiveness/static
+route geometry, and optional PNG screenshots via `AEROLATCH_SCREENSHOT_DIR`.
+The browser test artificially enables WebGL/software rendering when needed and
+uses explicit readiness waits rather than tight wall-clock timing assertions.
+
+```sh
+node --test scripts/trackweb_playback_core.test.cjs
+go build -o /tmp/aerolatch-browser .
+AEROLATCH_BIN=/tmp/aerolatch-browser node --test scripts/trackweb_browser.test.mjs
+# Optional screenshots, not committed:
+AEROLATCH_SCREENSHOT_DIR=/tmp/aerolatch-browser-shots \
+  AEROLATCH_BIN=/tmp/aerolatch-browser node --test scripts/trackweb_browser.test.mjs
+```
+
 ## Local validation
 
 Local validation should use a supported, patched Go toolchain at or above the
@@ -556,6 +592,9 @@ go mod verify
 go mod tidy -diff
 go vet ./...
 python3 -m unittest discover -s scripts -p 'test_*.py' -v
+node --test scripts/trackweb_playback_core.test.cjs
+go build -o /tmp/aerolatch-browser .
+AEROLATCH_BIN=/tmp/aerolatch-browser node --test scripts/trackweb_browser.test.mjs
 go test -race -covermode=atomic -count=1 -timeout=5m \
   -coverpkg=./... -coverprofile=coverage.out ./...
 go tool cover -func=coverage.out > coverage.txt
