@@ -17,14 +17,19 @@ import (
 )
 
 type fakeWebLauncher struct {
-	mu      sync.Mutex
-	calls   int
-	closes  int
-	url     string
-	err     error
-	started chan struct{}
-	start   sync.Once
-	release chan struct{}
+	mu            sync.Mutex
+	calls         int
+	closes        int
+	url           string
+	err           error
+	started       chan struct{}
+	start         sync.Once
+	release       chan struct{}
+	closeStarted  chan struct{}
+	closeStart    sync.Once
+	closeRelease  chan struct{}
+	closeFinished chan struct{}
+	closeFinish   sync.Once
 }
 
 func (f *fakeWebLauncher) Launch() (string, error) {
@@ -46,6 +51,33 @@ func (f *fakeWebLauncher) Close() {
 	f.mu.Lock()
 	f.closes++
 	f.mu.Unlock()
+	if f.closeStarted != nil {
+		f.closeStart.Do(func() { close(f.closeStarted) })
+	}
+	if f.closeRelease != nil {
+		<-f.closeRelease
+	}
+	if f.closeFinished != nil {
+		f.closeFinish.Do(func() { close(f.closeFinished) })
+	}
+}
+
+func waitWebChannel(t *testing.T, channel <-chan struct{}, label string) {
+	t.Helper()
+	if channel == nil {
+		t.Fatalf("missing %s channel", label)
+	}
+	select {
+	case <-channel:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", label)
+	}
+}
+
+func waitWebTracker(m browserModel) {
+	if m.webCloser != nil {
+		m.webCloser.wait()
+	}
 }
 
 func (f *fakeWebLauncher) counts() (calls, closes int) {
@@ -330,6 +362,7 @@ func TestNearbyDetailWebFactoryLifecycleAndVisibility(t *testing.T) {
 	if m.detailMode || m.detailWeb != nil || m.detail.web != nil {
 		t.Fatalf("Esc did not clear detail web state: mode=%v web=%v", m.detailMode, m.detailWeb)
 	}
+	waitWebTracker(m)
 	if _, closes := launchers[0].counts(); closes != 1 {
 		t.Fatalf("old detail web closes = %d, want 1", closes)
 	}
@@ -355,6 +388,7 @@ func TestNearbyDetailWebFactoryLifecycleAndVisibility(t *testing.T) {
 	if !m.detail.finished {
 		t.Fatal("detail fatal error did not finish detail")
 	}
+	waitWebTracker(m)
 	if _, closes := launchers[1].counts(); closes != 1 {
 		t.Fatalf("fatal detail web closes = %d, want 1", closes)
 	}
@@ -371,6 +405,7 @@ func TestNearbyDetailWebFactoryLifecycleAndVisibility(t *testing.T) {
 	}
 	update(webKey())
 	update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	waitWebTracker(m)
 	if _, closes := launchers[2].counts(); closes != 1 {
 		t.Fatalf("quit detail web closes = %d, want 1", closes)
 	}
@@ -390,7 +425,7 @@ func TestBrowseWithOptionsDetailWebLifecycleAndFinalCleanup(t *testing.T) {
 	factory := func(selection flight.Selection) WebLauncher {
 		mu.Lock()
 		defer mu.Unlock()
-		launcher := &fakeWebLauncher{url: fmt.Sprintf("http://127.0.0.1:%d/s/detail-%d/", 6000+len(launchers)+1, len(launchers)+1)}
+		launcher := &fakeWebLauncher{url: fmt.Sprintf("http://127.0.0.1:%d/s/detail-%d/", 6000+len(launchers)+1, len(launchers)+1), closeFinished: make(chan struct{})}
 		launchers = append(launchers, launcher)
 		return launcher
 	}
@@ -449,6 +484,7 @@ func TestBrowseWithOptionsDetailWebLifecycleAndFinalCleanup(t *testing.T) {
 	}
 	expect("detail-stopped")
 	expect("scan-ready")
+	waitWebChannel(t, first.closeFinished, "first launch close finished")
 	if _, closes := first.counts(); closes != 1 {
 		t.Fatalf("first detail web closes = %d, want 1", closes)
 	}
@@ -475,6 +511,7 @@ func TestBrowseWithOptionsDetailWebLifecycleAndFinalCleanup(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("BrowseWithOptions did not return after quit")
 	}
+	waitWebChannel(t, second.closeFinished, "second launch close finished")
 	if _, closes := second.counts(); closes != 1 {
 		t.Fatalf("second detail web closes = %d, want 1", closes)
 	}
@@ -486,7 +523,7 @@ func TestBrowseWithOptionsClosesDetailWebOnContextCancellation(t *testing.T) {
 	defer input.Close()
 	defer keys.Close()
 	nearby := nearbyFixture(time.Now().UTC())
-	launcher := &fakeWebLauncher{url: "http://127.0.0.1:7000/s/cancel/"}
+	launcher := &fakeWebLauncher{url: "http://127.0.0.1:7000/s/cancel/", closeFinished: make(chan struct{})}
 	events := make(chan string, 8)
 	scan := func(ctx context.Context, emit func(flight.NearbySnapshot) error) error {
 		if err := emit(nearby); err != nil {
@@ -538,7 +575,357 @@ func TestBrowseWithOptionsClosesDetailWebOnContextCancellation(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("BrowseWithOptions did not stop after cancellation")
 	}
+	waitWebChannel(t, launcher.closeFinished, "canceled launch close finished")
 	if _, closes := launcher.counts(); closes != 1 {
 		t.Fatalf("canceled detail web closes = %d, want 1", closes)
+	}
+}
+
+func timedBrowserUpdate(t *testing.T, m browserModel, message tea.Msg) (browserModel, tea.Cmd) {
+	t.Helper()
+	type result struct {
+		model browserModel
+		cmd   tea.Cmd
+	}
+	results := make(chan result, 1)
+	go func() {
+		next, cmd := m.Update(message)
+		results <- result{model: next.(browserModel), cmd: cmd}
+	}()
+	select {
+	case got := <-results:
+		return got.model, got.cmd
+	case <-time.After(time.Second):
+		t.Fatal("browser Update blocked while detail web Close was blocked")
+		return browserModel{}, nil
+	}
+}
+
+func TestNearbyDetailWebCloseDoesNotBlockUpdate(t *testing.T) {
+	now := time.Now().UTC()
+	nearby := nearbyFixture(now)
+	type actionCase struct {
+		name  string
+		apply func(t *testing.T, m browserModel, generation uint64) (browserModel, tea.Cmd)
+	}
+	cases := []actionCase{
+		{
+			name: "Esc",
+			apply: func(t *testing.T, m browserModel, generation uint64) (browserModel, tea.Cmd) {
+				next, cmd := timedBrowserUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+				if next.detailMode || next.detailWeb != nil || next.detail.web != nil {
+					t.Fatalf("Esc did not detach detail web synchronously: mode=%v web=%v", next.detailMode, next.detailWeb)
+				}
+				if cmd == nil {
+					t.Fatal("Esc did not return transition command")
+				}
+				return next, cmd
+			},
+		},
+		{
+			name: "quit",
+			apply: func(t *testing.T, m browserModel, generation uint64) (browserModel, tea.Cmd) {
+				next, cmd := timedBrowserUpdate(t, m, tea.KeyPressMsg{Code: 'q', Text: "q"})
+				if next.detailWeb != nil || next.detail.web != nil || cmd == nil {
+					t.Fatalf("quit did not detach detail web synchronously: web=%v cmd=%v", next.detailWeb, cmd != nil)
+				}
+				return next, cmd
+			},
+		},
+		{
+			name: "finished",
+			apply: func(t *testing.T, m browserModel, generation uint64) (browserModel, tea.Cmd) {
+				next, cmd := timedBrowserUpdate(t, m, browserDone{generation: generation, err: errors.New("detail failed")})
+				if !next.detail.finished || next.detailWeb != nil || next.detail.web != nil {
+					t.Fatalf("finished detail web state not detached: finished=%v web=%v", next.detail.finished, next.detailWeb)
+				}
+				return next, cmd
+			},
+		},
+		{
+			name: "recordError",
+			apply: func(t *testing.T, m browserModel, generation uint64) (browserModel, tea.Cmd) {
+				next, cmd := timedBrowserUpdate(t, m, browserData{generation: generation, snapshot: fixture(now.Add(time.Second))})
+				if next.detail.recordError == nil || next.detailWeb != nil || next.detail.web != nil || cmd == nil {
+					t.Fatalf("record error detail web state not detached: err=%v web=%v cmd=%v", next.detail.recordError, next.detailWeb, cmd != nil)
+				}
+				return next, cmd
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			launcher := &fakeWebLauncher{
+				url:           "http://127.0.0.1:5100/s/blocking-close/",
+				closeStarted:  make(chan struct{}),
+				closeRelease:  make(chan struct{}),
+				closeFinished: make(chan struct{}),
+			}
+			recorder := &fakeRecorder{status: RecorderStatus{Active: true, Filename: "abc001.ndjson"}, writeErr: errors.New("write failed")}
+			m := browserModel{
+				nearby: newNearbyModel(nearby, 10*time.Second), initial: nearby, interval: 10 * time.Second,
+				generation: 1, transition: func(browserRequest) tea.Cmd {
+					return func() tea.Msg { return nil }
+				},
+				newDetailWeb: func(flight.Selection) WebLauncher { return launcher },
+			}
+			if tc.name == "recordError" {
+				m.newDetailRecorder = func(flight.Selection) Recorder { return recorder }
+			}
+			update := func(msg tea.Msg) tea.Cmd {
+				next, cmd := m.Update(msg)
+				m = next.(browserModel)
+				return cmd
+			}
+			update(browserData{generation: 1, snapshot: nearby})
+			update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			if !m.detailMode || m.detailWeb != launcher {
+				t.Fatal("detail web launcher not attached")
+			}
+			generation := m.generation
+			next, _ := tc.apply(t, m, generation)
+			m = next
+			waitWebChannel(t, launcher.closeStarted, "blocking detail web close start")
+			if view := ansi.Strip(m.View().Content); strings.Contains(view, "w web") {
+				t.Fatal("detached detail still advertised w")
+			}
+			if _, closes := launcher.counts(); closes != 1 {
+				t.Fatalf("Close calls while blocked = %d, want 1", closes)
+			}
+			select {
+			case <-launcher.closeFinished:
+				t.Fatal("blocking Close returned before release")
+			default:
+			}
+			close(launcher.closeRelease)
+			waitWebChannel(t, launcher.closeFinished, "blocking detail web close finish")
+			waitWebTracker(m)
+			if _, closes := launcher.counts(); closes != 1 {
+				t.Fatalf("Close calls after join = %d, want 1", closes)
+			}
+		})
+	}
+}
+
+func TestNearbyDetailWebStaleCloseDoesNotClearNewDetail(t *testing.T) {
+	now := time.Now().UTC()
+	nearby := nearbyFixture(now)
+	first := &fakeWebLauncher{
+		url:           "http://127.0.0.1:5200/s/first/",
+		closeStarted:  make(chan struct{}),
+		closeRelease:  make(chan struct{}),
+		closeFinished: make(chan struct{}),
+	}
+	second := &fakeWebLauncher{
+		url:           "http://127.0.0.1:5201/s/second/",
+		closeFinished: make(chan struct{}),
+	}
+	created := 0
+	m := browserModel{
+		nearby: newNearbyModel(nearby, 10*time.Second), initial: nearby, interval: 10 * time.Second,
+		generation: 1, transition: func(browserRequest) tea.Cmd { return nil },
+		newDetailWeb: func(flight.Selection) WebLauncher {
+			created++
+			if created == 1 {
+				return first
+			}
+			return second
+		},
+	}
+	update := func(msg tea.Msg) tea.Cmd {
+		next, cmd := m.Update(msg)
+		m = next.(browserModel)
+		return cmd
+	}
+	update(browserData{generation: 1, snapshot: nearby})
+	update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	waitWebChannel(t, first.closeStarted, "first stale close start")
+	if m.detailWeb != nil || m.detail.web != nil {
+		t.Fatal("Esc did not clear first detail web synchronously")
+	}
+	update(browserData{generation: m.generation, snapshot: nearby})
+	update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.detailMode || m.detailWeb != second || m.detail.web != second || created != 2 {
+		t.Fatalf("new detail did not attach fresh launcher: created=%d web=%v", created, m.detailWeb)
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "w web") {
+		t.Fatalf("new detail lost w while old close blocked:\n%s", view)
+	}
+	close(first.closeRelease)
+	waitWebChannel(t, first.closeFinished, "second detail stale close finish")
+	if m.detailWeb != second || m.detail.web != second {
+		t.Fatal("stale close cleared the new detail launcher")
+	}
+	if _, closes := first.counts(); closes != 1 {
+		t.Fatalf("old launcher closes = %d, want 1", closes)
+	}
+	if _, closes := second.counts(); closes != 0 {
+		t.Fatalf("new launcher closed early: %d", closes)
+	}
+	update(webKey())
+	update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	waitWebChannel(t, second.closeFinished, "new detail close finish")
+	waitWebTracker(m)
+	if _, closes := second.counts(); closes != 1 {
+		t.Fatalf("new launcher closes = %d, want 1", closes)
+	}
+	if _, closes := first.counts(); closes != 1 {
+		t.Fatalf("old launcher closed twice: %d", closes)
+	}
+}
+
+func TestBrowseWithOptionsWaitsForBlockingDetailWebClose(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	input, keys := io.Pipe()
+	defer input.Close()
+	defer keys.Close()
+	nearby := nearbyFixture(time.Now().UTC())
+	first := &fakeWebLauncher{
+		url:           "http://127.0.0.1:5300/s/blocked-browse/",
+		closeStarted:  make(chan struct{}),
+		closeRelease:  make(chan struct{}),
+		closeFinished: make(chan struct{}),
+	}
+	second := &fakeWebLauncher{
+		url:           "http://127.0.0.1:5301/s/second-browse/",
+		closeFinished: make(chan struct{}),
+	}
+	created := 0
+	factory := func(flight.Selection) WebLauncher {
+		created++
+		if created == 1 {
+			return first
+		}
+		return second
+	}
+	events := make(chan string, 16)
+	scan := func(ctx context.Context, emit func(flight.NearbySnapshot) error) error {
+		if err := emit(nearby); err != nil {
+			return err
+		}
+		events <- "scan-ready"
+		<-ctx.Done()
+		events <- "scan-stopped"
+		return ctx.Err()
+	}
+	track := func(ctx context.Context, selection flight.Selection, emit func(flight.Snapshot) error) error {
+		events <- "detail-started"
+		<-ctx.Done()
+		events <- "detail-stopped"
+		return ctx.Err()
+	}
+	result := make(chan error, 1)
+	go func() {
+		result <- BrowseWithOptions(ctx, input, io.Discard, nearby, 10*time.Second, scan, track,
+			BrowseOptions{NewDetailWeb: factory})
+	}()
+	expect := func(want string) {
+		t.Helper()
+		select {
+		case got := <-events:
+			if got != want {
+				t.Fatalf("browse event %q, want %q", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for %s", want)
+		}
+	}
+	expect("scan-ready")
+	if _, err := io.WriteString(keys, "\r"); err != nil {
+		t.Fatal(err)
+	}
+	expect("scan-stopped")
+	expect("detail-started")
+	if _, err := io.WriteString(keys, "\x1b"); err != nil {
+		t.Fatal(err)
+	}
+	expect("detail-stopped")
+	expect("scan-ready")
+	waitWebChannel(t, first.closeStarted, "first Browse close start")
+	if _, err := io.WriteString(keys, "\r"); err != nil {
+		t.Fatal(err)
+	}
+	expect("scan-stopped")
+	expect("detail-started")
+	if created != 2 {
+		t.Fatalf("new detail created %d launchers", created)
+	}
+	if _, err := io.WriteString(keys, "q"); err != nil {
+		t.Fatal(err)
+	}
+	expect("detail-stopped")
+	waitWebChannel(t, second.closeFinished, "second Browse close finish")
+	select {
+	case err := <-result:
+		t.Fatalf("BrowseWithOptions returned before blocking detail close finished: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(first.closeRelease)
+	waitWebChannel(t, first.closeFinished, "first Browse close finish")
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("BrowseWithOptions after releasing close = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("BrowseWithOptions did not return after close released")
+	}
+	if _, closes := first.counts(); closes != 1 {
+		t.Fatalf("first Browse launcher closes = %d, want 1", closes)
+	}
+	if _, closes := second.counts(); closes != 1 {
+		t.Fatalf("second Browse launcher closes = %d, want 1", closes)
+	}
+}
+
+type errorCloseLauncher struct {
+	mu     sync.Mutex
+	closes int
+	err    error
+}
+
+func (l *errorCloseLauncher) Launch() (string, error) {
+	return "http://127.0.0.1:5400/s/error-close/", nil
+}
+
+func (l *errorCloseLauncher) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closes++
+	return l.err
+}
+
+func (l *errorCloseLauncher) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.closes
+}
+
+func TestWebCloseTrackerNilAndErrorCloser(t *testing.T) {
+	tracker := newWebCloseTracker()
+	if tracker.newSession(nil) != nil {
+		t.Fatal("nil launcher created a close session")
+	}
+	tracker.closeAsync(nil)
+	tracker.wait()
+
+	var nilTracker *webCloseTracker
+	if nilTracker.newSession(&fakeWebLauncher{}) != nil {
+		t.Fatal("nil tracker created session")
+	}
+	nilTracker.closeAsync(nil)
+	nilTracker.wait()
+	closeWebLauncher(nil)
+
+	launcher := &errorCloseLauncher{err: errors.New("close failure ignored")}
+	session := tracker.newSession(launcher)
+	tracker.closeAsync(session)
+	tracker.closeAsync(session)
+	tracker.wait()
+	tracker.wait()
+	if count := launcher.count(); count != 1 {
+		t.Fatalf("error-closer Close calls = %d, want 1", count)
 	}
 }

@@ -461,6 +461,35 @@ def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
         terminal.close()
 
 
+def nearby_web_scenario(binary, name):
+    terminal = Terminal(binary, "nearby-cli-web", sessions=2, test_name="TestNearbyCLITerminalHelper")
+    try:
+        terminal.wait(b"CHOOSE LOCATION")
+        terminal.queries_allowed = False
+        start = terminal.send(b"j\r")
+        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"TEST123", start)
+        start = terminal.send(b"\r")
+        terminal.wait(b"RADAR VIEW", start)
+        terminal.wait(b"TEST123", start)
+        terminal.wait(b"ARN", start)
+        start = terminal.send(b"w")
+        terminal.wait(b"Web view: http://127.0.0.1", start)
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"TEST123", start)
+        start = terminal.send(b"\r")
+        terminal.wait(b"RADAR VIEW", start)
+        terminal.wait(b"TEST123", start)
+        terminal.wait(b"ARN", start)
+        start = terminal.send(b"w")
+        terminal.wait(b"Web view: http://127.0.0.1", start)
+        terminal.finish(marker=b"CLI_NEARBY_WEB_OK")
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
 def nearby_record_scenario(binary, name):
     terminal = Terminal(binary, "nearby-cli-record", sessions=2)
     try:
@@ -515,6 +544,7 @@ def main():
     scenario(binary, "SFT/ARN airport arrival after ADS-B loss; shared board cache", "nearby-cli-swedavia", cycles=2)
     scenario(binary, "Esc during a stalled authenticated airport request", "nearby-cli-swedavia-slow")
     scenario(binary, "exported key with explicit Swedavia opt-out", "nearby-cli-swedavia-off")
+    nearby_web_scenario(binary, "nearby detail w launches live web view, closes on Esc and gets a new session")
     nearby_record_scenario(binary, "nearby list and detail interactive recordings stay independent")
     replay_scenario(binary, "recorded nearby replay without network access")
     track_record_scenario(binary, "recorded track TUI closes cleanly on quit")

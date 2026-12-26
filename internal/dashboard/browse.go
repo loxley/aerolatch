@@ -63,8 +63,9 @@ func browse(ctx context.Context, input io.Reader, output io.Writer, initial flig
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	requests := make(chan browserRequest, 1)
+	webCloser := newWebCloseTracker()
 	m := browserModel{nearby: newNearbyModel(initial, interval), initial: initial, interval: interval, generation: 1,
-		newDetailRecorder: options.NewDetailRecorder, newDetailWeb: options.NewDetailWeb}
+		newDetailRecorder: options.NewDetailRecorder, newDetailWeb: options.NewDetailWeb, webCloser: webCloser}
 	m.nearby.detailDisabled = track == nil
 	m.transition = func(req browserRequest) tea.Cmd {
 		return func() tea.Msg {
@@ -138,6 +139,7 @@ func browse(ctx context.Context, input io.Reader, output io.Writer, initial flig
 	cancel()
 	workerErr := <-ended
 	closeBrowserDetailWeb(finalModel)
+	webCloser.wait()
 	recordErr := browserRecordingError(finalModel)
 	if ctx.Err() != nil {
 		if recordErr != nil {
@@ -172,11 +174,17 @@ func browserRecordingError(final tea.Model) error {
 }
 
 func closeBrowserDetailWeb(final tea.Model) {
+	var closer *webCloseTracker
 	switch m := final.(type) {
 	case browserModel:
-		closeWebLauncher(m.detailWeb)
+		m.closeDetailWeb()
+		closer = m.webCloser
 	case *browserModel:
-		closeWebLauncher(m.detailWeb)
+		m.closeDetailWeb()
+		closer = m.webCloser
+	}
+	if closer != nil {
+		closer.wait()
 	}
 }
 
@@ -191,14 +199,38 @@ type browserModel struct {
 	newDetailRecorder DetailRecorderFactory
 	newDetailWeb      DetailWebLauncherFactory
 	detailWeb         WebLauncher
+	detailWebSession  *webCloseSession
+	webCloser         *webCloseTracker
 }
 
+// closeDetailWeb synchronously detaches the current detail launcher so stale
+// w/events cannot remain visible, then schedules its Close asynchronously.
 func (m *browserModel) closeDetailWeb() {
-	if m.detailWeb != nil {
-		closeWebLauncher(m.detailWeb)
-		m.detailWeb = nil
+	if m.detailWebSession != nil {
+		if m.webCloser == nil {
+			m.webCloser = newWebCloseTracker()
+		}
+		m.webCloser.closeAsync(m.detailWebSession)
+		m.detailWebSession = nil
+	} else if m.detailWeb != nil {
+		if m.webCloser == nil {
+			m.webCloser = newWebCloseTracker()
+		}
+		session := m.webCloser.newSession(m.detailWeb)
+		m.webCloser.closeAsync(session)
 	}
+	m.detailWeb = nil
 	m.detail.web = nil
+	m.detail.webURL = ""
+}
+
+func (m *browserModel) attachDetailWeb(web WebLauncher) {
+	if m.webCloser == nil {
+		m.webCloser = newWebCloseTracker()
+	}
+	m.detailWeb = web
+	m.detailWebSession = m.webCloser.newSession(web)
+	m.detail.web = web
 	m.detail.webURL = ""
 }
 
@@ -279,8 +311,7 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.detail = newModelWithPalette(nearby.InitialInspection(selection, m.initial.Source), m.interval, m.nearby.styles)
 		m.detail.canReturn = true
-		m.detail.web = web
-		m.detailWeb = web
+		m.attachDetailWeb(web)
 		m.detail.recorder = recorder
 		if recorder != nil {
 			m.detail.recording = recorder.Status()
