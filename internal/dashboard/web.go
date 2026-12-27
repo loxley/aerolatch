@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"aerolatch/internal/flight"
 
@@ -19,18 +20,27 @@ type WebLauncher interface {
 // session. Returning nil disables the web key for that detail view.
 type DetailWebLauncherFactory func(flight.Selection) WebLauncher
 
+// webSessionID identifies one model attachment to a web launcher without
+// comparing interfaces (whose dynamic concrete types may be uncomparable).
+type webSessionID uint64
+
+var webSessionSeq atomic.Uint64
+
+func newWebSessionID() webSessionID { return webSessionID(webSessionSeq.Add(1)) }
+
 type webLaunchMsg struct {
-	url string
-	err error
+	session webSessionID
+	url     string
+	err     error
 }
 
-func launchWebCommand(launcher WebLauncher) tea.Cmd {
+func launchWebCommand(session webSessionID, launcher WebLauncher) tea.Cmd {
 	return func() tea.Msg {
 		if launcher == nil {
-			return webLaunchMsg{}
+			return webLaunchMsg{session: session}
 		}
 		url, err := launcher.Launch()
-		return webLaunchMsg{url: url, err: err}
+		return webLaunchMsg{session: session, url: url, err: err}
 	}
 }
 

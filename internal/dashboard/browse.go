@@ -221,6 +221,7 @@ func (m *browserModel) closeDetailWeb() {
 	}
 	m.detailWeb = nil
 	m.detail.web = nil
+	m.detail.webSession = 0
 	m.detail.webURL = ""
 }
 
@@ -231,6 +232,7 @@ func (m *browserModel) attachDetailWeb(web WebLauncher) {
 	m.detailWeb = web
 	m.detailWebSession = m.webCloser.newSession(web)
 	m.detail.web = web
+	m.detail.webSession = newWebSessionID()
 	m.detail.webURL = ""
 }
 
