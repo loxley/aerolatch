@@ -683,25 +683,82 @@ func fitTouchdownCaption(caption string, width int) string {
 	return ansiTruncate(trimmed, width)
 }
 
+type metricRowColumnText struct {
+	label, value, caption string
+}
+
+type metricRowColumns struct {
+	label, value, caption, spark int
+}
+
+func fitMetricRowColumns(contentWidth int, columns []metricRowColumnText) metricRowColumns {
+	maxLabel, maxValue, maxCaption := 0, 0, 0
+	for _, column := range columns {
+		maxLabel = max(maxLabel, ansiWidth(strings.ToUpper(clean(column.label))))
+		maxValue = max(maxValue, ansiWidth(clean(column.value)))
+		maxCaption = max(maxCaption, ansiWidth(clean(column.caption)))
+	}
+	separatorWidth := 4
+	if maxCaption > 0 {
+		separatorWidth += 2
+	}
+	budget := max(1, contentWidth-separatorWidth)
+	remaining := max(0, budget-1)
+	takeMinimum := func(maxWidth int) int {
+		if maxWidth > 0 && remaining > 0 {
+			remaining--
+			return 1
+		}
+		return 0
+	}
+	labelWidth := takeMinimum(maxLabel)
+	valueWidth := takeMinimum(maxValue)
+	captionWidth := takeMinimum(maxCaption)
+	grow := func(width *int, target int) {
+		add := min(max(0, target-*width), remaining)
+		*width += add
+		remaining -= add
+	}
+	grow(&labelWidth, maxLabel)
+	grow(&valueWidth, maxValue)
+	grow(&captionWidth, maxCaption)
+	sparkWidth := max(1, budget-labelWidth-valueWidth-captionWidth)
+	return metricRowColumns{
+		label:   labelWidth,
+		value:   valueWidth,
+		caption: captionWidth,
+		spark:   sparkWidth,
+	}
+}
+
 func (m model) metricCards(columnWidth int) []metricCardSpec {
 	values := m.measuredValues()
 	contentWidth := max(8, surfaceContentWidth(columnWidth))
-
-	altCols := max(1, min(20, contentWidth))
-	if values.altitudeCaption != "" {
-		altCols = max(1, min(20, contentWidth-ansiWidth(values.altitudeCaption)-5))
-	}
-	altVisual := sparkline(m.points, altCols, true)
+	rows := chooseMetricLayout(m.width, m.height) == metricModeRows
 
 	speedCaption := ""
 	if calculatedSpeedSeries(m.points, max(1, min(20, contentWidth))) {
 		speedCaption = "SPD~ · ~ calc"
 	}
-	speedCols := contentWidth
-	if speedCaption != "" {
-		speedCols = max(1, min(20, contentWidth-ansiWidth(speedCaption)-5))
+	var rowColumns metricRowColumns
+	sparkCols := contentWidth
+	if rows {
+		rowColumns = fitMetricRowColumns(contentWidth, []metricRowColumnText{
+			{label: "Altitude", value: values.altitude, caption: values.altitudeCaption},
+			{label: "Ground Speed", value: values.speed, caption: speedCaption},
+		})
+		sparkCols = rowColumns.spark
+	} else {
+		captionOverhead := 0
+		for _, caption := range []string{values.altitudeCaption, speedCaption} {
+			if caption != "" {
+				captionOverhead = max(captionOverhead, ansiWidth("  ·  ")+ansiWidth(clean(caption)))
+			}
+		}
+		sparkCols = max(1, contentWidth-captionOverhead)
 	}
-	speedVisual := sparkline(m.points, speedCols, false)
+	altVisual := sparkline(m.points, sparkCols, true)
+	speedVisual := sparkline(m.points, sparkCols, false)
 
 	verticalVisual, verticalTone := verticalTrend(m)
 	touchdownValue, touchdownCaption := m.touchdownValues()
@@ -715,15 +772,23 @@ func (m model) metricCards(columnWidth int) []metricCardSpec {
 		touchdownTone = toneAccent
 	}
 
+	altitudeCard := metricCardSpec{
+		Label: "Altitude", Value: values.altitude, Visual: altVisual, Caption: values.altitudeCaption,
+		Tone: toneNeutral, VisualTone: toneGood,
+	}
+	speedCard := metricCardSpec{
+		Label: "Ground Speed", Value: values.speed, Visual: speedVisual, Caption: speedCaption,
+		Tone: toneNeutral, VisualTone: toneAccent,
+	}
+	if rows {
+		altitudeCard.FixedColumns, speedCard.FixedColumns = true, true
+		altitudeCard.LabelWidth, speedCard.LabelWidth = rowColumns.label, rowColumns.label
+		altitudeCard.ValueWidth, speedCard.ValueWidth = rowColumns.value, rowColumns.value
+		altitudeCard.CaptionWidth, speedCard.CaptionWidth = rowColumns.caption, rowColumns.caption
+	}
 	return []metricCardSpec{
-		{
-			Label: "Altitude", Value: values.altitude, Visual: altVisual, Caption: values.altitudeCaption,
-			Tone: toneNeutral, VisualTone: toneGood,
-		},
-		{
-			Label: "Ground Speed", Value: values.speed, Visual: speedVisual, Caption: speedCaption,
-			Tone: toneNeutral, VisualTone: toneAccent,
-		},
+		altitudeCard,
+		speedCard,
 		{
 			Label: "Vertical Rate", Value: values.rate, Visual: verticalVisual,
 			Tone: toneNeutral, VisualTone: verticalTone,

@@ -127,12 +127,16 @@ func renderSectionRule(p palette, label string, width int) string {
 }
 
 type metricCardSpec struct {
-	Label      string
-	Value      string
-	Visual     string
-	Caption    string
-	Tone       componentTone
-	VisualTone componentTone
+	Label        string
+	Value        string
+	Visual       string
+	Caption      string
+	Tone         componentTone
+	VisualTone   componentTone
+	FixedColumns bool
+	LabelWidth   int
+	ValueWidth   int
+	CaptionWidth int
 }
 
 func metricCardDetailSpans(card metricCardSpec) []inlineSpan {
@@ -176,9 +180,35 @@ func renderMetricCard(p palette, card metricCardSpec, width int, verticalPadding
 	return lines
 }
 
+func fitMetricColumn(value string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	value = clean(value)
+	if ansiWidth(value) > width {
+		return ansiTruncate(value, width)
+	}
+	return value + strings.Repeat(" ", width-ansiWidth(value))
+}
+
 // renderMetricRowLine renders one borderless condensed metric row on the same
 // solid surface with consistent horizontal padding.
 func renderMetricRowLine(p palette, card metricCardSpec, width int) string {
+	if card.FixedColumns {
+		spans := []inlineSpan{
+			{text: fitMetricColumn(strings.ToUpper(clean(card.Label)), card.LabelWidth), tone: toneMuted},
+			{text: "  "},
+			{text: fitMetricColumn(card.Value, card.ValueWidth), tone: card.Tone, bold: true},
+			{text: "  "},
+		}
+		if card.Visual != "" {
+			spans = append(spans, inlineSpan{text: card.Visual, tone: card.VisualTone})
+		}
+		if card.Caption != "" && card.CaptionWidth > 0 {
+			spans = append(spans, inlineSpan{text: "  "}, inlineSpan{text: fitMetricColumn(card.Caption, card.CaptionWidth), tone: toneMuted})
+		}
+		return renderSurfaceRow(p, width, spans...)
+	}
 	spans := []inlineSpan{
 		{text: strings.ToUpper(clean(card.Label)), tone: toneMuted},
 		{text: "  "},

@@ -877,7 +877,7 @@ func TestSwedaviaResponsiveAirportBlockBoundaries(t *testing.T) {
 				}
 			}
 			if tc.width == 60 && tc.height == 18 {
-				for _, want := range []string{"ALTITUDE  300 ft", "GROUND SPEED  125 kt", "VERTICAL RATE  -640 ft/min", "FIX ", "ARRIVAL ", "RECENT EVENTS"} {
+				for _, want := range []string{"ALTITUDE      300 ft", "GROUND SPEED  125 kt", "VERTICAL RATE  -640 ft/min", "FIX ", "ARRIVAL ", "RECENT EVENTS"} {
 					if !strings.Contains(view, want) {
 						t.Errorf("60x18 matched view missing %q:\n%s", want, view)
 					}
@@ -1392,6 +1392,40 @@ func modernFixtures(at time.Time) []flight.Snapshot {
 	return frames
 }
 
+func longTrendFixtures(at time.Time, calculated, onGround bool) []flight.Snapshot {
+	const count = 40
+	touchdown := at.Add(2 * time.Minute)
+	frames := make([]flight.Snapshot, 0, count)
+	for i := 0; i < count; i++ {
+		t := at.Add(-time.Duration(count-1-i) * time.Second)
+		s := fixture(t)
+		s.Tracking = &flight.TrackingInfo{Lookup: flight.Target{Kind: flight.ByHex, Value: "4aca87"}, LockedHex: "4aca87", FlightState: "tracking", Reason: "fixture"}
+		s.Aircraft[0].Callsign = "NSZ4366"
+		s.Aircraft[0].AltitudeFeet = ptr(300 + float64(i)*10)
+		s.Aircraft[0].GroundSpeed = ptr(120 + float64(i%10))
+		s.Aircraft[0].VerticalRate = ptr(-640.0)
+		s.Aircraft[0].Track = ptr(10.0)
+		if calculated {
+			s.Aircraft[0].GroundSpeed = nil
+			s.Aircraft[0].Calculated = &flight.CalculatedKinematics{GroundSpeed: &flight.CalculatedMeasurement{
+				Value: 120 + float64(i%10), Unit: "kt", WindowStart: t.Add(-time.Minute), WindowEnd: t, Samples: 3, Method: "fixture",
+			}}
+		}
+		if onGround {
+			s.Aircraft[0].OnGround = ptr(true)
+			s.Aircraft[0].AltitudeFeet = ptr(0.0)
+		}
+		fraction := float64(i) / float64(count-1)
+		s.Aircraft[0].Latitude = ptr(59.63 - 0.02172*fraction)
+		s.Aircraft[0].Longitude = ptr(17.88 + 0.02298*fraction)
+		s.LandingEstimate.TouchdownAt = &touchdown
+		s.LandingEstimate.DistanceNM = ptr(2.7)
+		s.LandingEstimate.Phase = "approach"
+		frames = append(frames, s)
+	}
+	return frames
+}
+
 // A separate process in a PTY exercises real terminal cleanup without changing
 // the parent test runner's terminal. Enabled explicitly by the smoke harness.
 func modernSwedaviaFixtures(at time.Time) []flight.Snapshot {
@@ -1445,7 +1479,7 @@ func TestDashboardTerminalHelper(t *testing.T) {
 		go func() { time.Sleep(400 * time.Millisecond); cancel() }()
 	}
 	options := RunOptions{}
-	if mode == "modern" || mode == "modern-swedavia" {
+	if mode == "modern" || mode == "modern-swedavia" || mode == "modern-long" {
 		options = RunOptions{
 			Recorder: &fakeRecorder{status: RecorderStatus{Filename: "NSZ4366.ndjson"}},
 			Web:      &fakeWebLauncher{url: "http://127.0.0.1:4321/s/screenshot-preview/"},
@@ -1462,6 +1496,9 @@ func TestDashboardTerminalHelper(t *testing.T) {
 			}
 			if mode == "modern-swedavia" {
 				frames = modernSwedaviaFixtures(time.Now().UTC())
+			}
+			if mode == "modern-long" {
+				frames = longTrendFixtures(time.Now().UTC(), false, false)
 			}
 			for _, s := range frames {
 				if err := emit(s); err != nil {
@@ -1853,6 +1890,194 @@ func TestMetricCardsEqualHeightWithUnavailableContent(t *testing.T) {
 	}
 }
 
+type sparklineRunSpan struct {
+	start, end int
+}
+
+func sparklineRunSpans(line string) []sparklineRunSpan {
+	const glyphs = "▁▂▃▄▅▆▇█"
+	spans := []sparklineRunSpan{}
+	column, start := 0, -1
+	for _, r := range line {
+		width := ansi.StringWidth(string(r))
+		if strings.ContainsRune(glyphs, r) {
+			if start < 0 {
+				start = column
+			}
+		} else if start >= 0 {
+			spans = append(spans, sparklineRunSpan{start: start, end: column})
+			start = -1
+		}
+		column += width
+	}
+	if start >= 0 {
+		spans = append(spans, sparklineRunSpan{start: start, end: column})
+	}
+	return spans
+}
+
+func sparklineRunWidths(line string) []int {
+	spans := sparklineRunSpans(line)
+	widths := make([]int, len(spans))
+	for i, span := range spans {
+		widths[i] = span.end - span.start
+	}
+	return widths
+}
+
+func metricRowLines(lines []string) (altitudeLine, speedLine string) {
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "ALTITUDE ") {
+			altitudeLine = line
+		}
+		if strings.HasPrefix(trimmed, "GROUND SPEED ") {
+			speedLine = line
+		}
+	}
+	return altitudeLine, speedLine
+}
+
+func TestMetricSparklinesShareFullWidthWithLongTrends(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	states := []struct {
+		name       string
+		calculated bool
+		onGround   bool
+		cardWidth  int
+		rowWidth   int
+	}{
+		{name: "normal", cardWidth: 34, rowWidth: 32},
+		{name: "calculated speed", calculated: true, cardWidth: 16, rowWidth: 16},
+		{name: "on-ground altitude", onGround: true, cardWidth: 15, rowWidth: 13},
+	}
+	sizes := []struct{ width, height int }{{120, 32}, {80, 24}, {60, 18}}
+	for _, state := range states {
+		for _, size := range sizes {
+			t.Run(fmt.Sprintf("%s/%dx%d", state.name, size.width, size.height), func(t *testing.T) {
+				m := newModel(flight.Snapshot{}, 30*time.Second)
+				m = apply(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+				for _, s := range longTrendFixtures(at, state.calculated, state.onGround) {
+					m = apply(m, snapshotMsg(s))
+				}
+				if len(m.points) != 40 {
+					t.Fatalf("long-trend point count = %d, want 40", len(m.points))
+				}
+				view := ansi.Strip(m.View().Content)
+				assertViewFits(t, view, size.width, size.height)
+				lines := strings.Split(view, "\n")
+				if state.calculated && !strings.Contains(view, "SPD~ · ~ calc") {
+					t.Fatalf("calculated-speed caption missing:\n%s", view)
+				}
+				if state.onGround && !strings.Contains(view, "surface report") {
+					t.Fatalf("on-ground altitude caption missing:\n%s", view)
+				}
+				cards := chooseMetricLayout(size.width, size.height) == metricModeCards
+				expected := state.rowWidth
+				if cards {
+					expected = state.cardWidth
+				}
+				var widths []int
+				if cards {
+					labelIndex := -1
+					for i, line := range lines {
+						if strings.Contains(line, "ALTITUDE") && strings.Contains(line, "GROUND SPEED") {
+							labelIndex = i
+							break
+						}
+					}
+					if labelIndex < 0 || labelIndex+2 >= len(lines) {
+						t.Fatalf("metric card detail row missing:\n%s", view)
+					}
+					widths = sparklineRunWidths(lines[labelIndex+2])
+					if len(widths) != 2 {
+						t.Fatalf("metric card detail sparkline runs = %v, want 2:\n%s", widths, lines[labelIndex+2])
+					}
+				} else {
+					altLine, speedLine := metricRowLines(lines)
+					altWidths, speedWidths := sparklineRunWidths(altLine), sparklineRunWidths(speedLine)
+					if len(altWidths) != 1 || len(speedWidths) != 1 {
+						t.Fatalf("metric row sparkline runs altitude=%v speed=%v\n%s", altWidths, speedWidths, view)
+					}
+					widths = []int{altWidths[0], speedWidths[0]}
+				}
+				if widths[0] != expected || widths[1] != expected {
+					t.Fatalf("sparkline widths = %v, want both %d at %dx%d\n%s", widths, expected, size.width, size.height, view)
+				}
+				if state.name == "normal" && expected <= 20 {
+					t.Fatalf("normal sparkline width still capped at 20 or less: %d", expected)
+				}
+			})
+		}
+	}
+}
+
+func TestCompactMetricSparklinesAlignColumns(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	states := []struct {
+		name       string
+		calculated bool
+		onGround   bool
+		longValues bool
+	}{
+		{name: "normal"},
+		{name: "calculated speed", calculated: true},
+		{name: "on-ground altitude", onGround: true},
+		{name: "long values", longValues: true},
+		{name: "long calculated values", calculated: true, longValues: true},
+	}
+	sizes := []struct{ width, height int }{{60, 18}, {38, 18}}
+	for _, state := range states {
+		for _, size := range sizes {
+			t.Run(fmt.Sprintf("%s/%dx%d", state.name, size.width, size.height), func(t *testing.T) {
+				frames := longTrendFixtures(at, state.calculated, state.onGround)
+				if state.longValues {
+					for i := range frames {
+						frames[i].Aircraft[0].AltitudeFeet = ptr(123456.0)
+						if state.calculated {
+							frames[i].Aircraft[0].Calculated.GroundSpeed.Value = 1234
+						} else {
+							frames[i].Aircraft[0].GroundSpeed = ptr(1234.0)
+						}
+					}
+				}
+				m := newModel(flight.Snapshot{}, 30*time.Second)
+				m = apply(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+				for _, s := range frames {
+					m = apply(m, snapshotMsg(s))
+				}
+				view := ansi.Strip(m.View().Content)
+				assertViewFits(t, view, size.width, size.height)
+				if size.width == 60 {
+					if state.calculated && !strings.Contains(view, "SPD~ · ~ calc") {
+						t.Fatalf("calculated-speed caption missing:\n%s", view)
+					}
+					if state.onGround && !strings.Contains(view, "surface report") {
+						t.Fatalf("on-ground altitude caption missing:\n%s", view)
+					}
+					if state.longValues && !strings.Contains(view, "123,456 ft") {
+						t.Fatalf("long altitude value missing:\n%s", view)
+					}
+				}
+				altLine, speedLine := metricRowLines(strings.Split(view, "\n"))
+				if altLine == "" || speedLine == "" {
+					t.Fatalf("compact metric rows missing:\n%s", view)
+				}
+				altRuns, speedRuns := sparklineRunSpans(altLine), sparklineRunSpans(speedLine)
+				if len(altRuns) != 1 || len(speedRuns) != 1 {
+					t.Fatalf("unexpected sparkline glyph capture altitude=%v speed=%v\n%s", altRuns, speedRuns, view)
+				}
+				if altRuns[0] != speedRuns[0] {
+					t.Fatalf("sparkline columns differ altitude=%+v speed=%+v\n%s", altRuns[0], speedRuns[0], view)
+				}
+				if altRuns[0].end <= altRuns[0].start {
+					t.Fatalf("empty sparkline run: %+v", altRuns[0])
+				}
+			})
+		}
+	}
+}
+
 func TestCompact60x18PreservesBorderlessRowsAndCriticalInformation(t *testing.T) {
 	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
 	m := newModel(fixture(at), 30*time.Second)
@@ -1871,7 +2096,7 @@ func TestCompact60x18PreservesBorderlessRowsAndCriticalInformation(t *testing.T)
 			t.Fatalf("60x18 overflow: %q", line)
 		}
 	}
-	for _, want := range []string{"ALTITUDE  300 ft", "GROUND SPEED  125 kt", "VERTICAL RATE  -640 ft/min", "ROUGH TOUCHDOWN  ~21:11 UTC  2.7 nm · straight line", "FIX 1s", "ARRIVAL Airborne · Phase: approach · Airport active", "RECENT EVENTS", "[q] Quit"} {
+	for _, want := range []string{"ALTITUDE      300 ft", "GROUND SPEED  125 kt", "VERTICAL RATE  -640 ft/min", "ROUGH TOUCHDOWN  ~21:11 UTC  2.7 nm · straight line", "FIX 1s", "ARRIVAL Airborne · Phase: approach · Airport active", "RECENT EVENTS", "[q] Quit"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("60x18 view missing %q:\n%s", want, view)
 		}

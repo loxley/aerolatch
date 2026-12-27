@@ -465,13 +465,16 @@ The example is illustrative. The actual view adapts to terminal dimensions:
   across every row of the 2×2 Altitude, Ground Speed, Vertical Rate, and Rough
   Touchdown cards at 60 columns and taller terminals; compact borderless rows are
   used at 60×18 and narrow widths. Altitude and ground speed show gap-safe
-  sparklines; vertical rate shows trend direction; touchdown shows `~HH:MM UTC`
-  or an honest fallback with distance and straight-line caption, adding live
+  sparklines with a shared width; compact rows use aligned fixed label/value
+  columns so both sparklines start and end together. Vertical rate shows trend
+  direction; touchdown shows `~HH:MM UTC` or an honest fallback with distance
+  and straight-line caption, adding live
   remaining minutes (for example `~2 min · 2.7 nm · straight line`) and dropping
   extended caption text to stay width-safe in condensed rows. Calculated
   values retain `~` markers and help notes; trends use up to 60 retained points
-  and the latest points that fit (at most 20), with a dot marking a missing value
-  or coverage gap. Points are timestamp-distinct observations, not uniform time
+  and the latest points that fit the shared card or row content width, with a
+  dot marking a missing value or coverage gap. Points are timestamp-distinct
+  observations, not uniform time
   buckets; cached and out-of-order fixes do not extend a trend. Known zero and
   negative barometric altitude remain valid values.
 - **Freshness and arrival:** an uppercase `FIX`/`CONTACT`/`TRACK` strip updates
