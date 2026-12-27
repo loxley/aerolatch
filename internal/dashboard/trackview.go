@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"aerolatch/internal/flight"
 	"aerolatch/internal/schedule"
@@ -47,6 +48,7 @@ type swedaviaAirportInfo struct {
 	movement   string
 	actualVerb string
 	scheduled  *time.Time
+	estimated  *time.Time
 	actual     *time.Time
 	terminal   string
 	gate       string
@@ -67,9 +69,11 @@ func (m model) matchedSwedaviaAirport() (swedaviaAirportInfo, bool) {
 		info.movement = "Departure"
 		info.actualVerb = "Departed"
 		info.scheduled = f.Departure.Scheduled
+		info.estimated = f.Departure.Estimated
 		info.actual = f.Departure.Actual
 	} else {
 		info.scheduled = f.Arrival.Scheduled
+		info.estimated = f.Arrival.Estimated
 		info.actual = f.Arrival.Actual
 	}
 	return info, true
@@ -165,15 +169,24 @@ func (m model) airportHeaderLines(width int) []string {
 	return []string{line}
 }
 
+func swedaviaMovementTimeLine(info swedaviaAirportInfo) string {
+	if info.actual != nil {
+		return info.actualVerb + " " + info.actual.UTC().Format("15:04:05") + " UTC"
+	}
+	if info.estimated != nil {
+		return "Estimated " + info.estimated.UTC().Format("15:04") + " UTC"
+	}
+	return ""
+}
+
 func (m model) fullSwedaviaAirportLines(width int, info swedaviaAirportInfo) []string {
 	lines := make([]string, 0, 3)
 	if info.scheduled != nil {
 		lines = append(lines, renderInlineSpans(m.styles, width,
 			inlineSpan{text: "Scheduled " + info.scheduled.UTC().Format("15:04") + " UTC", tone: toneMuted}))
 	}
-	if info.actual != nil {
-		lines = append(lines, renderInlineSpans(m.styles, width,
-			inlineSpan{text: info.actualVerb + " " + info.actual.UTC().Format("15:04:05") + " UTC", tone: toneMuted}))
+	if line := swedaviaMovementTimeLine(info); line != "" {
+		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: line, tone: toneMuted}))
 	}
 	if line := swedaviaTerminalGateLine(info); line != "" {
 		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: line, tone: toneMuted}))
@@ -200,8 +213,8 @@ func (m model) compactSwedaviaAirportLine(width int, info swedaviaAirportInfo) s
 	if info.scheduled != nil {
 		tokens = append(tokens, "Scheduled "+info.scheduled.UTC().Format("15:04")+" UTC")
 	}
-	if info.actual != nil {
-		tokens = append(tokens, info.actualVerb+" "+info.actual.UTC().Format("15:04:05")+" UTC")
+	if line := swedaviaMovementTimeLine(info); line != "" {
+		tokens = append(tokens, line)
 	}
 	if line := swedaviaTerminalGateLine(info); line != "" {
 		tokens = append(tokens, line)
@@ -317,17 +330,15 @@ func (m model) airlineLine(width int) string {
 	if m.received {
 		airline = "Airline unavailable"
 	}
+	if s.Route != nil && strings.TrimSpace(clean(s.Route.Airline)) != "" {
+		airline = clean(s.Route.Airline)
+	}
 	if info, ok := m.matchedSwedaviaAirport(); ok {
-		if info.flight.Airline != "" {
+		if strings.TrimSpace(clean(info.flight.Airline)) != "" {
 			airline = clean(info.flight.Airline)
 		}
-	} else {
-		if s.Route != nil && s.Route.Airline != "" {
-			airline = clean(s.Route.Airline)
-		}
-		if r := s.AirportReport; r != nil && r.Match == "matched" && !r.Stale && r.Flight != nil && r.Flight.Airline != "" {
-			airline = clean(r.Flight.Airline)
-		}
+	} else if r := s.AirportReport; r != nil && r.Match == "matched" && !r.Stale && r.Flight != nil && strings.TrimSpace(clean(r.Flight.Airline)) != "" {
+		airline = clean(r.Flight.Airline)
 	}
 	return renderInlineSpans(m.styles, width, inlineSpan{text: airline, tone: toneMuted})
 }
@@ -736,29 +747,22 @@ func (m model) metricCards(columnWidth int) []metricCardSpec {
 	contentWidth := max(8, surfaceContentWidth(columnWidth))
 	rows := chooseMetricLayout(m.width, m.height) == metricModeRows
 
-	speedCaption := ""
-	if calculatedSpeedSeries(m.points, max(1, min(20, contentWidth))) {
-		speedCaption = "SPD~ · ~ calc"
-	}
 	var rowColumns metricRowColumns
 	sparkCols := contentWidth
 	if rows {
 		rowColumns = fitMetricRowColumns(contentWidth, []metricRowColumnText{
 			{label: "Altitude", value: values.altitude, caption: values.altitudeCaption},
-			{label: "Ground Speed", value: values.speed, caption: speedCaption},
+			{label: "Ground Speed", value: values.speed},
 		})
 		sparkCols = rowColumns.spark
+	} else if values.altitudeCaption != "" {
+		sparkCols = max(1, contentWidth-ansiWidth("  ·  ")-ansiWidth(clean(values.altitudeCaption)))
 	} else {
-		captionOverhead := 0
-		for _, caption := range []string{values.altitudeCaption, speedCaption} {
-			if caption != "" {
-				captionOverhead = max(captionOverhead, ansiWidth("  ·  ")+ansiWidth(clean(caption)))
-			}
-		}
-		sparkCols = max(1, contentWidth-captionOverhead)
+		sparkCols = contentWidth
 	}
 	altVisual := sparkline(m.points, sparkCols, true)
 	speedVisual := sparkline(m.points, sparkCols, false)
+	speedCalculated := calculatedSpeedSeries(m.points, sparkCols)
 
 	verticalVisual, verticalTone := verticalTrend(m)
 	touchdownValue, touchdownCaption := m.touchdownValues()
@@ -777,8 +781,14 @@ func (m model) metricCards(columnWidth int) []metricCardSpec {
 		Tone: toneNeutral, VisualTone: toneGood,
 	}
 	speedCard := metricCardSpec{
-		Label: "Ground Speed", Value: values.speed, Visual: speedVisual, Caption: speedCaption,
+		Label: "Ground Speed", Value: values.speed, Visual: speedVisual,
 		Tone: toneNeutral, VisualTone: toneAccent,
+	}
+	if speedCalculated {
+		speedCard.CompactLabel = "Ground Spd~"
+		if !rows {
+			speedCard.LabelNote = "SPD~ · ~ calc"
+		}
 	}
 	if rows {
 		altitudeCard.FixedColumns, speedCard.FixedColumns = true, true
@@ -992,6 +1002,93 @@ func (m model) airportActive() bool {
 	return s.Destination != nil
 }
 
+func inlineSpansWidth(spans []inlineSpan) int {
+	total := 0
+	for _, span := range spans {
+		if text := clean(span.text); text != "" {
+			total += ansiWidth(text)
+		}
+	}
+	return total
+}
+
+func sentenceCase(value string) string {
+	value = clean(strings.TrimSpace(value))
+	if value == "" {
+		return ""
+	}
+	runes := []rune(strings.ToLower(value))
+	runes[0] = unicode.ToUpper(runes[0])
+	return string(runes)
+}
+
+func compactInferredStatus(d arrivalDetails) inlineSpan {
+	text := clean(strings.TrimSpace(d.inferred.text))
+	prefix := ""
+	for _, candidate := range []string{"Last inferred: ", "Last report: "} {
+		if strings.HasPrefix(text, candidate) {
+			prefix, text = candidate, strings.TrimPrefix(text, candidate)
+			break
+		}
+	}
+	for _, candidate := range []string{"Inferred: ", "Arrival: "} {
+		text = strings.TrimPrefix(text, candidate)
+	}
+	return inlineSpan{text: prefix + sentenceCase(text), tone: d.inferred.tone}
+}
+
+func (m model) compactArrivalPhase(d arrivalDetails) string {
+	phase := clean(strings.TrimSpace(d.phase))
+	if phase == "" || phase == "Phase: unavailable" {
+		return ""
+	}
+	if strings.HasPrefix(phase, "Phase: ") {
+		return sentenceCase(strings.TrimPrefix(phase, "Phase: "))
+	}
+	if m.state() != "STALE" {
+		return ""
+	}
+	if strings.HasPrefix(phase, "Last phase: ") {
+		return "Last phase: " + sentenceCase(strings.TrimPrefix(phase, "Last phase: "))
+	}
+	return sentenceCase(phase)
+}
+
+func compactAirportStatus(d arrivalDetails) inlineSpan {
+	text := clean(strings.TrimSpace(d.airportLine.text))
+	prefix := "Swedavia: "
+	if strings.HasPrefix(text, "Last airport: ") {
+		prefix, text = "Last Swedavia: ", strings.TrimPrefix(text, "Last airport: ")
+	} else {
+		text = strings.TrimPrefix(text, "Airport: ")
+	}
+	text = strings.TrimSuffix(text, " (Swedavia)")
+	return inlineSpan{text: prefix + text, tone: d.airportLine.tone}
+}
+
+func (m model) compactAirportArrivalSpans(d arrivalDetails) []inlineSpan {
+	spans := []inlineSpan{
+		{text: "ARRIVAL", tone: toneMuted},
+		{text: " ", tone: toneMuted},
+	}
+	inferred := compactInferredStatus(d)
+	if inferred.text != "" {
+		spans = append(spans, inlineSpan{text: inferred.text, tone: inferred.tone, bold: true})
+	}
+	if phase := m.compactArrivalPhase(d); phase != "" {
+		spans = append(spans,
+			inlineSpan{text: " · ", tone: toneSubtle},
+			inlineSpan{text: phase, tone: toneMuted},
+		)
+	}
+	airport := compactAirportStatus(d)
+	spans = append(spans,
+		inlineSpan{text: " | ", tone: toneSubtle},
+		inlineSpan{text: airport.text, tone: airport.tone, bold: true},
+	)
+	return spans
+}
+
 func (m model) arrivalLines(width int) []string {
 	p := m.styles
 	d := m.arrivalDetails()
@@ -1009,15 +1106,20 @@ func (m model) arrivalLines(width int) []string {
 		)
 	}
 	if d.airport {
-		spans = append(spans, inlineSpan{text: d.airportLine.text, tone: d.airportLine.tone, bold: true})
-		spans = addPhase(spans, d.airportLine.text)
+		fullSpans := append([]inlineSpan{}, spans...)
+		fullSpans = append(fullSpans, inlineSpan{text: d.airportLine.text, tone: d.airportLine.tone, bold: true})
+		fullSpans = addPhase(fullSpans, d.airportLine.text)
 		if d.inferred.text != "" {
-			spans = append(spans,
+			fullSpans = append(fullSpans,
 				inlineSpan{text: " · ", tone: toneSubtle},
 				inlineSpan{text: d.inferred.text, tone: d.inferred.tone},
 			)
 		}
-		lines := []string{renderInlineSpans(p, width, spans...)}
+		first := fullSpans
+		if inlineSpansWidth(fullSpans) > width {
+			first = m.compactAirportArrivalSpans(d)
+		}
+		lines := []string{renderInlineSpans(p, width, first...)}
 		if _, matchedSwedavia := m.matchedSwedaviaAirport(); d.airportWhen != "" && !matchedSwedavia {
 			lines = append(lines, renderInlineSpans(p, width, inlineSpan{text: d.airportWhen, tone: toneMuted}))
 		}

@@ -194,7 +194,7 @@ func (m model) help(width int) string {
 		if a.Navigation != nil {
 			lines = append(lines, m.navigationDetails(a.Navigation, retained)...)
 		}
-		lines = append(lines, "MEASUREMENT SOURCES (~ = calculated; SPD~ includes calculated speed points)")
+		lines = append(lines, "MEASUREMENT SOURCES (~ = calculated; Ground Speed label SPD~ marks calculated speed points)")
 		var c flight.CalculatedKinematics
 		if a.Calculated != nil {
 			c = *a.Calculated

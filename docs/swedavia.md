@@ -84,12 +84,17 @@ Airport: LANDED (Swedavia) · Inferred: UNKNOWN
 ```
 
 The primary header also shows board-direction airport-reported `Scheduled` and
-`Arrived` (or `Departed`) times and terminal/gate details for a current matched
-Swedavia flight, outside the rough touchdown estimate. Here the airport reported
-arrival, while no ADS-B landing sequence was observed.
-It does not fabricate a surface report or position. Actual/estimated structured
+`Arrived` (or `Departed`) times, or `Estimated HH:MM UTC` when Actual is absent,
+plus terminal/gate details for a current matched Swedavia flight. Actual takes
+precedence when both exist. Airport times use no `~` and stay outside the rough
+touchdown estimate. Here the airport reported arrival, while no ADS-B landing
+sequence was observed. It does not fabricate a surface report or position.
+`?` retains all scheduled, estimated, and reported-actual evidence. Structured
 times are displayed in UTC; human status text can contain local times and is not
-parsed for timestamps.
+parsed for timestamps. On narrow terminals where the full ARRIVAL summary would
+overflow, a compact form such as
+`ARRIVAL Airborne · Approach | Swedavia: ACTIVE` keeps inferred status, phase,
+and airport-scoped status visible without ellipsis.
 
 - `CAN` is cancelled, `LAN` landed, and `DEL` deleted (not cancelled).
 - Terminal airport states hold unacquired flight-number/callsign sessions rather

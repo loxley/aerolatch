@@ -390,9 +390,10 @@ corroboration keeps using reported evidence. The processor resets continuity on
 tracking gaps, identity changes and air/ground transitions, and rejects implausible
 jumps. No extra API calls are made.
 
-Dashboard values carry `~`, `SPD~` marks calculated speed in a chart, and `?` shows
-per-value calculation windows and methods. JSON retains raw fields and adds a
-separate `calculated` object. See [measurement rules and provenance](docs/measurements.md).
+Dashboard values carry `~`; `SPD~` in the Ground Speed label marks calculated
+speed points in the rendered sparkline, and `?` shows per-value calculation
+windows and methods. JSON retains raw fields and adds a separate `calculated`
+object. See [measurement rules and provenance](docs/measurements.md).
 
 Tracking also displays [feed navigation integrity and provenance](docs/measurements.md#feed-navigation-integrity),
 when available. Use `?` in the tracking dashboard or in a nearby aircraft’s
@@ -447,10 +448,16 @@ directly below the route:
  Departure terminal T5 · Gate E5
 ```
 
-Arrival boards substitute `Arrived` and `Arrival terminal`; missing fields and
-terminal/gate components are omitted without placeholders. These airport-reported
-times stay separate from the rough touchdown estimate, and full board evidence
-(including both departure and arrival times and airline) remains under `?`.
+Arrival boards substitute `Arrived` and `Arrival terminal`. When Actual is
+absent, the time line shows `Estimated HH:MM UTC`; Actual takes precedence when
+both exist. Missing fields and terminal/gate components are omitted without
+placeholders. Airport times use no `~` and stay separate from the rough
+touchdown estimate. Full board evidence (including scheduled, estimated,
+reported-actual times, and airline) remains under `?`. A matched flight's
+airline overrides the reference route airline when present, falling back to the
+route airline. Where the full ARRIVAL summary would overflow a narrow terminal,
+a compact form keeps inferred status, phase, and airport-scoped status visible
+(for example `ARRIVAL Airborne · Approach | Swedavia: ACTIVE`) with no ellipsis.
 
 The example is illustrative. The actual view adapts to terminal dimensions:
 
@@ -471,10 +478,12 @@ The example is illustrative. The actual view adapts to terminal dimensions:
   and straight-line caption, adding live
   remaining minutes (for example `~2 min · 2.7 nm · straight line`) and dropping
   extended caption text to stay width-safe in condensed rows. Calculated
-  values retain `~` markers and help notes; trends use up to 60 retained points
-  and the latest points that fit the shared card or row content width, with a
-  dot marking a missing value or coverage gap. Points are timestamp-distinct
-  observations, not uniform time
+  values retain `~` markers and help notes; when the rendered speed sparkline
+  includes calculated points, the Ground Speed label shows `SPD~ · ~ calc` in
+  cards or `GROUND SPD~` in compact rows without shrinking the sparkline.
+  Trends use up to 60 retained points and the latest points that fit the shared
+  card or row content width, with a dot marking a missing value or coverage
+  gap. Points are timestamp-distinct observations, not uniform time
   buckets; cached and out-of-order fixes do not extend a trend. Known zero and
   negative barometric altitude remain valid values.
 - **Freshness and arrival:** an uppercase `FIX`/`CONTACT`/`TRACK` strip updates

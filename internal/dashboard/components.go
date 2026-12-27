@@ -128,6 +128,8 @@ func renderSectionRule(p palette, label string, width int) string {
 
 type metricCardSpec struct {
 	Label        string
+	LabelNote    string
+	CompactLabel string
 	Value        string
 	Visual       string
 	Caption      string
@@ -153,6 +155,34 @@ func metricCardDetailSpans(card metricCardSpec) []inlineSpan {
 	return spans
 }
 
+func metricCardLabelSpans(card metricCardSpec, contentWidth int) []inlineSpan {
+	label := strings.ToUpper(clean(card.Label))
+	note := clean(card.LabelNote)
+	if note == "" {
+		return []inlineSpan{{text: label, tone: toneMuted}}
+	}
+	labelWidth, noteWidth := ansiWidth(label), ansiWidth(note)
+	if labelWidth+1+noteWidth <= contentWidth {
+		return []inlineSpan{
+			{text: label, tone: toneMuted},
+			{text: strings.Repeat(" ", contentWidth-labelWidth-noteWidth)},
+			{text: note, tone: toneMuted},
+		}
+	}
+	if compact := strings.ToUpper(clean(card.CompactLabel)); compact != "" {
+		shortNote := strings.TrimPrefix(note, "SPD~ · ")
+		combined := compact + " · " + shortNote
+		if ansiWidth(combined) <= contentWidth {
+			return []inlineSpan{{text: combined, tone: toneMuted}}
+		}
+	}
+	return []inlineSpan{
+		{text: label, tone: toneMuted},
+		{text: " "},
+		{text: note, tone: toneMuted},
+	}
+}
+
 // renderMetricCard renders a borderless slate card. When verticalPadding is
 // true, equal blank surface rows pad the top and bottom so every card has a
 // symmetrical height; compact layouts use the three content rows directly.
@@ -170,7 +200,7 @@ func renderMetricCard(p palette, card metricCardSpec, width int, verticalPadding
 		lines = append(lines, renderSurfaceRow(p, width))
 	}
 	lines = append(lines,
-		renderSurfaceRow(p, width, inlineSpan{text: strings.ToUpper(clean(card.Label)), tone: toneMuted}),
+		renderSurfaceRow(p, width, metricCardLabelSpans(card, surfaceContentWidth(width))...),
 		renderSurfaceRow(p, width, inlineSpan{text: card.Value, tone: card.Tone, bold: true}),
 		renderSurfaceRow(p, width, metricCardDetailSpans(card)...),
 	)
@@ -195,8 +225,12 @@ func fitMetricColumn(value string, width int) string {
 // solid surface with consistent horizontal padding.
 func renderMetricRowLine(p palette, card metricCardSpec, width int) string {
 	if card.FixedColumns {
+		label := card.Label
+		if card.CompactLabel != "" {
+			label = card.CompactLabel
+		}
 		spans := []inlineSpan{
-			{text: fitMetricColumn(strings.ToUpper(clean(card.Label)), card.LabelWidth), tone: toneMuted},
+			{text: fitMetricColumn(strings.ToUpper(clean(label)), card.LabelWidth), tone: toneMuted},
 			{text: "  "},
 			{text: fitMetricColumn(card.Value, card.ValueWidth), tone: card.Tone, bold: true},
 			{text: "  "},

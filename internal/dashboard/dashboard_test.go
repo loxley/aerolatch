@@ -737,6 +737,145 @@ func TestMatchedSwedaviaArrivalBlock(t *testing.T) {
 	}
 }
 
+func TestMatchedSwedaviaAirlinePrecedence(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name         string
+		route        string
+		report       string
+		missingRoute bool
+		want         string
+	}{
+		{name: "airport airline overrides route", route: "Route Air", report: "Airport Air", want: "Airport Air"},
+		{name: "route airline fallback", route: "Route Air", report: "", want: "Route Air"},
+		{name: "both absent", route: "Route Air", report: "", missingRoute: true, want: "Airline unavailable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := matchedSwedaviaFixture(at)
+			if tc.missingRoute {
+				s.Route = nil
+			} else {
+				s.Route.Airline = tc.route
+			}
+			s.AirportReport.Flight.Airline = tc.report
+			m := newModel(s, 30*time.Second)
+			m = apply(m, snapshotMsg(s))
+			if got := strings.TrimSpace(ansi.Strip(m.airlineLine(78))); got != tc.want {
+				t.Fatalf("matched Swedavia airline = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMatchedSwedaviaAirlineUnavailableWhenBothMissing(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	s := matchedSwedaviaFixture(at)
+	s.Route = nil
+	s.AirportReport.Flight.Airline = ""
+	m := newModel(s, 30*time.Second)
+	m = apply(m, snapshotMsg(s))
+	if got := strings.TrimSpace(ansi.Strip(m.airlineLine(78))); got != "Airline unavailable" {
+		t.Fatalf("airline = %q", got)
+	}
+}
+
+func TestMatchedSwedaviaEstimatedHeaderDistinctFromTouchdown(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	estimated := time.Date(2026, 12, 27, 15, 7, 0, 0, time.UTC)
+	directions := []struct {
+		name       string
+		direction  string
+		expectLine string
+	}{
+		{"departure", "departures", "Departure terminal T5 · Gate E5"},
+		{"arrival", "arrivals", "Arrival terminal T5 · Gate E5"},
+	}
+	for _, direction := range directions {
+		t.Run(direction.name, func(t *testing.T) {
+			s := matchedSwedaviaFixture(at)
+			f := s.AirportReport.Flight
+			scheduled := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+			if direction.direction == "arrivals" {
+				s.AirportReport.Airport = "CPH"
+				s.AirportReport.Direction = "arrivals"
+				f.Departure = flight.FlightTimes{}
+				f.Arrival = flight.FlightTimes{Scheduled: &scheduled, Estimated: &estimated}
+				f.StatusCode, f.StatusText = "LAN", "Landed"
+			} else {
+				f.Departure = flight.FlightTimes{Scheduled: &scheduled, Estimated: &estimated}
+			}
+			m := newModel(s, 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: 120, Height: 32})
+			m = apply(m, snapshotMsg(s))
+			view := ansi.Strip(m.View().Content)
+			assertViewFits(t, view, 120, 32)
+			lines := trimmedViewLines(view)
+			routeHeader := -1
+			for i, line := range lines {
+				if line == "AIRPORT ROUTE · SWEDAVIA" {
+					routeHeader = i
+					break
+				}
+			}
+			if routeHeader < 0 {
+				t.Fatalf("missing route header:\n%s", view)
+			}
+			for i, want := range []string{"Scheduled 15:00 UTC", "Estimated 15:07 UTC", direction.expectLine} {
+				if got := lines[routeHeader+2+i]; got != want {
+					t.Errorf("airport line %d = %q, want %q", i+1, got, want)
+				}
+			}
+			if strings.Contains(view, "Estimated ~") || strings.Contains(view, "~15:07 UTC") {
+				t.Fatalf("airport estimate used calculated marker:\n%s", view)
+			}
+			if !strings.Contains(view, "~15:02 UTC") {
+				t.Fatalf("Rough Touchdown estimate missing or merged:\n%s", view)
+			}
+			for _, line := range lines {
+				if strings.Contains(line, "Estimated 15:07 UTC") && strings.Contains(line, "~15:02 UTC") {
+					t.Fatalf("airport estimated time merged with Rough Touchdown: %q", line)
+				}
+			}
+			help := ansi.Strip(m.help(110))
+			helpLabel := "Departure"
+			if direction.direction == "arrivals" {
+				helpLabel = "Arrival"
+			}
+			for _, want := range []string{"Airport: ", helpLabel + " scheduled: 2026-12-27T15:00:00Z", helpLabel + " estimated: 2026-12-27T15:07:00Z"} {
+				if !strings.Contains(help, want) {
+					t.Errorf("help lost airport evidence %q:\n%s", want, help)
+				}
+			}
+			m = apply(m, tea.WindowSizeMsg{Width: 60, Height: 18})
+			compact := ansi.Strip(m.View().Content)
+			assertViewFits(t, compact, 60, 18)
+			if !strings.Contains(compact, "Scheduled 15:00 UTC · Estimated 15:07 UTC") {
+				t.Fatalf("compact estimated header missing:\n%s", compact)
+			}
+			if strings.Contains(compact, "Departed") || strings.Contains(compact, "Estimated ~") {
+				t.Fatalf("compact estimated header used actual or calculated marker:\n%s", compact)
+			}
+		})
+	}
+}
+
+func TestMatchedSwedaviaActualHeaderPrecedenceOverEstimated(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	s := matchedSwedaviaFixture(at)
+	s.AirportReport.Flight.Departure.Estimated = ptr(time.Date(2026, 12, 27, 15, 7, 0, 0, time.UTC))
+	m := newModel(s, 30*time.Second)
+	m = apply(m, tea.WindowSizeMsg{Width: 120, Height: 32})
+	m = apply(m, snapshotMsg(s))
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Departed 14:59:53 UTC") || strings.Contains(view, "Estimated 15:07 UTC") {
+		t.Fatalf("actual did not take precedence in header:\n%s", view)
+	}
+	if help := ansi.Strip(m.help(110)); !strings.Contains(help, "Departure estimated: 2026-12-27T15:07:00Z") || !strings.Contains(help, "Departure reported actual: 2026-12-27T14:59:53Z") {
+		t.Fatalf("help lost scheduled/estimated/actual evidence:\n%s", help)
+	}
+}
+
 func TestSwedaviaIdentityCompositionAndOmissions(t *testing.T) {
 	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
 	cases := []struct {
@@ -882,8 +1021,8 @@ func TestSwedaviaResponsiveAirportBlockBoundaries(t *testing.T) {
 						t.Errorf("60x18 matched view missing %q:\n%s", want, view)
 					}
 				}
-				if !strings.Contains(view, "Phase: approach") {
-					t.Errorf("60x18 arrival phase missing:\n%s", view)
+				if !strings.Contains(view, "ARRIVAL Airborne · Approach | Swedavia: ACTIVE") {
+					t.Errorf("60x18 compact Swedavia arrival summary missing:\n%s", view)
 				}
 				for _, border := range []string{"╭", "╮", "╰", "╯", "│"} {
 					if strings.Contains(view, border) {
@@ -893,6 +1032,149 @@ func TestSwedaviaResponsiveAirportBlockBoundaries(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompactSwedaviaArrivalSummary(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	arrivalLine := func(t *testing.T, m model) string {
+		t.Helper()
+		for _, line := range trimmedViewLines(ansi.Strip(m.View().Content)) {
+			if strings.HasPrefix(line, "ARRIVAL ") {
+				return line
+			}
+		}
+		t.Fatalf("missing ARRIVAL summary:\n%s", ansi.Strip(m.View().Content))
+		return ""
+	}
+	for _, size := range []struct{ width, height int }{{48, 18}, {60, 18}, {80, 24}, {120, 32}} {
+		t.Run(fmt.Sprintf("widths/%dx%d", size.width, size.height), func(t *testing.T) {
+			s := matchedSwedaviaFixture(at)
+			m := newModel(s, 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			m = apply(m, snapshotMsg(s))
+			view := ansi.Strip(m.View().Content)
+			assertViewFits(t, view, size.width, size.height)
+			got := arrivalLine(t, m)
+			want := "ARRIVAL Airport: ACTIVE (Swedavia) · Phase: approach · Inferred: AIRBORNE"
+			if size.width <= 60 {
+				want = "ARRIVAL Airborne · Approach | Swedavia: ACTIVE"
+				if strings.Contains(got, "…") || strings.Contains(view, "[1–") {
+					t.Fatalf("60x18 compact arrival truncated or scrolled:\n%s", view)
+				}
+				for _, field := range []string{"Airborne", "Approach", "Swedavia: ACTIVE"} {
+					if !strings.Contains(got, field) {
+						t.Errorf("60x18 compact arrival missing %q: %q", field, got)
+					}
+				}
+			}
+			if got != want {
+				t.Fatalf("ARRIVAL = %q, want %q\n%s", got, want, view)
+			}
+		})
+	}
+	states := []struct {
+		name   string
+		mutate func(*flight.Snapshot)
+		want   string
+	}{
+		{name: "active", want: "ARRIVAL Airborne · Approach | Swedavia: ACTIVE"},
+		{
+			name: "unknown inferred status",
+			mutate: func(s *flight.Snapshot) {
+				s.Arrival = &flight.ArrivalAssessment{Status: "unknown"}
+			},
+			want: "ARRIVAL Unknown · Approach | Swedavia: ACTIVE",
+		},
+		{
+			name: "airport landed",
+			mutate: func(s *flight.Snapshot) {
+				s.AirportReport.Flight.StatusCode = "LAN"
+			},
+			want: "ARRIVAL Airborne · Approach | Swedavia: LANDED",
+		},
+		{
+			name: "airport cancelled",
+			mutate: func(s *flight.Snapshot) {
+				s.AirportReport.Flight.StatusCode = "CAN"
+			},
+			want: "ARRIVAL Airborne · Approach | Swedavia: CANCELLED",
+		},
+		{
+			name: "possible landing inferred",
+			mutate: func(s *flight.Snapshot) {
+				s.Arrival = &flight.ArrivalAssessment{Status: "possible_landing"}
+			},
+			want: "ARRIVAL Possible landing · Approach | Swedavia: ACTIVE",
+		},
+	}
+	for _, tc := range states {
+		t.Run("state/"+tc.name, func(t *testing.T) {
+			s := matchedSwedaviaFixture(at)
+			if tc.mutate != nil {
+				tc.mutate(&s)
+			}
+			m := newModel(s, 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: 60, Height: 18})
+			m = apply(m, snapshotMsg(s))
+			view := ansi.Strip(m.View().Content)
+			assertViewFits(t, view, 60, 18)
+			got := arrivalLine(t, m)
+			if got != tc.want {
+				t.Fatalf("compact arrival = %q, want %q\n%s", got, tc.want, view)
+			}
+			if strings.Contains(got, "…") {
+				t.Fatalf("compact state introduced ellipsis: %q", got)
+			}
+		})
+	}
+	t.Run("stale airport status wording", func(t *testing.T) {
+		s := matchedSwedaviaFixture(at)
+		s.AirportReport.Stale = true
+		m := newModel(s, 30*time.Second)
+		m = apply(m, snapshotMsg(s))
+		d := m.arrivalDetails()
+		got := compactAirportStatus(d)
+		if got.text != "Last Swedavia: ACTIVE" || got.tone != d.airportLine.tone {
+			t.Fatalf("stale compact airport status = %+v, want text %q tone %v", got, "Last Swedavia: ACTIVE", d.airportLine.tone)
+		}
+	})
+	t.Run("stale inferred wording and phase", func(t *testing.T) {
+		s := matchedSwedaviaFixture(at)
+		m := newModel(s, 30*time.Second)
+		m = apply(m, snapshotMsg(s))
+		m = apply(m, tickMsg(at.Add(100*time.Second)))
+		d := m.arrivalDetails()
+		if got := compactInferredStatus(d); got.text != "Last report: Airborne" {
+			t.Fatalf("stale compact inferred status = %q", got.text)
+		}
+		if got := m.compactArrivalPhase(d); got != "Last phase: Approach" {
+			t.Fatalf("stale compact phase = %q", got)
+		}
+	})
+	t.Run("phase unavailable fits full summary at 60x18", func(t *testing.T) {
+		s := matchedSwedaviaFixture(at)
+		s.LandingEstimate.Phase = ""
+		m := newModel(s, 30*time.Second)
+		m = apply(m, tea.WindowSizeMsg{Width: 60, Height: 18})
+		m = apply(m, snapshotMsg(s))
+		if got := arrivalLine(t, m); got != "ARRIVAL Airport: ACTIVE (Swedavia) · Inferred: AIRBORNE" {
+			t.Fatalf("full summary could not fit 60x18: %q", got)
+		}
+	})
+	t.Run("compact unavailable phase omitted", func(t *testing.T) {
+		s := matchedSwedaviaFixture(at)
+		s.LandingEstimate.Phase = ""
+		m := newModel(s, 30*time.Second)
+		m = apply(m, snapshotMsg(s))
+		d := m.arrivalDetails()
+		if got := m.compactArrivalPhase(d); got != "" {
+			t.Fatalf("unavailable compact phase = %q", got)
+		}
+		line := strings.TrimSpace(ansi.Strip(renderInlineSpans(m.styles, 78, m.compactAirportArrivalSpans(d)...)))
+		if line != "ARRIVAL Airborne | Swedavia: ACTIVE" {
+			t.Fatalf("compact unavailable-phase summary = %q", line)
+		}
+	})
 }
 
 func TestSwedaviaAirportBlockOmittedForNonCurrentOrMissingFlight(t *testing.T) {
@@ -973,6 +1255,44 @@ func TestSwedaviaAirportLinesOmitMissingFields(t *testing.T) {
 			},
 		},
 		{
+			name:   "estimated replaces missing actual",
+			height: 32,
+			mutate: func(f *flight.ScheduledFlight) {
+				f.Departure.Actual = nil
+				f.Departure.Estimated = ptr(time.Date(2026, 12, 27, 15, 7, 0, 0, time.UTC))
+			},
+			expected: []string{
+				"Scheduled 15:00 UTC",
+				"Estimated 15:07 UTC",
+				"Departure terminal T5 · Gate E5",
+			},
+		},
+		{
+			name:   "actual takes precedence over estimated",
+			height: 32,
+			mutate: func(f *flight.ScheduledFlight) {
+				f.Departure.Estimated = ptr(time.Date(2026, 12, 27, 15, 7, 0, 0, time.UTC))
+			},
+			expected: []string{
+				"Scheduled 15:00 UTC",
+				"Departed 14:59:53 UTC",
+				"Departure terminal T5 · Gate E5",
+			},
+		},
+		{
+			name:   "estimated without scheduled",
+			height: 32,
+			mutate: func(f *flight.ScheduledFlight) {
+				f.Departure.Scheduled = nil
+				f.Departure.Actual = nil
+				f.Departure.Estimated = ptr(time.Date(2026, 12, 27, 15, 7, 0, 0, time.UTC))
+			},
+			expected: []string{
+				"Estimated 15:07 UTC",
+				"Departure terminal T5 · Gate E5",
+			},
+		},
+		{
 			name:   "terminal only",
 			height: 32,
 			mutate: func(f *flight.ScheduledFlight) { f.Gate = "" },
@@ -1023,6 +1343,27 @@ func TestSwedaviaAirportLinesOmitMissingFields(t *testing.T) {
 			mutate: func(f *flight.ScheduledFlight) { f.Departure = flight.FlightTimes{} },
 			expected: []string{
 				"Departure terminal T5 · Gate E5",
+			},
+		},
+		{
+			name:   "compact estimated replaces missing actual",
+			height: 24,
+			mutate: func(f *flight.ScheduledFlight) {
+				f.Departure.Actual = nil
+				f.Departure.Estimated = ptr(time.Date(2026, 12, 27, 15, 7, 0, 0, time.UTC))
+			},
+			expected: []string{
+				"Scheduled 15:00 UTC · Estimated 15:07 UTC · Departure terminal T5 · Gate E5",
+			},
+		},
+		{
+			name:   "compact actual takes precedence over estimated",
+			height: 24,
+			mutate: func(f *flight.ScheduledFlight) {
+				f.Departure.Estimated = ptr(time.Date(2026, 12, 27, 15, 7, 0, 0, time.UTC))
+			},
+			expected: []string{
+				"Scheduled 15:00 UTC · Departed 14:59:53 UTC · Departure terminal T5 · Gate E5",
 			},
 		},
 	}
@@ -1468,6 +1809,27 @@ func modernSwedaviaFixtures(at time.Time) []flight.Snapshot {
 	return frames
 }
 
+func modernSwedaviaEstimatedFixtures(at time.Time) []flight.Snapshot {
+	frames := modernSwedaviaFixtures(at)
+	day := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
+	estimated := day.Add(15*time.Hour + 7*time.Minute)
+	for i := range frames {
+		f := frames[i].AirportReport.Flight
+		f.Departure.Actual = nil
+		f.Departure.Estimated = &estimated
+	}
+	return frames
+}
+
+func modernSwedaviaAirlineFallbackFixtures(at time.Time) []flight.Snapshot {
+	frames := modernSwedaviaFixtures(at)
+	for i := range frames {
+		frames[i].Route.Airline = "Nordic Route Air"
+		frames[i].AirportReport.Flight.Airline = ""
+	}
+	return frames
+}
+
 func TestDashboardTerminalHelper(t *testing.T) {
 	mode := os.Getenv("AEROLATCH_TUI_TEST")
 	if mode == "" {
@@ -1479,7 +1841,8 @@ func TestDashboardTerminalHelper(t *testing.T) {
 		go func() { time.Sleep(400 * time.Millisecond); cancel() }()
 	}
 	options := RunOptions{}
-	if mode == "modern" || mode == "modern-swedavia" || mode == "modern-long" {
+	if mode == "modern" || mode == "modern-swedavia" || mode == "modern-long" ||
+		mode == "modern-long-calculated" || mode == "modern-swedavia-estimated" || mode == "modern-swedavia-airline" {
 		options = RunOptions{
 			Recorder: &fakeRecorder{status: RecorderStatus{Filename: "NSZ4366.ndjson"}},
 			Web:      &fakeWebLauncher{url: "http://127.0.0.1:4321/s/screenshot-preview/"},
@@ -1499,6 +1862,15 @@ func TestDashboardTerminalHelper(t *testing.T) {
 			}
 			if mode == "modern-long" {
 				frames = longTrendFixtures(time.Now().UTC(), false, false)
+			}
+			if mode == "modern-long-calculated" {
+				frames = longTrendFixtures(time.Now().UTC(), true, false)
+			}
+			if mode == "modern-swedavia-estimated" {
+				frames = modernSwedaviaEstimatedFixtures(time.Now().UTC())
+			}
+			if mode == "modern-swedavia-airline" {
+				frames = modernSwedaviaAirlineFallbackFixtures(time.Now().UTC())
 			}
 			for _, s := range frames {
 				if err := emit(s); err != nil {
@@ -1931,7 +2303,7 @@ func metricRowLines(lines []string) (altitudeLine, speedLine string) {
 		if strings.HasPrefix(trimmed, "ALTITUDE ") {
 			altitudeLine = line
 		}
-		if strings.HasPrefix(trimmed, "GROUND SPEED ") {
+		if strings.HasPrefix(trimmed, "GROUND S") {
 			speedLine = line
 		}
 	}
@@ -1948,7 +2320,7 @@ func TestMetricSparklinesShareFullWidthWithLongTrends(t *testing.T) {
 		rowWidth   int
 	}{
 		{name: "normal", cardWidth: 34, rowWidth: 32},
-		{name: "calculated speed", calculated: true, cardWidth: 16, rowWidth: 16},
+		{name: "calculated speed", calculated: true, cardWidth: 34, rowWidth: 31},
 		{name: "on-ground altitude", onGround: true, cardWidth: 15, rowWidth: 13},
 	}
 	sizes := []struct{ width, height int }{{120, 32}, {80, 24}, {60, 18}}
@@ -1966,13 +2338,18 @@ func TestMetricSparklinesShareFullWidthWithLongTrends(t *testing.T) {
 				view := ansi.Strip(m.View().Content)
 				assertViewFits(t, view, size.width, size.height)
 				lines := strings.Split(view, "\n")
-				if state.calculated && !strings.Contains(view, "SPD~ · ~ calc") {
-					t.Fatalf("calculated-speed caption missing:\n%s", view)
+				cards := chooseMetricLayout(size.width, size.height) == metricModeCards
+				if state.calculated {
+					if cards && !strings.Contains(view, "SPD~ · ~ calc") {
+						t.Fatalf("calculated-speed heading note missing:\n%s", view)
+					}
+					if !cards && (!strings.Contains(view, "GROUND SPD~") || strings.Contains(view, "SPD~ · ~ calc")) {
+						t.Fatalf("calculated-speed compact label marker incorrect:\n%s", view)
+					}
 				}
 				if state.onGround && !strings.Contains(view, "surface report") {
 					t.Fatalf("on-ground altitude caption missing:\n%s", view)
 				}
-				cards := chooseMetricLayout(size.width, size.height) == metricModeCards
 				expected := state.rowWidth
 				if cards {
 					expected = state.cardWidth
@@ -2048,10 +2425,10 @@ func TestCompactMetricSparklinesAlignColumns(t *testing.T) {
 				}
 				view := ansi.Strip(m.View().Content)
 				assertViewFits(t, view, size.width, size.height)
+				if state.calculated && (!strings.Contains(view, "GROUND SPD~") || strings.Contains(view, "SPD~ · ~ calc")) {
+					t.Fatalf("calculated-speed compact label marker incorrect:\n%s", view)
+				}
 				if size.width == 60 {
-					if state.calculated && !strings.Contains(view, "SPD~ · ~ calc") {
-						t.Fatalf("calculated-speed caption missing:\n%s", view)
-					}
 					if state.onGround && !strings.Contains(view, "surface report") {
 						t.Fatalf("on-ground altitude caption missing:\n%s", view)
 					}
@@ -2075,6 +2452,85 @@ func TestCompactMetricSparklinesAlignColumns(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func longTrendWithCalculatedPoint(at time.Time, calculatedIndex int) []flight.Snapshot {
+	frames := longTrendFixtures(at, false, false)
+	if calculatedIndex >= 0 && calculatedIndex < len(frames) {
+		t := frames[calculatedIndex].CheckedAt
+		frames[calculatedIndex].Aircraft[0].GroundSpeed = nil
+		frames[calculatedIndex].Aircraft[0].Calculated = &flight.CalculatedKinematics{GroundSpeed: &flight.CalculatedMeasurement{
+			Value: 125, Unit: "kt", WindowStart: t.Add(-time.Minute), WindowEnd: t, Samples: 3, Method: "fixture",
+		}}
+	}
+	return frames
+}
+
+func TestCalculatedSpeedMarkerFollowsRenderedSparklineWindow(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	sizes := []struct{ width, height int }{{120, 32}, {80, 24}, {60, 18}}
+	for _, size := range sizes {
+		cards := chooseMetricLayout(size.width, size.height) == metricModeCards
+		t.Run(fmt.Sprintf("included-older-than-20/%dx%d", size.width, size.height), func(t *testing.T) {
+			m := newModel(flight.Snapshot{}, 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			for _, s := range longTrendWithCalculatedPoint(at, 15) {
+				m = apply(m, snapshotMsg(s))
+			}
+			if calculatedSpeedSeries(m.points, 20) {
+				t.Fatal("fixture calculated point should be outside the newest 20")
+			}
+			view := ansi.Strip(m.View().Content)
+			assertViewFits(t, view, size.width, size.height)
+			if cards {
+				if !strings.Contains(view, "SPD~ · ~ calc") {
+					t.Fatalf("card calculated marker missing:\n%s", view)
+				}
+				labels := strings.Split(view, "\n")
+				labelIndex := -1
+				for i, line := range labels {
+					if strings.Contains(line, "ALTITUDE") && strings.Contains(line, "GROUND SPEED") {
+						labelIndex = i
+						break
+					}
+				}
+				if labelIndex < 0 || labelIndex+2 >= len(labels) {
+					t.Fatalf("metric card rows missing:\n%s", view)
+				}
+				if strings.Contains(labels[labelIndex+2], "SPD~") {
+					t.Fatalf("calculated marker remained in sparkline detail row:\n%s", labels[labelIndex+2])
+				}
+				widths := sparklineRunWidths(labels[labelIndex+2])
+				if len(widths) != 2 || widths[0] != 34 || widths[1] != 34 {
+					t.Fatalf("card sparklines shrank after adding marker: %v\n%s", widths, view)
+				}
+			} else {
+				if !strings.Contains(view, "GROUND SPD~") || strings.Contains(view, "SPD~ · ~ calc") {
+					t.Fatalf("compact calculated label marker missing or caption present:\n%s", view)
+				}
+				altLine, speedLine := metricRowLines(strings.Split(view, "\n"))
+				altRuns, speedRuns := sparklineRunSpans(altLine), sparklineRunSpans(speedLine)
+				if len(altRuns) != 1 || len(speedRuns) != 1 || altRuns[0] != speedRuns[0] || altRuns[0].end-altRuns[0].start != 32 {
+					t.Fatalf("compact sparklines misaligned or shrunk: altitude=%v speed=%v\n%s", altRuns, speedRuns, view)
+				}
+			}
+		})
+		t.Run(fmt.Sprintf("excluded-outside-window/%dx%d", size.width, size.height), func(t *testing.T) {
+			m := newModel(flight.Snapshot{}, 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			for _, s := range longTrendWithCalculatedPoint(at, 0) {
+				m = apply(m, snapshotMsg(s))
+			}
+			view := ansi.Strip(m.View().Content)
+			assertViewFits(t, view, size.width, size.height)
+			if strings.Contains(view, "SPD~") || strings.Contains(view, "GROUND SPD~") {
+				t.Fatalf("calculated marker shown outside rendered window:\n%s", view)
+			}
+			if cards && !strings.Contains(view, "GROUND SPEED") {
+				t.Fatalf("normal Ground Speed label missing:\n%s", view)
+			}
+		})
 	}
 }
 

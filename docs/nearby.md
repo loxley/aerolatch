@@ -208,10 +208,15 @@ failures for later selections. A changed route/flight context discards the old
 airport selection and ignores cancelled responses.
 
 The primary view shows **Airport: LANDED (Swedavia)** and board-direction
-scheduled/actual times separately from **Inferred: POSSIBLE LANDING/LIKELY
-LANDED/UNKNOWN**; a current matched Swedavia departure/arrival header also lists
-terminal and gate when available. An airport arrival never fabricates a position,
-a surface fix, or corroborating ADS-B evidence.
+scheduled/estimated/reported-actual times separately from **Inferred: POSSIBLE
+LANDING/LIKELY LANDED/UNKNOWN**. A current matched Swedavia departure/arrival
+header shows Actual in preference to Estimated (when both exist), uses no `~` on
+airport times so they stay distinct from Rough Touchdown, and lists terminal and
+gate when available. An airport arrival never fabricates a position, a surface
+fix, or corroborating ADS-B evidence. The matched flight airline overrides the
+reference route airline when present. When width forces it, the compact ARRIVAL
+summary keeps inferred status, phase, and airport status visible (for example
+`ARRIVAL Airborne · Approach | Swedavia: ACTIVE`).
 A fresh matched airport route supplies dated destination provenance to the shared
 tracker, and reported terminal/diversion states use its existing inference rules.
 
