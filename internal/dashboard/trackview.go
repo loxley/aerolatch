@@ -1,0 +1,1264 @@
+package dashboard
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"aerolatch/internal/flight"
+	"aerolatch/internal/schedule"
+)
+
+type arrivalDetails struct {
+	phase       string
+	distance    string
+	eta         string
+	assessment  inlineSpan
+	evidence    string
+	surface     string
+	reason      string
+	airport     bool
+	airportLine inlineSpan
+	airportWhen string
+	airportInfo string
+	inferred    inlineSpan
+}
+
+type routePresentation struct {
+	label        string
+	origin       string
+	destination  string
+	sourceDetail string
+	fallback     string
+}
+
+type measuredValues struct {
+	altitude        string
+	altitudeCaption string
+	speed           string
+	track           string
+	rate            string
+}
+
+type swedaviaAirportInfo struct {
+	flight     *flight.ScheduledFlight
+	movement   string
+	actualVerb string
+	scheduled  *time.Time
+	actual     *time.Time
+	terminal   string
+	gate       string
+}
+
+func (m model) matchedSwedaviaAirport() (swedaviaAirportInfo, bool) {
+	r := m.snapshot.AirportReport
+	if r == nil || r.Match != "matched" || r.Source != "Swedavia" || r.Stale || r.Flight == nil {
+		return swedaviaAirportInfo{}, false
+	}
+	f := r.Flight
+	info := swedaviaAirportInfo{
+		flight:   f,
+		movement: "Arrival", actualVerb: "Arrived",
+		terminal: clean(f.Terminal), gate: clean(f.Gate),
+	}
+	if r.Direction == "departures" {
+		info.movement = "Departure"
+		info.actualVerb = "Departed"
+		info.scheduled = f.Departure.Scheduled
+		info.actual = f.Departure.Actual
+	} else {
+		info.scheduled = f.Arrival.Scheduled
+		info.actual = f.Arrival.Actual
+	}
+	return info, true
+}
+
+func appendUniqueValue(parts []string, value string) []string {
+	value = clean(value)
+	if value == "" {
+		return parts
+	}
+	for _, existing := range parts {
+		if strings.EqualFold(existing, value) {
+			return parts
+		}
+	}
+	return append(parts, value)
+}
+
+func (m model) swedaviaIdentityLine(width int, info swedaviaAirportInfo) string {
+	s := m.snapshot
+	a, _ := m.aircraft()
+	callsign := clean(info.flight.Callsign)
+	if callsign == "" {
+		callsign = clean(s.Callsign)
+	}
+	identityParts := []string{}
+	if callsign != "" {
+		identityParts = append(identityParts, callsign)
+	}
+	identityParts = appendUniqueValue(identityParts, info.flight.FlightID)
+	if len(identityParts) == 0 {
+		identityParts = appendUniqueValue(identityParts, s.Query)
+	}
+
+	aircraftParts := []string{}
+	if a != nil {
+		aircraftParts = appendUniqueValue(aircraftParts, a.Type)
+		registration := clean(a.Registration)
+		if registration == "" {
+			registration = clean(info.flight.Registration)
+		}
+		aircraftParts = appendUniqueValue(aircraftParts, registration)
+	} else {
+		aircraftParts = appendUniqueValue(aircraftParts, info.flight.Registration)
+	}
+
+	spans := []inlineSpan{}
+	if len(identityParts) > 0 {
+		spans = append(spans, inlineSpan{text: strings.Join(identityParts, " · "), tone: toneNeutral, bold: true})
+	}
+	if len(aircraftParts) > 0 {
+		if len(spans) > 0 {
+			spans = append(spans, inlineSpan{text: "  ", tone: toneSubtle})
+		}
+		spans = append(spans, inlineSpan{text: strings.Join(aircraftParts, " · "), tone: toneMuted})
+	}
+	return renderInlineSpans(m.styles, width, spans...)
+}
+
+func (m model) headerLines(width int) []string {
+	spaced := m.height >= 22
+	lines := []string{m.headerLine(width)}
+	if errLine := m.errorLine(width); errLine != "" {
+		lines = append(lines, errLine)
+	} else if spaced {
+		lines = append(lines, "")
+	}
+	lines = append(lines, m.identityLine(width), m.airlineLine(width))
+	if spaced {
+		lines = append(lines, "")
+	}
+	rp := m.routeState()
+	lines = append(lines,
+		renderInlineSpans(m.styles, width, inlineSpan{text: rp.label, tone: toneMuted}),
+		m.routeLine(width, rp),
+	)
+	lines = append(lines, m.airportHeaderLines(width)...)
+	return lines
+}
+
+func (m model) airportHeaderLines(width int) []string {
+	info, ok := m.matchedSwedaviaAirport()
+	if !ok {
+		return nil
+	}
+	if m.height >= 28 {
+		return m.fullSwedaviaAirportLines(width, info)
+	}
+	line := m.compactSwedaviaAirportLine(width, info)
+	if line == "" {
+		return nil
+	}
+	return []string{line}
+}
+
+func (m model) fullSwedaviaAirportLines(width int, info swedaviaAirportInfo) []string {
+	lines := make([]string, 0, 3)
+	if info.scheduled != nil {
+		lines = append(lines, renderInlineSpans(m.styles, width,
+			inlineSpan{text: "Scheduled " + info.scheduled.UTC().Format("15:04") + " UTC", tone: toneMuted}))
+	}
+	if info.actual != nil {
+		lines = append(lines, renderInlineSpans(m.styles, width,
+			inlineSpan{text: info.actualVerb + " " + info.actual.UTC().Format("15:04:05") + " UTC", tone: toneMuted}))
+	}
+	if line := swedaviaTerminalGateLine(info); line != "" {
+		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: line, tone: toneMuted}))
+	}
+	return lines
+}
+
+func swedaviaTerminalGateLine(info swedaviaAirportInfo) string {
+	parts := []string{}
+	if info.terminal != "" {
+		parts = append(parts, "terminal "+info.terminal)
+	}
+	if info.gate != "" {
+		parts = append(parts, "Gate "+info.gate)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return info.movement + " " + strings.Join(parts, " · ")
+}
+
+func (m model) compactSwedaviaAirportLine(width int, info swedaviaAirportInfo) string {
+	tokens := []string{}
+	if info.scheduled != nil {
+		tokens = append(tokens, "Scheduled "+info.scheduled.UTC().Format("15:04")+" UTC")
+	}
+	if info.actual != nil {
+		tokens = append(tokens, info.actualVerb+" "+info.actual.UTC().Format("15:04:05")+" UTC")
+	}
+	if line := swedaviaTerminalGateLine(info); line != "" {
+		tokens = append(tokens, line)
+	}
+	selected := make([]string, 0, len(tokens))
+	used := 0
+	for _, token := range tokens {
+		token = clean(token)
+		if token == "" {
+			continue
+		}
+		added := ansiWidth(token)
+		if len(selected) > 0 {
+			added += 3
+		}
+		if used+added > width {
+			break
+		}
+		selected = append(selected, token)
+		used += added
+	}
+	if len(selected) == 0 {
+		return ""
+	}
+	return renderInlineSpans(m.styles, width, inlineSpan{text: strings.Join(selected, " · "), tone: toneMuted})
+}
+
+func (m model) headerLine(width int) string {
+	p := m.styles
+	brand := "AEROLATCH / TRACK"
+	if ansiWidth(brand) > width {
+		brand = "AEROLATCH"
+	}
+	badge := m.badge()
+	badgeWidth := ansiWidth(badge)
+	right := badge
+	rightWidth := badgeWidth
+	recordText, recordRendered := "", ""
+	if m.recording.Active {
+		recordText = "REC " + clean(m.recording.Filename)
+		recordRendered = p.good.Render(recordText)
+		right = recordRendered + "  " + badge
+		rightWidth = ansiWidth(recordRendered) + 2 + badgeWidth
+	}
+	if rightWidth > width && recordText != "" {
+		keep := max(0, width-badgeWidth-2-ansiWidth("AEROLATCH")-1)
+		recordText = ansiTruncate(recordText, keep)
+		recordRendered = p.good.Render(recordText)
+		right = recordRendered + "  " + badge
+		rightWidth = ansiWidth(recordRendered) + 2 + badgeWidth
+		if recordText == "" {
+			right, rightWidth = badge, badgeWidth
+		}
+	}
+	if ansiWidth(brand)+1+rightWidth > width {
+		brand = "AEROLATCH"
+	}
+	if ansiWidth(brand)+1+rightWidth > width {
+		brand = ansiTruncate(brand, max(0, width-1-rightWidth))
+	}
+	left := p.brand.Render(brand)
+	if brand == "AEROLATCH / TRACK" {
+		left = p.brand.Render("AEROLATCH") + p.muted.Render(" / TRACK")
+	}
+	leftWidth := ansiWidth(left)
+	gap := max(0, width-leftWidth-rightWidth)
+	line := left + strings.Repeat(" ", gap) + right
+	if ansiWidth(line) < width {
+		line += strings.Repeat(" ", width-ansiWidth(line))
+	}
+	return fit(line, width)
+}
+
+func (m model) identityLine(width int) string {
+	if info, ok := m.matchedSwedaviaAirport(); ok {
+		return m.swedaviaIdentityLine(width, info)
+	}
+	s := m.snapshot
+	identity := clean(s.Query)
+	if s.Callsign != "" && s.Callsign != s.Query {
+		identity += " → " + clean(s.Callsign)
+	} else if s.Callsign == "" && s.Inspection != nil && s.Inspection.LastKnownCallsign != "" {
+		identity += " → " + clean(s.Inspection.LastKnownCallsign) + " (last known)"
+	}
+	spans := []inlineSpan{{text: identity, tone: toneNeutral, bold: true}}
+	a, _ := m.aircraft()
+	if a != nil {
+		parts := make([]string, 0, 2)
+		if a.Type != "" {
+			parts = append(parts, clean(a.Type))
+		}
+		if a.Registration != "" {
+			parts = append(parts, clean(a.Registration))
+		}
+		if len(parts) > 0 {
+			spans = append(spans,
+				inlineSpan{text: "  ", tone: toneSubtle},
+				inlineSpan{text: strings.Join(parts, " · "), tone: toneMuted},
+			)
+		}
+	} else if len(s.Aircraft) > 1 {
+		spans = append(spans,
+			inlineSpan{text: "  ", tone: toneSubtle},
+			inlineSpan{text: fmt.Sprintf("%d matches; no unique aircraft", len(s.Aircraft)), tone: toneWarn},
+		)
+	}
+	return renderInlineSpans(m.styles, width, spans...)
+}
+
+func (m model) airlineLine(width int) string {
+	s := m.snapshot
+	airline := "Waiting for the first observation…"
+	if m.received {
+		airline = "Airline unavailable"
+	}
+	if info, ok := m.matchedSwedaviaAirport(); ok {
+		if info.flight.Airline != "" {
+			airline = clean(info.flight.Airline)
+		}
+	} else {
+		if s.Route != nil && s.Route.Airline != "" {
+			airline = clean(s.Route.Airline)
+		}
+		if r := s.AirportReport; r != nil && r.Match == "matched" && !r.Stale && r.Flight != nil && r.Flight.Airline != "" {
+			airline = clean(r.Flight.Airline)
+		}
+	}
+	return renderInlineSpans(m.styles, width, inlineSpan{text: airline, tone: toneMuted})
+}
+
+func (m model) routeState() routePresentation {
+	s := m.snapshot
+	if info, ok := m.matchedSwedaviaAirport(); ok {
+		rp := routePresentation{
+			label:       "AIRPORT ROUTE · SWEDAVIA",
+			origin:      airport(info.flight.Origin),
+			destination: airport(info.flight.Destination),
+		}
+		if s.Route != nil && (s.Route.Origin.IATA != info.flight.Origin.IATA || s.Route.Destination.IATA != info.flight.Destination.IATA) {
+			rp.sourceDetail = "ref " + airport(s.Route.Origin) + "→" + airport(s.Route.Destination)
+		}
+		return rp
+	}
+	rp := routePresentation{label: "REFERENCE ROUTE"}
+	if s.Route != nil {
+		switch {
+		case s.RouteSource == "Swedavia":
+			rp.label = "DATED ROUTE"
+		case s.Inspection != nil && (s.Callsign == "" || m.state() != "LIVE" || s.Inspection.RouteStatus != "available"):
+			rp.label = "LAST-KNOWN ROUTE"
+		}
+		rp.origin = airport(s.Route.Origin)
+		rp.destination = airport(s.Route.Destination)
+		if s.Destination != nil {
+			label := "adsbdb reference"
+			if s.Destination.Source == "user_override" {
+				label = "override"
+			}
+			if s.Destination.Source == "swedavia" {
+				label = "Swedavia"
+			}
+			if airport(s.Destination.Airport) != rp.destination {
+				rp.sourceDetail = "Using " + airport(s.Destination.Airport) + " · " + label
+			} else {
+				rp.sourceDetail = label
+			}
+		}
+		return rp
+	}
+	if s.Destination != nil {
+		label := "adsbdb reference"
+		if s.Destination.Source == "user_override" {
+			label = "override"
+		}
+		if s.Destination.Source == "swedavia" {
+			label = "Swedavia"
+		}
+		rp.label = "DESTINATION"
+		rp.fallback = "Destination: " + airport(s.Destination.Airport) + " (" + label + ")"
+		rp.sourceDetail = label
+		return rp
+	}
+	rp.label = "ROUTE"
+	rp.fallback = "Destination unavailable; use --destination to enable arrival estimates"
+	if m.canReturn {
+		rp.fallback = "Physical aircraft tracking · route/destination not resolved"
+	}
+	if info := s.Inspection; info != nil {
+		switch info.RouteStatus {
+		case "resolving":
+			rp.label = "REFERENCE ROUTE"
+			rp.fallback = "Resolving reference route for " + clean(info.RouteCallsign) + "…"
+		case "available":
+			rp.label = "REFERENCE ROUTE"
+			rp.fallback = "Reference resolved · updating tracking destination…"
+		case "unavailable":
+			rp.label = "REFERENCE ROUTE"
+			rp.fallback = "Reference route unavailable"
+			if info.LastKnownCallsign == "" {
+				rp.fallback += " · no callsign broadcast"
+			}
+		}
+	}
+	return rp
+}
+
+func (m model) routeLine(width int, rp routePresentation) string {
+	p := m.styles
+	if rp.origin == "" || rp.destination == "" {
+		return renderInlineSpans(p, width, inlineSpan{text: rp.fallback, tone: toneMuted})
+	}
+	originWidth, destWidth := ansiWidth(rp.origin), ansiWidth(rp.destination)
+	suffix := ""
+	if rp.sourceDetail != "" {
+		suffix = "  ·  " + rp.sourceDetail
+	}
+	suffixWidth := ansiWidth(suffix)
+	maxArrow := width - (originWidth + destWidth + 3) - suffixWidth
+	if maxArrow < 3 && suffix != "" {
+		suffix = ""
+		suffixWidth = 0
+		maxArrow = width - (originWidth + destWidth + 3)
+	}
+	if maxArrow < 1 {
+		return renderInlineSpans(p, width,
+			inlineSpan{text: rp.origin, tone: toneNeutral, bold: true},
+			inlineSpan{text: " → ", tone: toneSubtle},
+			inlineSpan{text: rp.destination, tone: toneNeutral, bold: true},
+		)
+	}
+	dashes := min(12, maxArrow)
+	spans := []inlineSpan{
+		{text: rp.origin, tone: toneNeutral, bold: true},
+		{text: " ", tone: toneMuted},
+		{text: strings.Repeat("─", dashes) + "→", tone: toneSubtle},
+		{text: " " + rp.destination, tone: toneNeutral, bold: true},
+	}
+	if suffix != "" {
+		spans = append(spans, inlineSpan{text: suffix, tone: toneSubtle})
+	}
+	return renderInlineSpans(p, width, spans...)
+}
+
+func (m model) routeSummary() string {
+	s := m.snapshot
+	route := "Destination unavailable; use --destination to enable arrival estimates"
+	if m.canReturn {
+		route = "Physical aircraft tracking · route/destination not resolved"
+	}
+	if info := s.Inspection; info != nil {
+		switch info.RouteStatus {
+		case "resolving":
+			route = "Resolving reference route for " + clean(info.RouteCallsign) + "…"
+		case "available":
+			route = "Reference resolved · updating tracking destination…"
+		case "unavailable":
+			route = "Reference route unavailable"
+			if info.LastKnownCallsign == "" {
+				route += " · no callsign broadcast"
+			}
+		}
+	}
+	if s.Route != nil {
+		label := "Reference: "
+		if s.Inspection != nil && (s.Callsign == "" || m.state() != "LIVE" || s.Inspection.RouteStatus != "available") {
+			label = "Last-known reference: "
+		}
+		if s.RouteSource == "Swedavia" {
+			label = "Dated route: "
+		}
+		route = label + airport(s.Route.Origin) + " → " + airport(s.Route.Destination)
+	}
+	if r := s.AirportReport; r != nil && r.Match == "matched" && !r.Stale && r.Flight != nil {
+		route = "Airport route: " + airport(r.Flight.Origin) + " → " + airport(r.Flight.Destination)
+		if s.Route != nil && (s.Route.Origin.IATA != r.Flight.Origin.IATA || s.Route.Destination.IATA != r.Flight.Destination.IATA) {
+			route += " | ref " + airport(s.Route.Origin) + " → " + airport(s.Route.Destination)
+		}
+	}
+	if s.Destination != nil {
+		label := "adsbdb reference"
+		if s.Destination.Source == "user_override" {
+			label = "override"
+		}
+		if s.Destination.Source == "swedavia" {
+			label = "Swedavia"
+		}
+		route += " | Using " + airport(s.Destination.Airport) + " (" + label + ")"
+		if s.Route == nil {
+			route = "Destination: " + airport(s.Destination.Airport) + " (" + label + ")"
+		}
+	}
+	return route
+}
+
+func (m model) badgeSpec() statusBadgeSpec {
+	state := m.state()
+	if m.replay {
+		if m.finished || state == "STOPPED" {
+			return statusBadgeSpec{Glyph: "■", Text: "REPLAY · STOPPED", Tone: toneBad}
+		}
+		label := "REPLAY"
+		if state != "LIVE" && state != "" {
+			label += " · " + state
+		}
+		return statusBadgeSpec{Glyph: "◆", Text: label, Tone: toneAccent}
+	}
+	switch state {
+	case "LIVE":
+		glyph := "●"
+		if !m.liveDotOn {
+			glyph = "○"
+		}
+		return statusBadgeSpec{Glyph: glyph, Text: state, Tone: toneGood}
+	case "LANDED / AIRPORT", "LIKELY LANDED":
+		return statusBadgeSpec{Glyph: "●", Text: state, Tone: toneGood}
+	case "ERROR", "STOPPED", "CANCELLED", "REMOVED / AIRPORT":
+		return statusBadgeSpec{Glyph: "■", Text: state, Tone: toneBad}
+	case "STALE", "RETRYING", "CLOCK SKEW", "PROVIDER WAIT", "WAITING / SCHEDULE":
+		return statusBadgeSpec{Glyph: "▲", Text: state, Tone: toneWarn}
+	case "CONNECTING", "SCHEDULED", "VISIBLE / NO FIX", "AMBIGUOUS":
+		return statusBadgeSpec{Glyph: "◆", Text: state, Tone: toneAccent}
+	default:
+		return statusBadgeSpec{Glyph: "●", Text: state, Tone: toneMuted}
+	}
+}
+
+func (m model) badge() string {
+	return renderStatusBadge(m.styles, m.badgeSpec())
+}
+
+func groupedDigits(value int64) string {
+	text := strconv.FormatInt(value, 10)
+	if len(text) <= 3 {
+		return text
+	}
+	first := len(text) % 3
+	if first == 0 {
+		first = 3
+	}
+	var b strings.Builder
+	b.WriteString(text[:first])
+	for i := first; i < len(text); i += 3 {
+		b.WriteByte(',')
+		b.WriteString(text[i : i+3])
+	}
+	return b.String()
+}
+
+func formatMeasuredValue(value float64, unit string, plusSign, space bool) string {
+	rounded := int64(math.Round(value))
+	sign := ""
+	if rounded < 0 {
+		sign = "-"
+		rounded = -rounded
+	} else if rounded > 0 && plusSign {
+		sign = "+"
+	}
+	text := sign + groupedDigits(rounded)
+	if unit != "" {
+		if space {
+			text += " "
+		}
+		text += unit
+	}
+	return text
+}
+
+func formatFallbackMeasurement(reported *float64, calculated *flight.CalculatedMeasurement, unit string, plusSign, space bool) string {
+	if reported != nil {
+		return formatMeasuredValue(*reported, unit, plusSign, space)
+	}
+	if calculated != nil {
+		return "~" + formatMeasuredValue(calculated.Value, unit, plusSign, space)
+	}
+	return "unavailable"
+}
+
+func (m model) measuredValues() measuredValues {
+	values := measuredValues{altitude: "unavailable", speed: "unavailable", track: "unavailable", rate: "unavailable"}
+	a, _ := m.aircraft()
+	if a == nil {
+		return values
+	}
+	var c flight.CalculatedKinematics
+	if a.Calculated != nil {
+		c = *a.Calculated
+	}
+	if a.AltitudeFeet != nil {
+		values.altitude = formatMeasuredValue(*a.AltitudeFeet, "ft", false, true)
+	}
+	values.speed = formatFallbackMeasurement(a.GroundSpeed, c.GroundSpeed, "kt", false, true)
+	values.track = formatFallbackMeasurement(a.Track, c.GroundTrack, "°", false, false)
+	values.rate = formatFallbackMeasurement(a.VerticalRate, c.VerticalRate, "ft/min", true, true)
+	if a.OnGround != nil && *a.OnGround {
+		values.altitude = "On ground"
+		values.altitudeCaption = "surface report"
+	}
+	return values
+}
+
+func (m model) touchdownValues() (string, string) {
+	s := m.snapshot
+	value := "unavailable"
+	caption := ""
+	if s.Tracking != nil && s.Tracking.FlightState == "subsequent_departure" {
+		return value, "new session required"
+	}
+	if e := s.LandingEstimate; e != nil {
+		currentEstimate := m.state() == "LIVE" && e.Status == "estimated" && e.TouchdownAt != nil && e.TouchdownAt.After(m.now)
+		if currentEstimate {
+			value = "~" + e.TouchdownAt.UTC().Format("15:04 UTC")
+		} else if m.state() == "LIVE" && e.Status == "estimated" && e.TouchdownAt != nil {
+			value = "awaiting fresh fix"
+		}
+		parts := []string{}
+		if currentEstimate && e.MinutesRemaining != nil && *e.MinutesRemaining > 0 {
+			minutes := *e.MinutesRemaining
+			if minutes < 1 {
+				parts = append(parts, "~<1 min")
+			} else {
+				parts = append(parts, fmt.Sprintf("~%.0f min", math.Round(minutes)))
+			}
+		}
+		if e.DistanceNM != nil {
+			prefix := ""
+			if m.state() != "LIVE" {
+				prefix = "last "
+			}
+			parts = append(parts, fmt.Sprintf("%s%.1f nm · straight line", prefix, *e.DistanceNM))
+		}
+		caption = strings.Join(parts, " · ")
+	}
+	if caption == "" {
+		if a := s.Arrival; a != nil && a.DistanceNM != nil {
+			caption = fmt.Sprintf("last %.1f nm", *a.DistanceNM)
+		}
+	}
+	return value, caption
+}
+
+func roundCaptionDistance(caption string) string {
+	idx := strings.Index(caption, " nm")
+	if idx < 0 {
+		return caption
+	}
+	start := idx
+	for start > 0 && (caption[start-1] == '.' || (caption[start-1] >= '0' && caption[start-1] <= '9')) {
+		start--
+	}
+	if start == idx {
+		return caption
+	}
+	distance, err := strconv.ParseFloat(caption[start:idx], 64)
+	if err != nil {
+		return caption
+	}
+	return caption[:start] + strconv.FormatFloat(math.Round(distance), 'f', 0, 64) + caption[idx:]
+}
+
+func fitTouchdownCaption(caption string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if ansiWidth(caption) <= width {
+		return caption
+	}
+	rounded := roundCaptionDistance(caption)
+	if ansiWidth(rounded) <= width {
+		return rounded
+	}
+	trimmed := strings.TrimSuffix(caption, " · straight line")
+	if ansiWidth(trimmed) <= width {
+		return trimmed
+	}
+	trimmed = strings.TrimSuffix(rounded, " · straight line")
+	if ansiWidth(trimmed) <= width {
+		return trimmed
+	}
+	return ansiTruncate(trimmed, width)
+}
+
+func (m model) metricCards(columnWidth int) []metricCardSpec {
+	values := m.measuredValues()
+	contentWidth := max(8, surfaceContentWidth(columnWidth))
+
+	altCols := max(1, min(20, contentWidth))
+	if values.altitudeCaption != "" {
+		altCols = max(1, min(20, contentWidth-ansiWidth(values.altitudeCaption)-5))
+	}
+	altVisual := sparkline(m.points, altCols, true)
+
+	speedCaption := ""
+	if calculatedSpeedSeries(m.points, max(1, min(20, contentWidth))) {
+		speedCaption = "SPD~ · ~ calc"
+	}
+	speedCols := contentWidth
+	if speedCaption != "" {
+		speedCols = max(1, min(20, contentWidth-ansiWidth(speedCaption)-5))
+	}
+	speedVisual := sparkline(m.points, speedCols, false)
+
+	verticalVisual, verticalTone := verticalTrend(m)
+	touchdownValue, touchdownCaption := m.touchdownValues()
+	captionWidth := contentWidth
+	if chooseMetricLayout(m.width, m.height) == metricModeRows {
+		captionWidth = max(0, contentWidth-ansiWidth("ROUGH TOUCHDOWN")-ansiWidth(touchdownValue)-4)
+	}
+	touchdownCaption = fitTouchdownCaption(touchdownCaption, captionWidth)
+	touchdownTone := toneMuted
+	if strings.HasPrefix(touchdownValue, "~") {
+		touchdownTone = toneAccent
+	}
+
+	return []metricCardSpec{
+		{
+			Label: "Altitude", Value: values.altitude, Visual: altVisual, Caption: values.altitudeCaption,
+			Tone: toneNeutral, VisualTone: toneGood,
+		},
+		{
+			Label: "Ground Speed", Value: values.speed, Visual: speedVisual, Caption: speedCaption,
+			Tone: toneNeutral, VisualTone: toneAccent,
+		},
+		{
+			Label: "Vertical Rate", Value: values.rate, Visual: verticalVisual,
+			Tone: toneNeutral, VisualTone: verticalTone,
+		},
+		{
+			Label: "Rough Touchdown", Value: touchdownValue, Caption: touchdownCaption,
+			Tone: touchdownTone,
+		},
+	}
+}
+
+func verticalTrend(m model) (string, componentTone) {
+	a, _ := m.aircraft()
+	if a == nil {
+		return "Unavailable", toneMuted
+	}
+	var value *float64
+	if a.VerticalRate != nil {
+		value = a.VerticalRate
+	} else if a.Calculated != nil && a.Calculated.VerticalRate != nil {
+		value = &a.Calculated.VerticalRate.Value
+	}
+	if value == nil {
+		return "Unavailable", toneMuted
+	}
+	switch {
+	case *value > 0:
+		return "↑ Climbing", toneGood
+	case *value < 0:
+		return "↓ Descending", toneAccent
+	default:
+		return "– Level", toneMuted
+	}
+}
+
+func (m model) metricSection(width int) []string {
+	p := m.styles
+	switch chooseMetricLayout(m.width, m.height) {
+	case metricModeCards:
+		gap := 2
+		widths := splitColumns(width, 2, gap)
+		if len(widths) != 2 {
+			cards := m.metricCards(width)
+			return renderMetricRows(p, cards, splitColumns(width, 1, 0))
+		}
+		cards := m.metricCards(widths[0])
+		tall := metricCardsVerticalPadding(m.height)
+		var lines []string
+		for i := 0; i < len(cards); i += 2 {
+			left := renderMetricCard(p, cards[i], widths[0], tall)
+			right := renderMetricCard(p, cards[i+1], widths[1], tall)
+			lines = append(lines, joinColumns([][]string{left, right}, widths, gap)...)
+			if i+2 < len(cards) {
+				lines = append(lines, "")
+			}
+		}
+		return lines
+	default:
+		cards := m.metricCards(width)
+		return renderMetricRows(p, cards, splitColumns(width, 1, 0))
+	}
+}
+
+func (m model) arrivalDetails() arrivalDetails {
+	s := m.snapshot
+	d := arrivalDetails{
+		phase:       "Phase: unavailable",
+		distance:    "Distance: unavailable",
+		eta:         "Touchdown: unavailable",
+		assessment:  inlineSpan{text: "Arrival: unknown", tone: toneMuted},
+		evidence:    "Gathering observations",
+		surface:     "Surface: unavailable",
+		reason:      "Waiting for tracking data",
+		airportLine: inlineSpan{text: "Airport: unavailable", tone: toneMuted},
+		inferred:    inlineSpan{text: "Inferred: UNKNOWN", tone: toneMuted},
+	}
+	if m.lastPhase != "" {
+		d.phase = "Last phase: " + human(m.lastPhase)
+	}
+	if m.received && s.Status != "visible" {
+		d.evidence = "No fresh observation"
+	}
+	if e := s.LandingEstimate; e != nil {
+		if e.Phase != "" && m.state() == "LIVE" {
+			d.phase = "Phase: " + human(e.Phase)
+		}
+		if e.DistanceNM != nil {
+			prefix := "Last distance"
+			if m.state() == "LIVE" {
+				prefix = "Distance"
+			}
+			d.distance = fmt.Sprintf("%s: %.1f nm (straight line)", prefix, *e.DistanceNM)
+		}
+		if e.Status == "estimated" && e.TouchdownAt != nil && m.state() == "LIVE" {
+			if e.TouchdownAt.After(m.now) {
+				d.eta = "Touchdown: ~" + e.TouchdownAt.UTC().Format("15:04 UTC") + " (rough)"
+			} else {
+				d.eta = "Touchdown: awaiting fresh fix"
+			}
+		}
+	}
+	if a := s.Arrival; a != nil {
+		if a.DistanceNM != nil && (s.LandingEstimate == nil || s.LandingEstimate.DistanceNM == nil) {
+			d.distance = fmt.Sprintf("Last distance: %.1f nm", *a.DistanceNM)
+		}
+		prefix := "Arrival: "
+		if a.Historical {
+			prefix = "Last report: "
+			if a.Status == "possible_landing" || a.Status == "likely_landed" {
+				prefix = "Last inferred: "
+			}
+		} else if m.state() == "STALE" {
+			prefix = "Last report: "
+			if a.Status == "possible_landing" || a.Status == "likely_landed" {
+				prefix = "Last inferred: "
+			}
+		}
+		tone := toneMuted
+		if a.Status == "possible_landing" {
+			tone = toneWarn
+		}
+		if a.Status == "likely_landed" {
+			tone = toneGood
+		}
+		d.assessment = inlineSpan{text: prefix + strings.ToUpper(human(a.Status)), tone: tone}
+		d.reason = clean(a.Reason)
+		if a.Approach != nil {
+			d.evidence = fmt.Sprintf("Approach: %d fixes / %s", a.Approach.ObservationCount, a.Approach.LastPositionAt.Sub(a.Approach.StartedAt))
+			d.surface = fmt.Sprintf("Empty replies: %d · surface unknown", a.EmptyResponses)
+		}
+		if a.FirstSurfaceAt != nil {
+			d.surface = "First surface: " + a.FirstSurfaceAt.UTC().Format("15:04:05Z")
+		}
+		if a.CorroboratedAt != nil {
+			d.evidence = "Corroborated: " + a.CorroboratedAt.UTC().Format("15:04:05Z")
+		}
+		if a.SurfaceReports > 0 && a.FirstSurfaceAt != nil && a.LastSurfaceAt != nil {
+			prefix := "Surface"
+			if a.Historical {
+				prefix = "Retained surface"
+			}
+			d.evidence = fmt.Sprintf("%s: %d fixes / %s", prefix, a.SurfaceReports, a.LastSurfaceAt.Sub(*a.FirstSurfaceAt).Round(time.Millisecond))
+			d.surface = "Last surface: " + a.LastSurfaceAt.UTC().Format("15:04:05Z")
+		}
+		if a.Status == "airborne" {
+			d.evidence = "Airborne report; no arrival inferred"
+			d.surface = "Surface: not observed (airborne)"
+		}
+	}
+	if s.Tracking != nil && s.Tracking.FlightState == "subsequent_departure" {
+		d.phase, d.eta = "New leg / previous route inactive", "Touchdown: new session required"
+		d.assessment = inlineSpan{text: "SUBSEQUENT DEPARTURE", tone: toneWarn}
+		d.reason = "Continue aircraft tracking; restart for next-leg estimates"
+	}
+	if r := s.AirportReport; r != nil {
+		if f := r.Flight; f != nil && (r.Match == "matched" || r.Stale) {
+			prefix := "Airport: "
+			if r.Stale {
+				prefix = "Last airport: "
+			}
+			statusText := prefix + schedule.StatusName(f.StatusCode) + " (Swedavia)"
+			tone := toneAccent
+			if f.StatusCode == "LAN" {
+				statusText, tone = prefix+"LANDED (Swedavia)", toneGood
+			}
+			if f.StatusCode == "CAN" {
+				statusText, tone = prefix+"CANCELLED (Swedavia)", toneBad
+			}
+			d.airport = true
+			d.airportLine = inlineSpan{text: statusText, tone: tone}
+			times, label := f.Arrival, "Arrival"
+			if r.Direction == "departures" {
+				times, label = f.Departure, "Departure"
+			}
+			when := "Time: unavailable"
+			if times.Scheduled != nil {
+				when = label + " sched: " + times.Scheduled.UTC().Format("02 Jan 15:04Z")
+			}
+			if times.Estimated != nil {
+				when = label + " est: " + times.Estimated.UTC().Format("15:04Z")
+			}
+			if times.Actual != nil {
+				when = label + " actual: " + times.Actual.UTC().Format("15:04:05Z")
+			}
+			d.airportWhen = when
+			inferredText := strings.Replace(d.assessment.text, "Arrival: ", "Inferred: ", 1)
+			d.inferred = inlineSpan{text: inferredText, tone: d.assessment.tone}
+			d.airportInfo = "Swedavia fetched " + age(&f.FetchedAt, m.now)
+		} else {
+			d.reason = "Swedavia: " + r.Match
+		}
+	}
+	return d
+}
+
+func (m model) airportActive() bool {
+	s := m.snapshot
+	if r := s.AirportReport; r != nil && r.Match == "matched" && !r.Stale {
+		return true
+	}
+	return s.Destination != nil
+}
+
+func (m model) arrivalLines(width int) []string {
+	p := m.styles
+	d := m.arrivalDetails()
+	spans := []inlineSpan{{text: "ARRIVAL", tone: toneMuted}, {text: " ", tone: toneMuted}}
+	addPhase := func(spans []inlineSpan, status string) []inlineSpan {
+		if d.phase == "" || d.phase == "Phase: unavailable" || strings.Contains(status, d.phase) {
+			return spans
+		}
+		if !strings.HasPrefix(d.phase, "Phase: ") && m.state() != "STALE" {
+			return spans
+		}
+		return append(spans,
+			inlineSpan{text: " · ", tone: toneSubtle},
+			inlineSpan{text: d.phase, tone: toneMuted},
+		)
+	}
+	if d.airport {
+		spans = append(spans, inlineSpan{text: d.airportLine.text, tone: d.airportLine.tone, bold: true})
+		spans = addPhase(spans, d.airportLine.text)
+		if d.inferred.text != "" {
+			spans = append(spans,
+				inlineSpan{text: " · ", tone: toneSubtle},
+				inlineSpan{text: d.inferred.text, tone: d.inferred.tone},
+			)
+		}
+		lines := []string{renderInlineSpans(p, width, spans...)}
+		if _, matchedSwedavia := m.matchedSwedaviaAirport(); d.airportWhen != "" && !matchedSwedavia {
+			lines = append(lines, renderInlineSpans(p, width, inlineSpan{text: d.airportWhen, tone: toneMuted}))
+		}
+		return lines
+	}
+	assessment := d.assessment.text
+	assessmentTone := d.assessment.tone
+	if m.state() == "LIVE" && strings.HasPrefix(assessment, "Arrival: ") {
+		assessment = strings.TrimPrefix(assessment, "Arrival: ")
+		switch assessment {
+		case "AIRBORNE":
+			assessment = "Airborne"
+		case "UNKNOWN":
+			assessment = "Unknown"
+		default:
+			assessment = human(strings.ToLower(assessment))
+		}
+	}
+	spans = append(spans, inlineSpan{text: assessment, tone: assessmentTone, bold: true})
+	spans = addPhase(spans, assessment)
+	if m.state() == "LIVE" && m.airportActive() {
+		spans = append(spans,
+			inlineSpan{text: " · ", tone: toneSubtle},
+			inlineSpan{text: "Airport active", tone: toneMuted},
+		)
+	}
+	lines := []string{renderInlineSpans(p, width, spans...)}
+	normalAirborne := m.state() == "LIVE" && m.snapshot.Arrival != nil &&
+		m.snapshot.Arrival.Status == "airborne" && !m.snapshot.Arrival.Historical
+	if normalAirborne {
+		return lines
+	}
+	if d.evidence != "" && d.surface != "" {
+		lines = append(lines, renderInlineSpans(p, width,
+			inlineSpan{text: d.evidence, tone: toneMuted},
+			inlineSpan{text: " · ", tone: toneSubtle},
+			inlineSpan{text: d.surface, tone: toneSubtle},
+		))
+	}
+	return lines
+}
+
+func shortAge(at *time.Time, now time.Time) string {
+	if at == nil {
+		return "unavailable"
+	}
+	if at.After(now) {
+		return "ahead of clock"
+	}
+	return now.Sub(*at).Round(time.Second).String()
+}
+
+func (m model) freshnessLine(width int) string {
+	values := m.measuredValues()
+	fix, contact := "unavailable", "unavailable"
+	if a, _ := m.aircraft(); a != nil {
+		fix = shortAge(a.PositionUpdated, m.now)
+		contact = shortAge(a.LastContact, m.now)
+	}
+	return renderKeyValueRow(m.styles, width,
+		keyValuePair{Key: "FIX", Value: fix, Tone: toneNeutral},
+		keyValuePair{Key: "CONTACT", Value: contact, Tone: toneNeutral},
+		keyValuePair{Key: "TRACK", Value: values.track, Tone: toneAccent},
+	)
+}
+
+func (m model) positionLine(width int) string {
+	p := m.styles
+	coords := "unavailable"
+	retained := false
+	a, isRetained := m.aircraft()
+	if a != nil {
+		retained = isRetained
+		if a.Latitude != nil && a.Longitude != nil {
+			coords = fmt.Sprintf("%.5f, %.5f", *a.Latitude, *a.Longitude)
+		}
+	}
+	spans := []inlineSpan{
+		{text: "POSITION", tone: toneMuted},
+		{text: " ", tone: toneMuted},
+		{text: coords, tone: toneNeutral},
+	}
+	if retained {
+		spans = append(spans,
+			inlineSpan{text: " · ", tone: toneSubtle},
+			inlineSpan{text: "NOT CURRENT", tone: toneWarn},
+		)
+	}
+	if a != nil {
+		fix := "fix unavailable"
+		if a.PositionUpdated != nil {
+			fix = "fix " + a.PositionUpdated.UTC().Format("15:04:05Z")
+		}
+		spans = append(spans,
+			inlineSpan{text: " · ", tone: toneSubtle},
+			inlineSpan{text: fix, tone: toneSubtle},
+		)
+		hex := ""
+		if m.snapshot.Tracking != nil && m.snapshot.Tracking.LockedHex != "" {
+			hex = clean(m.snapshot.Tracking.LockedHex)
+		} else if a.Hex != "" {
+			hex = clean(a.Hex)
+		}
+		if hex != "" {
+			spans = append(spans,
+				inlineSpan{text: " · ", tone: toneSubtle},
+				inlineSpan{text: "hex " + hex, tone: toneSubtle},
+			)
+		}
+	}
+	return renderInlineSpans(p, width, spans...)
+}
+
+func (m model) errorLine(width int) string {
+	if m.snapshot.Error == "" {
+		return ""
+	}
+	return renderInlineSpans(m.styles, width,
+		inlineSpan{text: "▲ PROVIDER ERROR: ", tone: toneBad, bold: true},
+		inlineSpan{text: clean(m.snapshot.Error), tone: toneNeutral},
+	)
+}
+
+func (m model) navigationLine(width int) string {
+	a, _ := m.aircraft()
+	if a == nil || a.Navigation == nil {
+		return ""
+	}
+	summary := navigationSummary(a.Navigation)
+	if summary == "" {
+		summary = "details under ?"
+	}
+	return renderInlineSpans(m.styles, width,
+		inlineSpan{text: "NAV", tone: toneMuted},
+		inlineSpan{text: " ", tone: toneMuted},
+		inlineSpan{text: summary, tone: toneMuted},
+	)
+}
+
+func (m model) eventsSection(width, count int) []string {
+	count = max(1, count)
+	offset := min(m.eventOffset, max(0, len(m.events)-1))
+	lines := []string{renderSectionRule(m.styles, "Recent Events", width)}
+	if len(m.events) == 0 {
+		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: "Waiting for tracker events…", tone: toneMuted}))
+		return lines
+	}
+	for i := offset; i < min(len(m.events), offset+count); i++ {
+		e := m.events[i]
+		lines = append(lines, renderInlineSpans(m.styles, width,
+			inlineSpan{text: e.at.UTC().Format("15:04:05") + "  ", tone: toneSubtle},
+			inlineSpan{text: "• ", tone: toneAccent},
+			inlineSpan{text: e.text, tone: toneNeutral},
+		))
+	}
+	return lines
+}
+
+func (m model) footerLine(width int) string {
+	sourceName := clean(m.snapshot.Source)
+	source := sourceName
+	switch m.snapshot.Source {
+	case "ADSB.fi":
+		source = "https://adsb.fi"
+	case "ADSB.lol":
+		source = "https://www.adsb.lol"
+	}
+	if m.snapshot.AirportReport != nil {
+		source = "https://www.swedavia.se · " + source
+	} else if info := m.snapshot.Inspection; info != nil && info.SwedaviaStatus != "" {
+		source = "Swedavia: " + human(info.SwedaviaStatus) + " + " + source
+	}
+	if ansiWidth(source) > width-2 {
+		source = sourceName
+		if m.snapshot.AirportReport != nil {
+			source = "Swedavia · " + source
+		} else if info := m.snapshot.Inspection; info != nil && info.SwedaviaStatus != "" {
+			source = "Swedavia: " + human(info.SwedaviaStatus) + " + " + source
+		}
+	}
+	attribution := source
+	if sourceName != "" && !strings.Contains(source, sourceName) {
+		attribution = sourceName + " · " + source
+	}
+	fetched := "waiting"
+	if m.received {
+		fetched = age(&m.snapshot.CheckedAt, m.now)
+	}
+	footer := fmt.Sprintf("%s · %s UTC · fetched %s · poll %s", attribution, m.now.UTC().Format("15:04:05"), fetched, m.interval)
+	if m.snapshot.RetryAt != nil {
+		footer = attribution + " · retry " + m.snapshot.RetryAt.UTC().Format("15:04:05Z")
+	}
+	if info := m.snapshot.Inspection; info != nil && info.RequestState != "" {
+		if info.WaitUntil != nil && info.WaitUntil.After(m.now) {
+			footer = fmt.Sprintf("%s · Waiting for provider: %s · Esc nearby · q quit", attribution, info.WaitUntil.Sub(m.now).Round(time.Second))
+		} else {
+			started := info.RequestStartedAt
+			if info.WaitUntil != nil {
+				started = info.WaitUntil
+			}
+			footer = attribution + " · Fetching aircraft…"
+			if started != nil {
+				footer += " " + max(0, m.now.Sub(*started)).Round(time.Second).String()
+			}
+		}
+	}
+	if m.finished {
+		footer = attribution + " · TRACKING STOPPED · q to exit"
+	}
+	return renderInlineSpans(m.styles, width, inlineSpan{text: footer, tone: toneSubtle})
+}
+
+func (m model) keysLine(width int, scrolled bool, offset, total int) string {
+	spans := make([]inlineSpan, 0, 20)
+	add := func(key, label string) {
+		if len(spans) > 0 {
+			spans = append(spans, inlineSpan{text: "   "})
+		}
+		spans = append(spans,
+			inlineSpan{text: "[" + key + "]", tone: toneMuted},
+			inlineSpan{text: " " + label, tone: toneMuted},
+		)
+	}
+	if m.canReturn {
+		add("Esc", "Nearby")
+	}
+	if m.recorder != nil {
+		if m.recording.Active {
+			add("r", "Stop rec")
+		} else {
+			add("r", "Record")
+		}
+	}
+	if m.webEnabled() {
+		add("w", "Web")
+	}
+	add("?", "Help")
+	add("q", "Quit")
+	if scrolled {
+		spans = append(spans, inlineSpan{text: fmt.Sprintf("   [%d–%d/%d]", offset+1, min(total, offset+max(1, m.viewAvailableBody())), total), tone: toneSubtle})
+	}
+	return renderInlineSpans(m.styles, width, spans...)
+}
+
+func (m model) viewAvailableBody() int {
+	width := trackContentWidth(m.width)
+	return max(1, m.height-len(m.headerLines(width))-2)
+}
+
+func (m model) trackBodyLines(width, available int) []string {
+	spaced := m.height >= 22
+	metrics := m.metricSection(width)
+	meta := []string{m.freshnessLine(width), m.positionLine(width)}
+	if nav := m.navigationLine(width); nav != "" {
+		meta = append(meta, nav)
+	}
+	arrival := m.arrivalLines(width)
+
+	gapBeforeMetrics := spaced
+	gapMetrics := spaced
+	gapArrival := spaced && m.height >= 28
+	gapEvents := spaced
+	gapCount := func() int {
+		count := 0
+		for _, gap := range []bool{gapBeforeMetrics, gapMetrics, gapArrival, gapEvents} {
+			if gap {
+				count++
+			}
+		}
+		return count
+	}
+	fixed := len(metrics) + len(meta) + len(arrival) + gapCount() + 1
+	for fixed+1 > available {
+		changed := false
+		switch {
+		case gapEvents:
+			gapEvents, changed = false, true
+		case gapArrival:
+			gapArrival, changed = false, true
+		case gapBeforeMetrics || gapMetrics:
+			gapBeforeMetrics, gapMetrics, changed = false, false, true
+		}
+		if !changed {
+			break
+		}
+		fixed = len(metrics) + len(meta) + len(arrival) + gapCount() + 1
+	}
+	remaining := available - fixed
+	eventCount := min(6, max(1, remaining))
+
+	lines := make([]string, 0, available+5)
+	if gapBeforeMetrics {
+		lines = append(lines, "")
+	}
+	lines = append(lines, metrics...)
+	if gapMetrics {
+		lines = append(lines, "")
+	}
+	lines = append(lines, meta...)
+	if gapArrival {
+		lines = append(lines, "")
+	}
+	lines = append(lines, arrival...)
+	if gapEvents {
+		lines = append(lines, "")
+	}
+	lines = append(lines, m.eventsSection(width, eventCount)...)
+	return lines
+}

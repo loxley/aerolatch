@@ -80,12 +80,13 @@ from a planned/paused lookup key; waiting does not query ADS-B.
 Airport status is separate from ADS-B telemetry and inferred arrival assessments:
 
 ```text
-Airport: LANDED (Swedavia)
-Arrival actual: 05:11:54Z
-Inferred: UNKNOWN
+Airport: LANDED (Swedavia) · Inferred: UNKNOWN
 ```
 
-Here the airport reported arrival, while no ADS-B landing sequence was observed.
+The primary header also shows board-direction airport-reported `Scheduled` and
+`Arrived` (or `Departed`) times and terminal/gate details for a current matched
+Swedavia flight, outside the rough touchdown estimate. Here the airport reported
+arrival, while no ADS-B landing sequence was observed.
 It does not fabricate a surface report or position. Actual/estimated structured
 times are displayed in UTC; human status text can contain local times and is not
 parsed for timestamps.

@@ -154,7 +154,7 @@ func TestTrackRecordingToggleStateEventsHelpAndLayout(t *testing.T) {
 		t.Fatalf("subsequent displayed snapshot was not preserved: writes=%d", writes)
 	}
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"REC D85373.ndjson", "r stop rec", "TEST123"} {
+	for _, want := range []string{"REC D85373.ndjson", "[r] Stop rec", "TEST123"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("active view missing %q:\n%s", want, view)
 		}
@@ -204,7 +204,7 @@ func TestTrackRecordingToggleStateEventsHelpAndLayout(t *testing.T) {
 	if len(m.events) == 0 || !strings.Contains(m.events[0].text, "Recording stopped: D85373.ndjson") {
 		t.Fatalf("missing stop event: %+v", m.events)
 	}
-	if view := ansi.Strip(m.View().Content); strings.Contains(view, "REC ") || !strings.Contains(view, "r record") {
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "REC ") || !strings.Contains(view, "[r] Record") {
 		t.Fatalf("inactive view still shows REC or lost r key:\n%s", view)
 	}
 	if help := ansi.Strip(m.help(78)); !strings.Contains(help, "Start/stop recording (D85373.ndjson)") {
@@ -697,7 +697,7 @@ func TestRecordingDisabledWithoutRecorder(t *testing.T) {
 	}
 	view := ansi.Strip(m.View().Content)
 	help := ansi.Strip(m.help(78))
-	if strings.Contains(view, "r record") || strings.Contains(view, "REC ") || strings.Contains(help, "Start/stop recording") {
+	if strings.Contains(view, "[r]") || strings.Contains(view, "REC ") || strings.Contains(help, "Start/stop recording") {
 		t.Fatalf("recording controls advertised without a recorder:\n%s\n%s", view, help)
 	}
 }

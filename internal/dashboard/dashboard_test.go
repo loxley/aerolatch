@@ -34,6 +34,44 @@ func fixture(at time.Time) flight.Snapshot {
 	}
 }
 
+func matchedSwedaviaFixture(at time.Time) flight.Snapshot {
+	s := fixture(at)
+	day := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
+	scheduled := day.Add(15 * time.Hour)
+	actual := day.Add(14*time.Hour + 59*time.Minute + 53*time.Second)
+	arrivalScheduled := day.Add(16*time.Hour + 15*time.Minute)
+	s.Query, s.Callsign = "SAS409", "SAS409"
+	s.Route = &flight.Route{
+		Airline:     "Scandinavian Airlines",
+		Origin:      flight.Airport{IATA: "ARN"},
+		Destination: flight.Airport{IATA: "CPH"},
+	}
+	s.Destination = &flight.Destination{Airport: flight.Airport{IATA: "CPH"}, Source: "adsbdb"}
+	if len(s.Aircraft) > 0 {
+		s.Aircraft[0].Callsign = "SAS409"
+		s.Aircraft[0].Type = "A20N"
+		s.Aircraft[0].Registration = "SE-ROO"
+	}
+	if s.LandingEstimate != nil {
+		s.LandingEstimate.MinutesRemaining = ptr(2.0)
+	}
+	s.AirportReport = &flight.AirportReport{
+		Source: "Swedavia", Airport: "ARN", Direction: "departures", Date: day.Format("2006-01-02"),
+		Match: "matched", NextCheckAt: at.Add(5 * time.Minute),
+		Flight: &flight.ScheduledFlight{
+			FlightID: "SK409", Callsign: "SAS409", Registration: "SE-ROO",
+			Airline: "Scandinavian Airlines",
+			Origin:  flight.Airport{IATA: "ARN"}, Destination: flight.Airport{IATA: "CPH"},
+			Departure:  flight.FlightTimes{Scheduled: &scheduled, Actual: &actual},
+			Arrival:    flight.FlightTimes{Scheduled: &arrivalScheduled},
+			StatusCode: "ACT", StatusText: "Active",
+			Terminal: "T5", Gate: "E5",
+			FetchedAt: at.Add(-5 * time.Second),
+		},
+	}
+	return s
+}
+
 func apply(m model, msg tea.Msg) model {
 	updated, _ := m.Update(msg)
 	return updated.(model)
@@ -102,7 +140,7 @@ func TestRadarLayoutsFitTerminalAndExposeCoreData(t *testing.T) {
 				}
 			}
 			if size[0] >= 80 && size[1] >= 24 {
-				for _, want := range []string{"AEROLATCH", "NSZ4366", "LIVE", "SE-RTG", "300 ft", "125 kt", "Touchdown:", "rough", "Fix:", "EVENTS", "ADSB.fi", "adsbdb reference", "https://adsb.fi"} {
+				for _, want := range []string{"AEROLATCH / TRACK", "NSZ4366", "LIVE", "SE-RTG", "300 ft", "125 kt", "ROUGH TOUCHDOWN", "~21:11 UTC", "2.7 nm · straight line", "FIX ", "CONTACT ", "TRACK ", "RECENT EVENTS", "ADSB.fi", "adsbdb reference", "https://adsb.fi", "REFERENCE ROUTE", "Airport active"} {
 					if !strings.Contains(view, want) {
 						t.Errorf("missing %q:\n%s", want, view)
 					}
@@ -400,7 +438,7 @@ func TestNavigationSummaryAndEvidenceDetails(t *testing.T) {
 	m = apply(m, tea.WindowSizeMsg{Width: 38, Height: 24})
 	m = apply(m, snapshotMsg(s))
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Nav: NIC 8", "Rc 186 m", "NACp 9"} {
+	for _, want := range []string{"NAV NIC 8", "Rc 186 m", "NACp 9"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("compact view missing %q:\n%s", want, view)
 		}
@@ -455,7 +493,7 @@ func TestCalculatedTelemetryLabelsChartsAndDetails(t *testing.T) {
 	for _, size := range [][2]int{{80, 24}, {60, 24}, {110, 32}} {
 		m = apply(m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		view := ansi.Strip(m.View().Content)
-		for _, want := range []string{"~144 kt", "~90 °", "~-1000 ft/min", "SPD~", "~ calc"} {
+		for _, want := range []string{"~144 kt", "~90°", "~-1,000 ft/min", "SPD~", "~ calc"} {
 			if !strings.Contains(view, want) {
 				t.Errorf("size %v missing %q:\n%s", size, want, view)
 			}
@@ -485,16 +523,25 @@ func TestAirportReportedLandingIsSeparateFromAircraftInference(t *testing.T) {
 	m := newModel(s, 30*time.Second)
 	m = apply(m, snapshotMsg(s))
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Airport: LANDED (Swedavia)", "Arrival actual:", "Inferred: UNKNOWN", "Airport route: HEL → ARN", "https://www.swedavia.se · https://adsb.fi"} {
+	arrived := "Arrived " + actual.UTC().Format("15:04:05") + " UTC"
+	for _, want := range []string{"AIRPORT ROUTE · SWEDAVIA", "NSZ2602 · D82602", "HEL", "ARN", arrived, "Airport: LANDED (Swedavia)", "Inferred: UNKNOWN", "https://www.swedavia.se · https://adsb.fi"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("missing %q:\n%s", want, view)
 		}
+	}
+	if strings.Contains(view, "AIRPORT ROUTE · SWEDAVIA  ·  Swedavia") || strings.Contains(view, "Arrival actual:") {
+		t.Errorf("duplicated or legacy primary airport time:\n%s", view)
 	}
 	if strings.Contains(view, "Swedavia https://") {
 		t.Errorf("duplicated provider name and URL:\n%s", view)
 	}
 	help := ansi.Strip(m.help(110))
-	if !strings.Contains(help, "AIRPORT REPORT — https://www.swedavia.se") || strings.Contains(help, "Swedavia https://") {
+	for _, want := range []string{"AIRPORT REPORT — https://www.swedavia.se", "Airline: Norwegian", "Arrival reported actual: " + actual.UTC().Format(time.RFC3339)} {
+		if !strings.Contains(help, want) {
+			t.Errorf("help missing %q:\n%s", want, help)
+		}
+	}
+	if strings.Contains(help, "Swedavia https://") {
 		t.Errorf("airport help attribution is not URL-only:\n%s", help)
 	}
 	if strings.Contains(view, "● LIVE") || len(m.points) != 0 {
@@ -504,9 +551,688 @@ func TestAirportReportedLandingIsSeparateFromAircraftInference(t *testing.T) {
 	s.AirportReport.Stale = true
 	s.AirportReport.Match = "unavailable"
 	m = apply(m, snapshotMsg(s))
-	if !strings.Contains(ansi.Strip(m.View().Content), "Last airport: LANDED") {
+	staleView := ansi.Strip(m.View().Content)
+	if !strings.Contains(staleView, "Last airport: LANDED") {
 		t.Fatal("stale airport status was presented as current")
 	}
+	for _, wrong := range []string{"AIRPORT ROUTE · SWEDAVIA", arrived, "NSZ2602 · D82602"} {
+		if strings.Contains(staleView, wrong) {
+			t.Errorf("stale or unmatched airport report showed matched Swedish block %q:\n%s", wrong, staleView)
+		}
+	}
+}
+
+func trimmedViewLines(view string) []string {
+	lines := strings.Split(view, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+	}
+	return lines
+}
+
+func assertViewFits(t *testing.T, view string, width, height int) {
+	t.Helper()
+	lines := strings.Split(view, "\n")
+	if len(lines) > height {
+		t.Fatalf("view height %d exceeds %d:\n%s", len(lines), height, view)
+	}
+	for _, line := range lines {
+		if ansi.StringWidth(line) > width {
+			t.Fatalf("view overflow (%d > %d): %q", ansi.StringWidth(line), width, line)
+		}
+	}
+}
+
+func containsTrimmedLine(lines []string, want string) bool {
+	for _, line := range lines {
+		if line == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestMatchedSwedaviaDepartureBlock(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	s := matchedSwedaviaFixture(at)
+	m := newModel(s, 30*time.Second)
+	m = apply(m, tea.WindowSizeMsg{Width: 120, Height: 32})
+	m = apply(m, snapshotMsg(s))
+	view := ansi.Strip(m.View().Content)
+	assertViewFits(t, view, 120, 32)
+	lines := trimmedViewLines(view)
+
+	routeHeader := -1
+	for i, line := range lines {
+		if line == "AIRPORT ROUTE · SWEDAVIA" {
+			routeHeader = i
+			break
+		}
+	}
+	if routeHeader < 0 {
+		t.Fatalf("missing matched Swedavia route label:\n%s", view)
+	}
+	routeLine := lines[routeHeader+1]
+	if !strings.Contains(routeLine, "ARN") || !strings.Contains(routeLine, "CPH") || !strings.Contains(routeLine, "→") {
+		t.Fatalf("route line did not show ARN to CPH: %q", routeLine)
+	}
+	if strings.Contains(routeLine, "Swedavia") || strings.Contains(routeLine, "ref ") {
+		t.Fatalf("matched Swedavia route line had duplicated suffix: %q", routeLine)
+	}
+	airportLines := []string{
+		"Scheduled 15:00 UTC",
+		"Departed 14:59:53 UTC",
+		"Departure terminal T5 · Gate E5",
+	}
+	for i, want := range airportLines {
+		if got := lines[routeHeader+2+i]; got != want {
+			t.Errorf("airport line %d = %q, want %q", i+1, got, want)
+		}
+	}
+	if got := lines[routeHeader+5]; got != "" {
+		t.Errorf("expected one blank line after airport block, got %q", got)
+	}
+	if !containsTrimmedLine(lines, "SAS409 · SK409  A20N · SE-ROO") {
+		t.Errorf("matched identity line missing:\n%s", view)
+	}
+	if !containsTrimmedLine(lines, "Scandinavian Airlines") {
+		t.Errorf("matched airline line missing:\n%s", view)
+	}
+	for _, want := range []string{"~15:02 UTC", "~2 min · 2.7 nm · straight line"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("touchdown content missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "Departed 14:59:53 UTC · ~15:02 UTC") {
+		t.Fatal("airport-reported time was merged with inferred touchdown")
+	}
+	arrival := lines[0]
+	for _, line := range lines {
+		if strings.HasPrefix(line, "ARRIVAL ") {
+			arrival = line
+			break
+		}
+	}
+	if arrival != "ARRIVAL Airport: ACTIVE (Swedavia) · Phase: approach · Inferred: AIRBORNE" {
+		t.Errorf("unexpected ARRIVAL summary: %q", arrival)
+	}
+
+	firstMetric, lastMetric := -1, -1
+	for i, line := range lines {
+		if firstMetric < 0 && strings.Contains(line, "ALTITUDE") {
+			firstMetric = i
+		}
+		if strings.Contains(line, "~2 min · 2.7 nm · straight line") {
+			lastMetric = i
+		}
+	}
+	if firstMetric < 0 || lastMetric < 0 {
+		t.Fatalf("metric content missing:\n%s", view)
+	}
+	above, below := countBlankLinesBefore(lines, firstMetric), countBlankLinesAfter(lines, lastMetric)
+	if above != 2 || below != 2 {
+		t.Errorf("matched block unbalanced metric spacing: above=%d below=%d:\n%s", above, below, view)
+	}
+
+	help := ansi.Strip(m.help(110))
+	for _, want := range []string{
+		"Airline: Scandinavian Airlines",
+		"Departure scheduled: 2026-12-27T15:00:00Z",
+		"Departure reported actual: 2026-12-27T14:59:53Z",
+		"Terminal: T5 · Gate: E5",
+		"Airport: ACTIVE (Swedavia) · Departure actual: 14:59:53Z · Inferred: AIRBORNE",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("help lost full airport evidence %q:\n%s", want, help)
+		}
+	}
+}
+
+func TestMatchedSwedaviaArrivalBlock(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	s := matchedSwedaviaFixture(at)
+	day := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
+	scheduled := day.Add(15 * time.Hour)
+	actual := day.Add(14*time.Hour + 59*time.Minute + 53*time.Second)
+	s.AirportReport.Airport = "CPH"
+	s.AirportReport.Direction = "arrivals"
+	f := s.AirportReport.Flight
+	f.Departure = flight.FlightTimes{}
+	f.Arrival = flight.FlightTimes{Scheduled: &scheduled, Actual: &actual}
+	f.StatusCode = "LAN"
+	f.StatusText = "Landed"
+
+	m := newModel(s, 30*time.Second)
+	m = apply(m, tea.WindowSizeMsg{Width: 120, Height: 32})
+	m = apply(m, snapshotMsg(s))
+	view := ansi.Strip(m.View().Content)
+	assertViewFits(t, view, 120, 32)
+	lines := trimmedViewLines(view)
+	routeHeader := -1
+	for i, line := range lines {
+		if line == "AIRPORT ROUTE · SWEDAVIA" {
+			routeHeader = i
+			break
+		}
+	}
+	if routeHeader < 0 {
+		t.Fatalf("missing arrival route label:\n%s", view)
+	}
+	for i, want := range []string{
+		"Scheduled 15:00 UTC",
+		"Arrived 14:59:53 UTC",
+		"Arrival terminal T5 · Gate E5",
+	} {
+		if got := lines[routeHeader+2+i]; got != want {
+			t.Errorf("arrival line %d = %q, want %q", i+1, got, want)
+		}
+	}
+	for _, forbidden := range []string{"Departed", "Departure terminal", "Arrival sched:", "Arrival actual:"} {
+		if strings.Contains(view, forbidden) {
+			t.Errorf("arrival view contained departure/legacy text %q:\n%s", forbidden, view)
+		}
+	}
+	if !containsTrimmedLine(lines, "ARRIVAL Airport: LANDED (Swedavia) · Phase: approach · Inferred: AIRBORNE") {
+		t.Errorf("arrival summary did not adapt airport status:\n%s", view)
+	}
+}
+
+func TestSwedaviaIdentityCompositionAndOmissions(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		mutate func(*flight.Snapshot)
+		want   string
+	}{
+		{
+			name: "full identity",
+			want: "SAS409 · SK409  A20N · SE-ROO",
+		},
+		{
+			name: "snapshot callsign fallback",
+			mutate: func(s *flight.Snapshot) {
+				s.AirportReport.Flight.Callsign = ""
+			},
+			want: "SAS409 · SK409  A20N · SE-ROO",
+		},
+		{
+			name: "missing callsigns omit identity prefix",
+			mutate: func(s *flight.Snapshot) {
+				s.AirportReport.Flight.Callsign = ""
+				s.Callsign = ""
+				s.Query = "abc001"
+			},
+			want: "SK409  A20N · SE-ROO",
+		},
+		{
+			name: "duplicate callsign and flight id",
+			mutate: func(s *flight.Snapshot) {
+				s.AirportReport.Flight.Callsign = "SK409"
+				s.Aircraft[0].Callsign = "SK409"
+			},
+			want: "SK409  A20N · SE-ROO",
+		},
+		{
+			name: "missing flight id",
+			mutate: func(s *flight.Snapshot) {
+				s.AirportReport.Flight.FlightID = ""
+			},
+			want: "SAS409  A20N · SE-ROO",
+		},
+		{
+			name: "telemetry missing uses flight registration",
+			mutate: func(s *flight.Snapshot) {
+				s.Aircraft = nil
+			},
+			want: "SAS409 · SK409  SE-ROO",
+		},
+		{
+			name: "telemetry registration missing falls back to flight registration",
+			mutate: func(s *flight.Snapshot) {
+				s.Aircraft[0].Registration = ""
+			},
+			want: "SAS409 · SK409  A20N · SE-ROO",
+		},
+		{
+			name: "telemetry registration preferred over flight registration",
+			mutate: func(s *flight.Snapshot) {
+				s.Aircraft[0].Registration = "SE-ABC"
+			},
+			want: "SAS409 · SK409  A20N · SE-ABC",
+		},
+		{
+			name: "missing aircraft details",
+			mutate: func(s *flight.Snapshot) {
+				s.Aircraft[0].Type = ""
+				s.Aircraft[0].Registration = ""
+				s.AirportReport.Flight.Registration = ""
+			},
+			want: "SAS409 · SK409",
+		},
+		{
+			name: "query only when flight identity absent",
+			mutate: func(s *flight.Snapshot) {
+				s.AirportReport.Flight.Callsign = ""
+				s.AirportReport.Flight.FlightID = ""
+				s.Callsign = ""
+				s.Query = "SAS409"
+			},
+			want: "SAS409  A20N · SE-ROO",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := matchedSwedaviaFixture(at)
+			if tc.mutate != nil {
+				tc.mutate(&s)
+			}
+			m := newModel(s, 30*time.Second)
+			m = apply(m, snapshotMsg(s))
+			got := strings.TrimSpace(ansi.Strip(m.identityLine(78)))
+			if got != tc.want {
+				t.Fatalf("identity = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSwedaviaResponsiveAirportBlockBoundaries(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	type sizeExpectation struct {
+		width, height int
+		full          bool
+		compact       string
+	}
+	cases := []sizeExpectation{
+		{120, 32, true, ""},
+		{120, 28, true, ""},
+		{120, 27, false, "Scheduled 15:00 UTC · Departed 14:59:53 UTC · Departure terminal T5 · Gate E5"},
+		{80, 24, false, "Scheduled 15:00 UTC · Departed 14:59:53 UTC · Departure terminal T5 · Gate E5"},
+		{60, 18, false, "Scheduled 15:00 UTC · Departed 14:59:53 UTC"},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%dx%d", tc.width, tc.height), func(t *testing.T) {
+			s := matchedSwedaviaFixture(at)
+			m := newModel(s, 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
+			m = apply(m, snapshotMsg(s))
+			view := ansi.Strip(m.View().Content)
+			assertViewFits(t, view, tc.width, tc.height)
+			lines := trimmedViewLines(view)
+			if strings.Contains(view, "[1–") {
+				t.Errorf("matched airport block caused scroll indicator at %dx%d:\n%s", tc.width, tc.height, view)
+			}
+			if tc.full {
+				for _, want := range []string{"Scheduled 15:00 UTC", "Departed 14:59:53 UTC", "Departure terminal T5 · Gate E5"} {
+					if !containsTrimmedLine(lines, want) {
+						t.Errorf("full block missing %q at %dx%d:\n%s", want, tc.width, tc.height, view)
+					}
+				}
+			} else {
+				if !containsTrimmedLine(lines, tc.compact) {
+					t.Errorf("compact airport line = %q missing at %dx%d:\n%s", tc.compact, tc.width, tc.height, view)
+				}
+				if strings.Contains(view, "Departure terminal T5") && tc.width == 60 {
+					t.Errorf("60-column compact line retained terminal text:\n%s", view)
+				}
+			}
+			if tc.width == 60 && tc.height == 18 {
+				for _, want := range []string{"ALTITUDE  300 ft", "GROUND SPEED  125 kt", "VERTICAL RATE  -640 ft/min", "FIX ", "ARRIVAL ", "RECENT EVENTS"} {
+					if !strings.Contains(view, want) {
+						t.Errorf("60x18 matched view missing %q:\n%s", want, view)
+					}
+				}
+				if !strings.Contains(view, "Phase: approach") {
+					t.Errorf("60x18 arrival phase missing:\n%s", view)
+				}
+				for _, border := range []string{"╭", "╮", "╰", "╯", "│"} {
+					if strings.Contains(view, border) {
+						t.Errorf("60x18 matched view rendered border %q:\n%s", border, view)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSwedaviaAirportBlockOmittedForNonCurrentOrMissingFlight(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		mutate func(*flight.Snapshot)
+	}{
+		{"stale", func(s *flight.Snapshot) { s.AirportReport.Stale = true }},
+		{"unmatched", func(s *flight.Snapshot) { s.AirportReport.Match = "not_found" }},
+		{"unavailable", func(s *flight.Snapshot) { s.AirportReport.Match = "unavailable" }},
+		{"identity conflict", func(s *flight.Snapshot) { s.AirportReport.Match = "identity_conflict" }},
+		{"missing flight", func(s *flight.Snapshot) { s.AirportReport.Flight = nil }},
+		{"non-Swedavia source", func(s *flight.Snapshot) { s.AirportReport.Source = "Other" }},
+		{"nil report", func(s *flight.Snapshot) { s.AirportReport = nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := matchedSwedaviaFixture(at)
+			tc.mutate(&s)
+			m := newModel(s, 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: 120, Height: 32})
+			m = apply(m, snapshotMsg(s))
+			view := ansi.Strip(m.View().Content)
+			assertViewFits(t, view, 120, 32)
+			lines := trimmedViewLines(view)
+			for _, forbidden := range []string{
+				"AIRPORT ROUTE · SWEDAVIA",
+				"Scheduled 15:00 UTC",
+				"Departed 14:59:53 UTC",
+				"Departure terminal T5 · Gate E5",
+				"SAS409 · SK409  A20N · SE-ROO",
+			} {
+				if strings.Contains(view, forbidden) {
+					t.Errorf("non-current airport block rendered %q:\n%s", forbidden, view)
+				}
+			}
+			if containsTrimmedLine(lines, "Scheduled 15:00 UTC") {
+				t.Errorf("scheduled line present for %s:\n%s", tc.name, view)
+			}
+		})
+	}
+}
+
+func TestSwedaviaAirportLinesOmitMissingFields(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		height   int
+		mutate   func(*flight.ScheduledFlight)
+		expected []string
+	}{
+		{
+			name:   "all departure fields",
+			height: 32,
+			expected: []string{
+				"Scheduled 15:00 UTC",
+				"Departed 14:59:53 UTC",
+				"Departure terminal T5 · Gate E5",
+			},
+		},
+		{
+			name:   "missing scheduled",
+			height: 32,
+			mutate: func(f *flight.ScheduledFlight) { f.Departure.Scheduled = nil },
+			expected: []string{
+				"Departed 14:59:53 UTC",
+				"Departure terminal T5 · Gate E5",
+			},
+		},
+		{
+			name:   "missing actual",
+			height: 32,
+			mutate: func(f *flight.ScheduledFlight) { f.Departure.Actual = nil },
+			expected: []string{
+				"Scheduled 15:00 UTC",
+				"Departure terminal T5 · Gate E5",
+			},
+		},
+		{
+			name:   "terminal only",
+			height: 32,
+			mutate: func(f *flight.ScheduledFlight) { f.Gate = "" },
+			expected: []string{
+				"Scheduled 15:00 UTC",
+				"Departed 14:59:53 UTC",
+				"Departure terminal T5",
+			},
+		},
+		{
+			name:   "gate only",
+			height: 32,
+			mutate: func(f *flight.ScheduledFlight) { f.Terminal = "" },
+			expected: []string{
+				"Scheduled 15:00 UTC",
+				"Departed 14:59:53 UTC",
+				"Departure Gate E5",
+			},
+		},
+		{
+			name:   "no terminal or gate",
+			height: 32,
+			mutate: func(f *flight.ScheduledFlight) { f.Terminal, f.Gate = "", "" },
+			expected: []string{
+				"Scheduled 15:00 UTC",
+				"Departed 14:59:53 UTC",
+			},
+		},
+		{
+			name:   "all fields missing",
+			height: 32,
+			mutate: func(f *flight.ScheduledFlight) {
+				f.Departure = flight.FlightTimes{}
+				f.Terminal, f.Gate = "", ""
+			},
+			expected: nil,
+		},
+		{
+			name:   "compact all fields",
+			height: 24,
+			expected: []string{
+				"Scheduled 15:00 UTC · Departed 14:59:53 UTC · Departure terminal T5 · Gate E5",
+			},
+		},
+		{
+			name:   "compact missing times",
+			height: 24,
+			mutate: func(f *flight.ScheduledFlight) { f.Departure = flight.FlightTimes{} },
+			expected: []string{
+				"Departure terminal T5 · Gate E5",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := matchedSwedaviaFixture(at)
+			if tc.mutate != nil {
+				tc.mutate(s.AirportReport.Flight)
+			}
+			m := newModel(s, 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: 120, Height: tc.height})
+			m = apply(m, snapshotMsg(s))
+			rendered := m.airportHeaderLines(78)
+			got := make([]string, 0, len(rendered))
+			for _, line := range rendered {
+				got = append(got, strings.TrimRight(ansi.Strip(line), " "))
+			}
+			if len(got) != len(tc.expected) {
+				t.Fatalf("airport lines = %#v, want %#v", got, tc.expected)
+			}
+			for i := range tc.expected {
+				if got[i] != tc.expected[i] {
+					t.Errorf("airport line %d = %q, want %q", i, got[i], tc.expected[i])
+				}
+			}
+		})
+	}
+}
+
+func TestArrivalSummaryIncludesCurrentPhaseAndAdaptsStates(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	arrivalLine := func(t *testing.T, m model) string {
+		t.Helper()
+		for _, line := range trimmedViewLines(ansi.Strip(m.View().Content)) {
+			if strings.HasPrefix(line, "ARRIVAL ") {
+				return line
+			}
+		}
+		t.Fatalf("missing ARRIVAL summary:\n%s", ansi.Strip(m.View().Content))
+		return ""
+	}
+	t.Run("live phase beside status", func(t *testing.T) {
+		s := fixture(at)
+		m := newModel(s, 30*time.Second)
+		m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+		m = apply(m, snapshotMsg(s))
+		if got := arrivalLine(t, m); got != "ARRIVAL Airborne · Phase: approach · Airport active" {
+			t.Fatalf("live arrival = %q", got)
+		}
+	})
+	t.Run("phase unavailable omitted", func(t *testing.T) {
+		s := fixture(at)
+		s.LandingEstimate.Phase = ""
+		m := newModel(s, 30*time.Second)
+		m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+		m = apply(m, snapshotMsg(s))
+		got := arrivalLine(t, m)
+		if got != "ARRIVAL Airborne · Airport active" || strings.Contains(got, "Phase:") {
+			t.Fatalf("phase-unavailable arrival = %q", got)
+		}
+	})
+	t.Run("stale uses last phase", func(t *testing.T) {
+		s := fixture(at)
+		m := newModel(s, 30*time.Second)
+		m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+		m = apply(m, snapshotMsg(s))
+		m = apply(m, tickMsg(at.Add(100*time.Second)))
+		got := arrivalLine(t, m)
+		if got != "ARRIVAL Last report: AIRBORNE · Last phase: approach" {
+			t.Fatalf("stale arrival = %q", got)
+		}
+	})
+	t.Run("live missing current phase omits stale last phase", func(t *testing.T) {
+		s := fixture(at)
+		m := newModel(s, 30*time.Second)
+		m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+		m = apply(m, snapshotMsg(s))
+		next := fixture(at.Add(time.Second))
+		next.LandingEstimate = &flight.LandingEstimate{Status: "unavailable", Reason: "no current estimate"}
+		m = apply(m, snapshotMsg(next))
+		got := arrivalLine(t, m)
+		if got != "ARRIVAL Airborne · Airport active" || strings.Contains(got, "Last phase:") || strings.Contains(got, "Phase:") {
+			t.Fatalf("live unavailable phase arrival = %q", got)
+		}
+	})
+	t.Run("unknown status adapts", func(t *testing.T) {
+		s := fixture(at)
+		s.Arrival = &flight.ArrivalAssessment{Status: "unknown"}
+		s.LandingEstimate.Phase = "approach"
+		m := newModel(s, 30*time.Second)
+		m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+		m = apply(m, snapshotMsg(s))
+		if got := arrivalLine(t, m); got != "ARRIVAL Unknown · Phase: approach · Airport active" {
+			t.Fatalf("unknown arrival = %q", got)
+		}
+	})
+	t.Run("airport status adapts with phase", func(t *testing.T) {
+		s := matchedSwedaviaFixture(at)
+		m := newModel(s, 30*time.Second)
+		m = apply(m, tea.WindowSizeMsg{Width: 120, Height: 32})
+		m = apply(m, snapshotMsg(s))
+		if got := arrivalLine(t, m); got != "ARRIVAL Airport: ACTIVE (Swedavia) · Phase: approach · Inferred: AIRBORNE" {
+			t.Fatalf("airport arrival = %q", got)
+		}
+	})
+}
+
+func TestRoughTouchdownMinutesRemainingDisplayAndOmission(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	render := func(t *testing.T, s flight.Snapshot, width, height int) string {
+		t.Helper()
+		m := newModel(s, 30*time.Second)
+		m = apply(m, tea.WindowSizeMsg{Width: width, Height: height})
+		m = apply(m, snapshotMsg(s))
+		view := ansi.Strip(m.View().Content)
+		assertViewFits(t, view, width, height)
+		return view
+	}
+	t.Run("card caption includes minutes and straight line", func(t *testing.T) {
+		s := fixture(at)
+		s.LandingEstimate.MinutesRemaining = ptr(2.0)
+		view := render(t, s, 120, 32)
+		if !strings.Contains(view, "~2 min · 2.7 nm · straight line") {
+			t.Fatalf("missing full touchdown caption:\n%s", view)
+		}
+	})
+	t.Run("compact row trims caption to fit", func(t *testing.T) {
+		s := fixture(at)
+		s.LandingEstimate.MinutesRemaining = ptr(2.0)
+		view := render(t, s, 60, 18)
+		if !containsTrimmedLine(trimmedViewLines(view), "ROUGH TOUCHDOWN  ~15:02 UTC  ~2 min · 2.7 nm") {
+			t.Fatalf("missing compact touchdown caption:\n%s", view)
+		}
+		if strings.Contains(view, "straight line") {
+			t.Fatalf("60x18 compact caption did not drop extended suffix:\n%s", view)
+		}
+	})
+	t.Run("long caption retains straight line by rounding distance", func(t *testing.T) {
+		s := fixture(at)
+		s.LandingEstimate.MinutesRemaining = ptr(244.0)
+		s.LandingEstimate.DistanceNM = ptr(802.9)
+		view := render(t, s, 110, 32)
+		if !strings.Contains(view, "~244 min · 803 nm · straight line") {
+			t.Fatalf("long touchdown caption did not adapt safely:\n%s", view)
+		}
+	})
+	t.Run("sub-minute caption", func(t *testing.T) {
+		s := fixture(at)
+		s.LandingEstimate.MinutesRemaining = ptr(0.4)
+		view := render(t, s, 120, 32)
+		if !strings.Contains(view, "~<1 min · 2.7 nm · straight line") {
+			t.Fatalf("missing sub-minute caption:\n%s", view)
+		}
+	})
+	t.Run("missing minutes omitted", func(t *testing.T) {
+		s := fixture(at)
+		view := render(t, s, 120, 32)
+		if strings.Contains(view, "~2 min") {
+			t.Fatalf("nil minutes rendered a caption:\n%s", view)
+		}
+		if !strings.Contains(view, "2.7 nm · straight line") {
+			t.Fatalf("distance caption lost:\n%s", view)
+		}
+	})
+	t.Run("non-estimated omitted", func(t *testing.T) {
+		s := fixture(at)
+		s.LandingEstimate.Status = "unavailable"
+		s.LandingEstimate.MinutesRemaining = ptr(2.0)
+		view := render(t, s, 120, 32)
+		if strings.Contains(view, "~2 min") {
+			t.Fatalf("non-estimated minutes rendered:\n%s", view)
+		}
+	})
+	t.Run("stale state omits live minutes", func(t *testing.T) {
+		s := fixture(at)
+		s.LandingEstimate.MinutesRemaining = ptr(2.0)
+		m := newModel(s, 30*time.Second)
+		m = apply(m, tea.WindowSizeMsg{Width: 120, Height: 32})
+		m = apply(m, snapshotMsg(s))
+		m = apply(m, tickMsg(at.Add(100*time.Second)))
+		view := ansi.Strip(m.View().Content)
+		assertViewFits(t, view, 120, 32)
+		for _, wrong := range []string{"~2 min", "~15:02 UTC"} {
+			if strings.Contains(view, wrong) {
+				t.Fatalf("stale view kept live estimate %q:\n%s", wrong, view)
+			}
+		}
+		if !strings.Contains(view, "last 2.7 nm · straight line") {
+			t.Fatalf("stale fallback caption lost:\n%s", view)
+		}
+	})
+	t.Run("expired touchdown omits minutes", func(t *testing.T) {
+		s := fixture(at)
+		expired := at.Add(-time.Minute)
+		s.LandingEstimate.TouchdownAt = &expired
+		s.LandingEstimate.MinutesRemaining = ptr(2.0)
+		view := render(t, s, 120, 32)
+		if strings.Contains(view, "~2 min") || !strings.Contains(view, "awaiting fresh fix") {
+			t.Fatalf("expired touchdown displayed minutes or lost fallback:\n%s", view)
+		}
+	})
+	t.Run("missing distance keeps minutes", func(t *testing.T) {
+		s := fixture(at)
+		s.LandingEstimate.MinutesRemaining = ptr(2.0)
+		s.LandingEstimate.DistanceNM = nil
+		view := render(t, s, 120, 32)
+		if !strings.Contains(view, "~2 min") {
+			t.Fatalf("minutes-only caption missing:\n%s", view)
+		}
+	})
 }
 
 func TestLockedAircraftShowsCallsignChangesAndNewLeg(t *testing.T) {
@@ -635,8 +1361,79 @@ func TestRunCancelsTrackerOnQuitAndContextCancellation(t *testing.T) {
 	}
 }
 
+func modernFixtures(at time.Time) []flight.Snapshot {
+	altitudes := []float64{1100, 950, 820, 700, 580, 470, 380, 300}
+	speeds := []float64{190, 175, 160, 148, 138, 131, 127, 125}
+	rates := []float64{-1400, -1250, -1100, -980, -860, -760, -690, -640}
+	tracks := []float64{4, 5, 6, 7, 8, 9, 10, 10}
+	distances := []float64{8.5, 7.6, 6.8, 6.0, 5.2, 4.4, 3.5, 2.7}
+	touchdown := at.Add(2 * time.Minute)
+	frames := make([]flight.Snapshot, 0, len(altitudes))
+	for i := range altitudes {
+		t := at.Add(-time.Duration(len(altitudes)-1-i) * 5 * time.Second)
+		s := fixture(t)
+		s.Tracking = &flight.TrackingInfo{Lookup: flight.Target{Kind: flight.ByHex, Value: "4aca87"}, LockedHex: "4aca87", FlightState: "tracking", Reason: "fixture"}
+		s.Aircraft[0].Callsign = "NSZ4366"
+		s.Aircraft[0].AltitudeFeet = ptr(altitudes[i])
+		s.Aircraft[0].GroundSpeed = ptr(speeds[i])
+		s.Aircraft[0].VerticalRate = ptr(rates[i])
+		s.Aircraft[0].Track = ptr(tracks[i])
+		fraction := float64(i) / float64(len(altitudes)-1)
+		s.Aircraft[0].Latitude = ptr(59.63 - 0.02172*fraction)
+		s.Aircraft[0].Longitude = ptr(17.88 + 0.02298*fraction)
+		s.LandingEstimate.TouchdownAt = &touchdown
+		s.LandingEstimate.DistanceNM = ptr(distances[i])
+		s.LandingEstimate.Phase = "descent"
+		if i >= 5 {
+			s.LandingEstimate.Phase = "approach"
+		}
+		frames = append(frames, s)
+	}
+	return frames
+}
+
 // A separate process in a PTY exercises real terminal cleanup without changing
 // the parent test runner's terminal. Enabled explicitly by the smoke harness.
+func modernSwedaviaFixtures(at time.Time) []flight.Snapshot {
+	frames := modernFixtures(at)
+	day := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
+	scheduled := day.Add(15 * time.Hour)
+	actual := day.Add(14*time.Hour + 59*time.Minute + 53*time.Second)
+	arrivalScheduled := day.Add(16*time.Hour + 15*time.Minute)
+	for i := range frames {
+		s := &frames[i]
+		s.Query, s.Callsign = "SAS409", "SAS409"
+		s.Route = &flight.Route{
+			Airline: "Scandinavian Airlines",
+			Origin:  flight.Airport{IATA: "ARN"}, Destination: flight.Airport{IATA: "CPH"},
+		}
+		s.Destination = &flight.Destination{Airport: flight.Airport{IATA: "CPH"}, Source: "adsbdb"}
+		if len(s.Aircraft) > 0 {
+			s.Aircraft[0].Callsign = "SAS409"
+			s.Aircraft[0].Type = "A20N"
+			s.Aircraft[0].Registration = "SE-ROO"
+		}
+		if s.LandingEstimate != nil {
+			s.LandingEstimate.MinutesRemaining = ptr(2.0)
+		}
+		s.AirportReport = &flight.AirportReport{
+			Source: "Swedavia", Airport: "ARN", Direction: "departures", Date: day.Format("2006-01-02"),
+			Match: "matched", NextCheckAt: s.CheckedAt.Add(5 * time.Minute),
+			Flight: &flight.ScheduledFlight{
+				FlightID: "SK409", Callsign: "SAS409", Registration: "SE-ROO",
+				Airline: "Scandinavian Airlines",
+				Origin:  flight.Airport{IATA: "ARN"}, Destination: flight.Airport{IATA: "CPH"},
+				Departure:  flight.FlightTimes{Scheduled: &scheduled, Actual: &actual},
+				Arrival:    flight.FlightTimes{Scheduled: &arrivalScheduled},
+				StatusCode: "ACT", StatusText: "Active",
+				Terminal: "T5", Gate: "E5",
+				FetchedAt: s.CheckedAt.Add(-5 * time.Second),
+			},
+		}
+	}
+	return frames
+}
+
 func TestDashboardTerminalHelper(t *testing.T) {
 	mode := os.Getenv("AEROLATCH_TUI_TEST")
 	if mode == "" {
@@ -647,11 +1444,24 @@ func TestDashboardTerminalHelper(t *testing.T) {
 	if mode == "cancel" {
 		go func() { time.Sleep(400 * time.Millisecond); cancel() }()
 	}
-	err := Run(ctx, os.Stdin, os.Stdout, flight.Snapshot{Query: "NSZ4366", Callsign: "NSZ4366", Source: "ADSB.fi"}, 30*time.Second,
+	options := RunOptions{}
+	if mode == "modern" || mode == "modern-swedavia" {
+		options = RunOptions{
+			Recorder: &fakeRecorder{status: RecorderStatus{Filename: "NSZ4366.ndjson"}},
+			Web:      &fakeWebLauncher{url: "http://127.0.0.1:4321/s/screenshot-preview/"},
+		}
+	}
+	err := RunWithOptions(ctx, os.Stdin, os.Stdout, flight.Snapshot{Query: "NSZ4366", Callsign: "NSZ4366", Source: "ADSB.fi"}, 30*time.Second,
 		func(ctx context.Context, emit func(flight.Snapshot) error) error {
 			frames := []flight.Snapshot{fixture(time.Now().UTC())}
 			if mode == "calculated" {
 				frames = calculatedFixtures(time.Now().UTC().Add(-time.Minute))
+			}
+			if mode == "modern" {
+				frames = modernFixtures(time.Now().UTC())
+			}
+			if mode == "modern-swedavia" {
+				frames = modernSwedaviaFixtures(time.Now().UTC())
 			}
 			for _, s := range frames {
 				if err := emit(s); err != nil {
@@ -663,7 +1473,7 @@ func TestDashboardTerminalHelper(t *testing.T) {
 			}
 			<-ctx.Done()
 			return ctx.Err()
-		})
+		}, options)
 	if mode == "fatal" {
 		if err == nil || err.Error() != "test provider failure" {
 			t.Fatalf("fatal error lost: %v", err)
@@ -674,5 +1484,419 @@ func TestDashboardTerminalHelper(t *testing.T) {
 		}
 	} else if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRadarResponsiveBoundariesFitAndSwitchMetrics(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	widths := []int{38, 59, 60, 75, 76, 99, 100, 111, 112, 140}
+	heights := []int{24}
+	type sizeCase struct {
+		width, height int
+	}
+	var cases []sizeCase
+	for _, width := range widths {
+		for _, height := range heights {
+			cases = append(cases, sizeCase{width, height})
+		}
+	}
+	for _, height := range []int{12, 14, 18, 21, 22, 24, 32} {
+		cases = append(cases, sizeCase{80, height})
+	}
+	for _, size := range cases {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			m := newModel(fixture(at), 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			m = apply(m, snapshotMsg(fixture(at)))
+			view := ansi.Strip(m.View().Content)
+			lines := strings.Split(view, "\n")
+			if len(lines) > size.height {
+				t.Fatalf("view height %d exceeds %d", len(lines), size.height)
+			}
+			for _, line := range lines {
+				if ansi.StringWidth(line) > size.width {
+					t.Fatalf("line too wide (%d > %d): %q", ansi.StringWidth(line), size.width, line)
+				}
+			}
+			for _, want := range []string{"AEROLATCH", "NSZ4366", "LIVE"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("missing %q:\n%s", want, view)
+				}
+			}
+			for _, want := range []string{"ALTITUDE", "GROUND SPEED", "VERTICAL RATE", "ROUGH TOUCHDOWN"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("view missing %q:\n%s", want, view)
+				}
+			}
+			for _, border := range []string{"╭", "╮", "╰", "╯", "│"} {
+				if strings.Contains(view, border) {
+					t.Errorf("view rendered card border %q:\n%s", border, view)
+				}
+			}
+			hasSplitLabelValue := false
+			hasJoinedLabelValue := false
+			for _, line := range strings.Split(view, "\n") {
+				if strings.Contains(line, "ALTITUDE") && strings.Contains(line, "300 ft") {
+					hasJoinedLabelValue = true
+				}
+				if strings.Contains(line, "ALTITUDE") && !strings.Contains(line, "300 ft") {
+					hasSplitLabelValue = true
+				}
+			}
+			if chooseMetricLayout(size.width, size.height) == metricModeCards {
+				if !hasSplitLabelValue || hasJoinedLabelValue {
+					t.Errorf("card mode did not split label and value rows:\n%s", view)
+				}
+			} else if !hasJoinedLabelValue || hasSplitLabelValue {
+				t.Errorf("row mode did not keep label and value on one row:\n%s", view)
+			}
+			helpView := ansi.Strip(apply(m, tea.KeyPressMsg{Code: '?', Text: "?"}).View().Content)
+			helpLines := strings.Split(helpView, "\n")
+			if len(helpLines) > size.height {
+				t.Fatalf("help height %d exceeds %d", len(helpLines), size.height)
+			}
+			for _, line := range helpLines {
+				if ansi.StringWidth(line) > size.width {
+					t.Fatalf("help overflow (%d > %d): %q", ansi.StringWidth(line), size.width, line)
+				}
+			}
+			fullHelp := ansi.Strip(m.help(size.width - 2))
+			for _, line := range strings.Split(fullHelp, "\n") {
+				if ansi.StringWidth(line) > size.width-2 {
+					t.Fatalf("full help overflow (%d > %d): %q", ansi.StringWidth(line), size.width-2, line)
+				}
+			}
+			for _, want := range []string{"HELP / EVIDENCE DETAILS", "Route: Reference: VCE → ARN", "Aircraft: SE-RTG · B38M", "Position:", "Fix:", "Arrival evidence:"} {
+				if !strings.Contains(fullHelp, want) {
+					t.Errorf("help missing %q:\n%s", want, fullHelp)
+				}
+			}
+		})
+	}
+}
+
+func TestRadarCriticalStatesVisibleWithoutHelp(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	type stateCase struct {
+		name  string
+		model func() model
+		want  []string
+		help  []string
+	}
+	cases := []stateCase{
+		{
+			name: "provider error",
+			model: func() model {
+				s := fixture(at)
+				s.Status, s.Aircraft, s.Error = "retrying", nil, "ADSB.fi: rate limit reached (HTTP 429)"
+				m := newModel(flight.Snapshot{}, 30*time.Second)
+				return apply(m, snapshotMsg(s))
+			},
+			want: []string{"PROVIDER ERROR", "rate limit reached", "RETRYING", "FIX ", "POSITION ", "RECENT EVENTS"},
+			help: []string{"Error: ADSB.fi: rate limit reached (HTTP 429)"},
+		},
+		{
+			name: "stale observation",
+			model: func() model {
+				m := newModel(flight.Snapshot{}, 30*time.Second)
+				m = apply(m, snapshotMsg(fixture(at)))
+				return apply(m, tickMsg(at.Add(100*time.Second)))
+			},
+			want: []string{"STALE", "Last phase: approach", "Last report: AIRBORNE", "FIX ", "POSITION ", "RECENT EVENTS"},
+			help: []string{"Arrival evidence: Last report: AIRBORNE"},
+		},
+		{
+			name: "retained observation",
+			model: func() model {
+				s := fixture(at)
+				observed := s.Aircraft
+				first := at.Add(-10 * time.Second)
+				last := at.Add(-5 * time.Second)
+				s.Status, s.Aircraft = "not_visible", nil
+				s.LastObserved = observed
+				s.Arrival = &flight.ArrivalAssessment{
+					Status: "likely_landed", Historical: true, Reason: "previous surface evidence retained",
+					SurfaceReports: 2, FirstSurfaceAt: &first, LastSurfaceAt: &last,
+				}
+				m := newModel(flight.Snapshot{}, 30*time.Second)
+				return apply(m, snapshotMsg(s))
+			},
+			want: []string{"NOT CURRENT", "NOT VISIBLE", "Last inferred: LIKELY LANDED", "Retained surface: 2 fixes / 5s", "Last surface:", "FIX ", "POSITION "},
+			help: []string{"retained observation", "Surface reports: 2"},
+		},
+		{
+			name: "clock skew",
+			model: func() model {
+				s := fixture(at)
+				future := at.Add(10 * time.Second)
+				s.Aircraft[0].PositionUpdated = &future
+				m := newModel(flight.Snapshot{}, 30*time.Second)
+				return apply(m, snapshotMsg(s))
+			},
+			want: []string{"CLOCK SKEW", "ahead of clock", "FIX ", "POSITION "},
+			help: []string{"Fix: "},
+		},
+	}
+	for _, tc := range cases {
+		for _, size := range [][2]int{{80, 24}, {60, 24}} {
+			t.Run(fmt.Sprintf("%s-%dx%d", tc.name, size[0], size[1]), func(t *testing.T) {
+				m := apply(tc.model(), tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+				view := ansi.Strip(m.View().Content)
+				lines := strings.Split(view, "\n")
+				if len(lines) > size[1] {
+					t.Fatalf("view height %d exceeds %d", len(lines), size[1])
+				}
+				for _, line := range lines {
+					if ansi.StringWidth(line) > size[0] {
+						t.Fatalf("line overflow (%d > %d): %q", ansi.StringWidth(line), size[0], line)
+					}
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(view, want) {
+						t.Errorf("primary view missing %q:\n%s", want, view)
+					}
+				}
+				helpText := ansi.Strip(m.help(size[0] - 2))
+				for _, want := range tc.help {
+					if !strings.Contains(helpText, want) {
+						t.Errorf("help missing %q:\n%s", want, helpText)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRadarMultipleMatchesStayAmbiguousInPrimaryView(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	s := fixture(at)
+	s.Status = "multiple_matches"
+	s.Aircraft = append(s.Aircraft, s.Aircraft[0])
+	s.Aircraft[1].Hex = "abc002"
+	m := newModel(flight.Snapshot{}, 30*time.Second)
+	m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = apply(m, snapshotMsg(s))
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"AMBIGUOUS", "2 matches; no unique aircraft", "ALTITUDE", "FIX ", "POSITION "} {
+		if !strings.Contains(view, want) {
+			t.Errorf("multi-match view missing %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestRadarNarrowHeaderFallbacksPreserveBrandAndState(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	m := newModel(fixture(at), 30*time.Second)
+	m.recording = RecorderStatus{Active: true, Filename: "a-very-long-interactive-recording-name.ndjson"}
+	m = apply(m, tea.WindowSizeMsg{Width: 38, Height: 24})
+	m = apply(m, snapshotMsg(fixture(at)))
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"AEROLATCH", "REC ", "LIVE"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("narrow active recording header missing %q:\n%s", want, view)
+		}
+	}
+	for _, line := range strings.Split(view, "\n") {
+		if ansi.StringWidth(line) > 38 {
+			t.Fatalf("narrow active recording overflow: %q", line)
+		}
+	}
+
+	replay := newModel(fixture(at), 30*time.Second)
+	replay.replay = true
+	replay = apply(replay, tea.WindowSizeMsg{Width: 38, Height: 24})
+	replay = apply(replay, snapshotMsg(fixture(at)))
+	replay = apply(replay, doneMsg{})
+	view = ansi.Strip(replay.View().Content)
+	for _, want := range []string{"AEROLATCH", "REPLAY · STOPPED"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("narrow replay header missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "LIVE") {
+		t.Errorf("narrow replay header advertised LIVE:\n%s", view)
+	}
+	for _, line := range strings.Split(view, "\n") {
+		if ansi.StringWidth(line) > 38 {
+			t.Fatalf("narrow replay overflow: %q", line)
+		}
+	}
+}
+
+func TestTrackCompactContentColumnStaysLeftAlignedAtWideTerminals(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	for _, width := range []int{80, 100, 120, 140} {
+		t.Run(fmt.Sprintf("%d", width), func(t *testing.T) {
+			m := newModel(fixture(at), 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: width, Height: 24})
+			m = apply(m, snapshotMsg(fixture(at)))
+			lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+			for _, line := range lines {
+				if ansi.StringWidth(line) > 79 {
+					t.Fatalf("terminal %d overflowed compact column: %q", width, line)
+				}
+			}
+			if !strings.HasSuffix(strings.TrimRight(lines[0], " "), "● LIVE") {
+				t.Fatalf("status is not aligned to the compact content edge at width %d: %q", width, lines[0])
+			}
+			if strings.Contains(strings.Join(lines, "\n"), "╭") {
+				t.Fatal("track view rendered a card border")
+			}
+		})
+	}
+}
+
+func countBlankLinesBefore(lines []string, index int) int {
+	count := 0
+	for i := index - 1; i >= 0 && strings.TrimSpace(lines[i]) == ""; i-- {
+		count++
+	}
+	return count
+}
+
+func countBlankLinesAfter(lines []string, index int) int {
+	count := 0
+	for i := index + 1; i < len(lines) && strings.TrimSpace(lines[i]) == ""; i++ {
+		count++
+	}
+	return count
+}
+
+func TestMetricGridPaddingAndSpacingAreBalanced(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	cases := []struct {
+		width, height int
+		wantBlanks    int
+		wantMetric    int
+	}{
+		{120, 32, 2, 11}, // tall cards: top/bottom card padding plus gaps above/below grid
+		{80, 24, 1, 7},   // compact cards: side gaps only, no card vertical padding
+		{60, 24, 1, 7},
+		{60, 18, 0, 4}, // condensed rows: no vertical padding or grid gap rows
+		{38, 24, 1, 4},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%dx%d", tc.width, tc.height), func(t *testing.T) {
+			m := newModel(fixture(at), 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
+			m = apply(m, snapshotMsg(fixture(at)))
+			width := trackContentWidth(tc.width)
+			if got := len(m.metricSection(width)); got != tc.wantMetric {
+				t.Fatalf("metric section height = %d, want %d", got, tc.wantMetric)
+			}
+			view := ansi.Strip(m.View().Content)
+			lines := strings.Split(view, "\n")
+			if len(lines) > tc.height {
+				t.Fatalf("view height %d exceeds %d", len(lines), tc.height)
+			}
+			for _, line := range lines {
+				if ansi.StringWidth(line) > tc.width {
+					t.Fatalf("view overflow (%d > %d): %q", ansi.StringWidth(line), tc.width, line)
+				}
+			}
+			firstMetric := -1
+			lastMetricLabel := -1
+			for i, line := range lines {
+				if strings.Contains(line, "ALTITUDE") && firstMetric < 0 {
+					firstMetric = i
+				}
+				if strings.Contains(line, "ROUGH TOUCHDOWN") {
+					lastMetricLabel = i
+				}
+			}
+			if firstMetric < 0 || lastMetricLabel < 0 {
+				t.Fatalf("metric grid missing:\n%s", view)
+			}
+			lastMetricContent := lastMetricLabel
+			for lastMetricContent+1 < len(lines) && strings.TrimSpace(lines[lastMetricContent+1]) != "" {
+				lastMetricContent++
+			}
+			above := countBlankLinesBefore(lines, firstMetric)
+			below := countBlankLinesAfter(lines, lastMetricContent)
+			if above != tc.wantBlanks || below != tc.wantBlanks || above != below {
+				t.Fatalf("grid spacing unbalanced: above=%d below=%d want=%d\n%s", above, below, tc.wantBlanks, view)
+			}
+			if vertical := metricCardsVerticalPadding(tc.height) && chooseMetricLayout(tc.width, tc.height) == metricModeCards; vertical {
+				if tc.height == 32 && above < 2 {
+					t.Fatalf("tall card padding not visible: above=%d below=%d", above, below)
+				}
+			}
+			if chooseMetricLayout(tc.width, tc.height) == metricModeRows && strings.Contains(view, "╭") {
+				t.Fatalf("compact rows rendered card borders:\n%s", view)
+			}
+		})
+	}
+}
+
+func TestMetricCardsEqualHeightWithUnavailableContent(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	s := flight.Snapshot{Query: "EMPTY1", Source: "ADSB.fi", Status: "connecting", CheckedAt: at}
+	m := newModel(s, 30*time.Second)
+	m = apply(m, tea.WindowSizeMsg{Width: 120, Height: 32})
+	for _, width := range []int{34, 38} {
+		cards := m.metricCards(width)
+		if len(cards) != 4 {
+			t.Fatalf("metric cards = %d, want 4", len(cards))
+		}
+		seen := -1
+		for _, card := range cards {
+			h := len(renderMetricCard(m.styles, card, width, m.height >= 28))
+			if seen == -1 {
+				seen = h
+			} else if h != seen {
+				t.Fatalf("card %q height = %d, want %d", card.Label, h, seen)
+			}
+		}
+		if seen != 5 {
+			t.Fatalf("tall unavailable cards height = %d, want 5", seen)
+		}
+	}
+}
+
+func TestCompact60x18PreservesBorderlessRowsAndCriticalInformation(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	m := newModel(fixture(at), 30*time.Second)
+	m = apply(m, tea.WindowSizeMsg{Width: 60, Height: 18})
+	m = apply(m, snapshotMsg(fixture(at)))
+	if chooseMetricLayout(60, 18) != metricModeRows || metricCardsVerticalPadding(18) {
+		t.Fatal("60x18 must use compact borderless metric rows without tall card padding")
+	}
+	view := ansi.Strip(m.View().Content)
+	lines := strings.Split(view, "\n")
+	if len(lines) > 18 {
+		t.Fatalf("60x18 view height %d exceeds 18", len(lines))
+	}
+	for _, line := range lines {
+		if ansi.StringWidth(line) > 60 {
+			t.Fatalf("60x18 overflow: %q", line)
+		}
+	}
+	for _, want := range []string{"ALTITUDE  300 ft", "GROUND SPEED  125 kt", "VERTICAL RATE  -640 ft/min", "ROUGH TOUCHDOWN  ~21:11 UTC  2.7 nm · straight line", "FIX 1s", "ARRIVAL Airborne · Phase: approach · Airport active", "RECENT EVENTS", "[q] Quit"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("60x18 view missing %q:\n%s", want, view)
+		}
+	}
+	for _, forbidden := range []string{"╭", "╮", "╰", "╯", "│", "[1–"} {
+		if strings.Contains(view, forbidden) {
+			t.Errorf("60x18 view contained %q unexpectedly:\n%s", forbidden, view)
+		}
+	}
+	firstMetric, lastMetric := -1, -1
+	for i, line := range lines {
+		if strings.Contains(line, "ALTITUDE") {
+			firstMetric = i
+		}
+		if strings.Contains(line, "ROUGH TOUCHDOWN") {
+			lastMetric = i
+		}
+	}
+	if firstMetric < 0 || lastMetric < firstMetric {
+		t.Fatalf("compact metric rows missing:\n%s", view)
+	}
+	if firstMetric > 0 && strings.TrimSpace(lines[firstMetric-1]) == "" {
+		t.Fatalf("compact 60x18 has extra spacing above metrics:\n%s", view)
+	}
+	if lastMetric+1 < len(lines) && strings.TrimSpace(lines[lastMetric+1]) == "" {
+		t.Fatalf("compact 60x18 has extra spacing below metrics:\n%s", view)
 	}
 }

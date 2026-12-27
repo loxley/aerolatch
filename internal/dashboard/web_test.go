@@ -129,7 +129,7 @@ func TestTrackWebKeyLaunchEventsDedupFailureAndFinishedNoOp(t *testing.T) {
 	m.web = launcher
 	m = apply(m, tea.WindowSizeMsg{Width: 100, Height: 30})
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "w web") {
+	if !strings.Contains(view, "[w] Web") {
 		t.Fatalf("web launcher view missing w key:\n%s", view)
 	}
 	help := ansi.Strip(m.help(98))
@@ -226,7 +226,7 @@ func TestTrackWebKeyLaunchEventsDedupFailureAndFinishedNoOp(t *testing.T) {
 	if callsAfter, _ := launcher.counts(); callsAfter != callsBefore {
 		t.Fatalf("finished w invoked Launch: %d -> %d", callsBefore, callsAfter)
 	}
-	if strings.Contains(ansi.Strip(m.View().Content), "w web") || strings.Contains(ansi.Strip(m.help(98)), "Open live browser view") {
+	if strings.Contains(ansi.Strip(m.View().Content), "[w] Web") || strings.Contains(ansi.Strip(m.help(98)), "Open live browser view") {
 		t.Fatal("finished web model advertised w key")
 	}
 }
@@ -287,7 +287,7 @@ func TestTrackWebKeyNilLauncherAndNearbyListAbsent(t *testing.T) {
 	if cmd != nil || len(m.events) != before {
 		t.Fatalf("nil launcher handled w: cmd=%v events=%+v", cmd != nil, m.events)
 	}
-	if strings.Contains(ansi.Strip(m.View().Content), "w web") ||
+	if strings.Contains(ansi.Strip(m.View().Content), "[w] Web") ||
 		strings.Contains(ansi.Strip(m.help(98)), "Open live browser view") {
 		t.Fatal("nil launcher advertised web controls")
 	}
@@ -297,7 +297,7 @@ func TestTrackWebKeyNilLauncherAndNearbyListAbsent(t *testing.T) {
 	nm = updateNearby(nm, tea.WindowSizeMsg{Width: 100, Height: 30})
 	nearbyView := ansi.Strip(nm.View().Content)
 	nearbyHelp := ansi.Strip(updateNearby(nm, tea.KeyPressMsg{Code: '?', Text: "?"}).View().Content)
-	if strings.Contains(nearbyView, "w web") || strings.Contains(nearbyHelp, "w web") || strings.Contains(nearbyHelp, "Open live browser view") {
+	if strings.Contains(nearbyView, "[w] Web") || strings.Contains(nearbyHelp, "[w] Web") || strings.Contains(nearbyHelp, "Open live browser view") {
 		t.Fatal("nearby list advertised detail web key")
 	}
 }
@@ -329,7 +329,7 @@ func TestNearbyDetailWebFactoryLifecycleAndVisibility(t *testing.T) {
 	if factoryCalls != 0 {
 		t.Fatalf("nearby list created detail web launcher: %d", factoryCalls)
 	}
-	if strings.Contains(ansi.Strip(m.View().Content), "w web") {
+	if strings.Contains(ansi.Strip(m.View().Content), "[w] Web") {
 		t.Fatal("nearby list view advertised w")
 	}
 	update(webKey())
@@ -346,7 +346,7 @@ func TestNearbyDetailWebFactoryLifecycleAndVisibility(t *testing.T) {
 	}
 	detailView := ansi.Strip(m.View().Content)
 	detailHelp := ansi.Strip(m.detail.help(98))
-	if !strings.Contains(detailView, "w web") || !strings.Contains(detailHelp, "Open live browser view") {
+	if !strings.Contains(detailView, "[w] Web") || !strings.Contains(detailHelp, "Open live browser view") {
 		t.Fatalf("detail missing web controls:\n%s\n%s", detailView, detailHelp)
 	}
 	cmd := update(webKey())
@@ -366,7 +366,7 @@ func TestNearbyDetailWebFactoryLifecycleAndVisibility(t *testing.T) {
 	if _, closes := launchers[0].counts(); closes != 1 {
 		t.Fatalf("old detail web closes = %d, want 1", closes)
 	}
-	if strings.Contains(ansi.Strip(m.View().Content), "w web") {
+	if strings.Contains(ansi.Strip(m.View().Content), "[w] Web") {
 		t.Fatal("nearby list retained w after detail exit")
 	}
 
@@ -392,7 +392,7 @@ func TestNearbyDetailWebFactoryLifecycleAndVisibility(t *testing.T) {
 	if _, closes := launchers[1].counts(); closes != 1 {
 		t.Fatalf("fatal detail web closes = %d, want 1", closes)
 	}
-	if strings.Contains(ansi.Strip(m.View().Content), "w web") {
+	if strings.Contains(ansi.Strip(m.View().Content), "[w] Web") {
 		t.Fatal("finished detail advertised w")
 	}
 
@@ -686,7 +686,7 @@ func TestNearbyDetailWebCloseDoesNotBlockUpdate(t *testing.T) {
 			next, _ := tc.apply(t, m, generation)
 			m = next
 			waitWebChannel(t, launcher.closeStarted, "blocking detail web close start")
-			if view := ansi.Strip(m.View().Content); strings.Contains(view, "w web") {
+			if view := ansi.Strip(m.View().Content); strings.Contains(view, "[w] Web") {
 				t.Fatal("detached detail still advertised w")
 			}
 			if _, closes := launcher.counts(); closes != 1 {
@@ -749,7 +749,7 @@ func TestNearbyDetailWebStaleCloseDoesNotClearNewDetail(t *testing.T) {
 	if !m.detailMode || m.detailWeb != second || m.detail.web != second || created != 2 {
 		t.Fatalf("new detail did not attach fresh launcher: created=%d web=%v", created, m.detailWeb)
 	}
-	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "w web") {
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "[w] Web") {
 		t.Fatalf("new detail lost w while old close blocked:\n%s", view)
 	}
 	close(first.closeRelease)

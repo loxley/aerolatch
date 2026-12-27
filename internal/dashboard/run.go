@@ -54,6 +54,8 @@ func run(ctx context.Context, input io.Reader, output io.Writer, initial flight.
 	defer cancel()
 	m := newModel(initial, interval)
 	m.quitOnDone = quitWhenDone
+	// Replay is the only finite run mode and must never present as LIVE.
+	m.replay = quitWhenDone
 	m.recorder = recorder
 	m.web = web
 	if recorder != nil {

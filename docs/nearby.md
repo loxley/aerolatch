@@ -194,9 +194,11 @@ detail cancels and joins airport work; cancelled requests are not cached as
 failures for later selections. A changed route/flight context discards the old
 airport selection and ignores cancelled responses.
 
-The arrival panel shows **Airport: LANDED (Swedavia)** and actual/estimated times
-separately from **Inferred: POSSIBLE LANDING/LIKELY LANDED/UNKNOWN**. An airport
-arrival never fabricates a position, a surface fix, or corroborating ADS-B evidence.
+The primary view shows **Airport: LANDED (Swedavia)** and board-direction
+scheduled/actual times separately from **Inferred: POSSIBLE LANDING/LIKELY
+LANDED/UNKNOWN**; a current matched Swedavia departure/arrival header also lists
+terminal and gate when available. An airport arrival never fabricates a position,
+a surface fix, or corroborating ADS-B evidence.
 A fresh matched airport route supplies dated destination provenance to the shared
 tracker, and reported terminal/diversion states use its existing inference rules.
 

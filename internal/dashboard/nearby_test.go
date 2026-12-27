@@ -316,7 +316,7 @@ func TestSelectedObservationIsVisibleWithoutInventingFreshData(t *testing.T) {
 		t.Fatal("seed timestamp was refreshed")
 	}
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"SAS123", "last known", "8400 ft", "NOT CURRENT", "CONNECTING"} {
+	for _, want := range []string{"SAS123", "last known", "8,400 ft", "NOT CURRENT", "CONNECTING"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("initial detail missing %q: %s", want, view)
 		}
