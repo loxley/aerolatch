@@ -1019,3 +1019,224 @@ func TestNearbyDetailWebPublicationEscCloseAndNewSession(t *testing.T) {
 		t.Fatal("quit did not close second detail web server")
 	}
 }
+
+func TestNearbyDetailWebSlotRemovesClosedAndFinalizeCleansUnstarted(t *testing.T) {
+	originalServer := newTrackLiveServer
+	t.Cleanup(func() { newTrackLiveServer = originalServer })
+	originalOpener := openTrackLiveBrowser
+	t.Cleanup(func() { openTrackLiveBrowser = originalOpener })
+	openTrackLiveBrowser = func(context.Context, string) error { return nil }
+
+	type serverRecord struct {
+		server  *fakeLiveBrowserServer
+		started chan struct{}
+		stopped chan struct{}
+	}
+	var mu sync.Mutex
+	var records []*serverRecord
+	newTrackLiveServer = func(trackweb.LiveOptions) (liveBrowserServer, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		index := len(records) + 1
+		rec := &serverRecord{started: make(chan struct{}), stopped: make(chan struct{})}
+		rec.server = &fakeLiveBrowserServer{
+			url: fmt.Sprintf("http://127.0.0.1:%d/s/slot-close-%d/", 4700+index, index),
+			serve: func(ctx context.Context) error {
+				close(rec.started)
+				<-ctx.Done()
+				close(rec.stopped)
+				return nil
+			},
+		}
+		records = append(records, rec)
+		return rec.server, nil
+	}
+	observed := time.Now().UTC()
+	lat, lon := 59.6, 18.0
+	selection := func(hex string) flight.Selection {
+		return flight.Selection{
+			Aircraft:   flight.Aircraft{Hex: hex, Callsign: "TEST123", Latitude: &lat, Longitude: &lon},
+			ObservedAt: observed,
+		}
+	}
+	slot := &nearbyDetailWebSlot{}
+	factory := newNearbyDetailWebFactory(context.Background(), "ADSB.fi", 10*time.Second, 6*time.Second, slot)
+	first, ok := factory(selection("abc001")).(*liveWebController)
+	if !ok || first == nil || slot.current() != first {
+		t.Fatalf("first factory launcher = %T current=%v", first, slot.current())
+	}
+	first.Publish(controllerSnapshot(time.Now().UTC(), 59.6, 18.0))
+	mu.Lock()
+	if len(records) != 1 {
+		mu.Unlock()
+		t.Fatalf("started detail server count = %d, want 1", len(records))
+	}
+	rec := records[0]
+	mu.Unlock()
+	waitTestSignal(t, rec.started, "slot detail server start")
+
+	first.Close()
+	select {
+	case <-rec.stopped:
+	default:
+		t.Fatal("Close returned before detail server stopped")
+	}
+	if slot.current() != nil {
+		t.Fatal("closed controller remained current in slot")
+	}
+	slot.mu.Lock()
+	retained := len(slot.controllers)
+	slot.mu.Unlock()
+	if retained != 0 {
+		t.Fatalf("closed controller retained in slot: %d", retained)
+	}
+	if _, closes := rec.server.counts(); closes != 1 {
+		t.Fatalf("started detail server closes = %d, want 1", closes)
+	}
+	first.Close()
+
+	// Controllers created but never started remain tracked until closed or finalize.
+	second, ok := factory(selection("abc002")).(*liveWebController)
+	if !ok || second == nil || slot.current() != second {
+		t.Fatalf("second factory launcher = %T current=%v", second, slot.current())
+	}
+	third, ok := factory(selection("abc003")).(*liveWebController)
+	if !ok || third == nil || third == second || slot.current() != third {
+		t.Fatalf("third factory launcher = %T current=%v", third, slot.current())
+	}
+	second.Close()
+	if slot.current() != third {
+		t.Fatalf("closing an older controller cleared current: %v", slot.current())
+	}
+	slot.mu.Lock()
+	if len(slot.controllers) != 1 || slot.controllers[0] != third {
+		slot.mu.Unlock()
+		t.Fatal("closed older controller retained or wrong controller removed")
+	}
+	slot.mu.Unlock()
+	slot.finalize()
+	if slot.current() != nil {
+		t.Fatal("finalized slot retained current controller")
+	}
+	slot.mu.Lock()
+	retained = len(slot.controllers)
+	slot.mu.Unlock()
+	if retained != 0 {
+		t.Fatalf("finalized slot retained controllers: %d", retained)
+	}
+	if url, err := third.Launch(); url != "" || err == nil {
+		t.Fatalf("finalized unstarted controller Launch = %q, %v", url, err)
+	}
+	if url, err := second.Launch(); url != "" || err == nil {
+		t.Fatalf("closed unstarted controller Launch = %q, %v", url, err)
+	}
+	mu.Lock()
+	after := len(records)
+	mu.Unlock()
+	if after != 1 {
+		t.Fatalf("finalize/Launch created %d servers, want 1", after)
+	}
+	if _, closes := rec.server.counts(); closes != 1 {
+		t.Fatalf("slot finalize reclosed removed server: %d", closes)
+	}
+	slot.finalize()
+	slot.add(nil)
+	slot.remove(nil)
+}
+
+func TestNearbyDetailWebSlotConcurrentCloseAndFinalize(t *testing.T) {
+	originalServer := newTrackLiveServer
+	t.Cleanup(func() { newTrackLiveServer = originalServer })
+	originalOpener := openTrackLiveBrowser
+	t.Cleanup(func() { openTrackLiveBrowser = originalOpener })
+	openTrackLiveBrowser = func(context.Context, string) error { return nil }
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	server := &fakeLiveBrowserServer{
+		url: "http://127.0.0.1:4710/s/slot-concurrent/",
+		serve: func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			close(stopped)
+			return nil
+		},
+	}
+	newTrackLiveServer = func(trackweb.LiveOptions) (liveBrowserServer, error) { return server, nil }
+	observed := time.Now().UTC()
+	lat, lon := 59.6, 18.0
+	slot := &nearbyDetailWebSlot{}
+	factory := newNearbyDetailWebFactory(context.Background(), "ADSB.fi", 10*time.Second, 6*time.Second, slot)
+	controller, ok := factory(flight.Selection{Aircraft: flight.Aircraft{Hex: "abc001", Callsign: "TEST123", Latitude: &lat, Longitude: &lon}, ObservedAt: observed}).(*liveWebController)
+	if !ok || controller == nil {
+		t.Fatalf("factory launcher = %T", controller)
+	}
+	controller.Publish(controllerSnapshot(time.Now().UTC(), 59.6, 18.0))
+	waitTestSignal(t, started, "concurrent slot server start")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			controller.Close()
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		slot.finalize()
+	}()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("concurrent Close/finalize deadlocked")
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("concurrent Close returned before server stopped")
+	}
+	if _, closes := server.counts(); closes != 1 {
+		t.Fatalf("concurrent close closed server %d times, want 1", closes)
+	}
+	if slot.current() != nil {
+		t.Fatal("slot retained controller after concurrent Close/finalize")
+	}
+	slot.mu.Lock()
+	retained := len(slot.controllers)
+	slot.mu.Unlock()
+	if retained != 0 {
+		t.Fatalf("slot retained %d controllers after concurrent Close/finalize", retained)
+	}
+	if url, err := controller.Launch(); url != "" || err == nil {
+		t.Fatalf("concurrently closed controller Launch = %q, %v", url, err)
+	}
+
+	// The close-completion hook runs once even under concurrent and repeated Close.
+	hooked := newLiveWebController(context.Background(), trackweb.LiveOptions{Query: "abc001", Provider: "ADSB.fi", Interval: time.Second, Timeout: time.Second})
+	hooked.setOnClose(nil)
+	hookCalls := make(chan struct{}, 8)
+	hooked.setOnClose(func() { hookCalls <- struct{}{} })
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hooked.Close()
+		}()
+	}
+	wg.Wait()
+	hooked.Close()
+	if len(hookCalls) != 1 {
+		t.Fatalf("close hook calls = %d, want 1", len(hookCalls))
+	}
+	late := make(chan struct{}, 1)
+	hooked.setOnClose(func() { late <- struct{}{} })
+	if len(late) != 1 {
+		t.Fatal("hook registered after Close did not run")
+	}
+}

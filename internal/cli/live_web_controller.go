@@ -27,6 +27,7 @@ type liveWebController struct {
 	lastURL        string
 	closed         bool
 	closeDone      chan struct{}
+	onClose        func()
 	activeOpens    map[chan struct{}]struct{}
 }
 
@@ -97,6 +98,26 @@ func (c *liveWebController) Launch() (string, error) {
 	return url, nil
 }
 
+// setOnClose registers a one-shot callback run when Close completes cleanup.
+// A hook registered after Close started runs once closeDone is closed.
+func (c *liveWebController) setOnClose(hook func()) {
+	if hook == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.closed {
+		done := c.closeDone
+		c.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+		hook()
+		return
+	}
+	c.onClose = hook
+	c.mu.Unlock()
+}
+
 // Close cancels the opener and server, waits for bounded opener cleanup and
 // graceful server shutdown/closed SSE delivery, and is idempotent.
 func (c *liveWebController) Close() {
@@ -120,6 +141,8 @@ func (c *liveWebController) Close() {
 		active = append(active, done)
 	}
 	closeDone := c.closeDone
+	onClose := c.onClose
+	c.onClose = nil
 	c.mu.Unlock()
 
 	if serveDone != nil {
@@ -136,6 +159,9 @@ func (c *liveWebController) Close() {
 				break waitOpeners
 			}
 		}
+	}
+	if onClose != nil {
+		onClose()
 	}
 	close(closeDone)
 }
@@ -193,10 +219,34 @@ type nearbyDetailWebSlot struct {
 }
 
 func (s *nearbyDetailWebSlot) add(controller *liveWebController) {
+	if controller == nil {
+		return
+	}
 	s.mu.Lock()
 	s.controllers = append(s.controllers, controller)
 	s.latest = controller
 	s.mu.Unlock()
+	controller.setOnClose(func() { s.remove(controller) })
+}
+
+func (s *nearbyDetailWebSlot) remove(controller *liveWebController) {
+	if controller == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, existing := range s.controllers {
+		if existing != controller {
+			continue
+		}
+		copy(s.controllers[i:], s.controllers[i+1:])
+		s.controllers[len(s.controllers)-1] = nil
+		s.controllers = s.controllers[:len(s.controllers)-1]
+		break
+	}
+	if s.latest == controller {
+		s.latest = nil
+	}
 }
 
 func (s *nearbyDetailWebSlot) current() *liveWebController {

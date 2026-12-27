@@ -929,3 +929,150 @@ func TestWebCloseTrackerNilAndErrorCloser(t *testing.T) {
 		t.Fatalf("error-closer Close calls = %d, want 1", count)
 	}
 }
+
+func TestTrackWebStaleLaunchSessionIgnored(t *testing.T) {
+	at := time.Now().UTC()
+	launcher := &fakeWebLauncher{url: "http://127.0.0.1:4321/s/current/"}
+	m := newModel(fixture(at), 30*time.Second)
+	m.web = launcher
+	updated, cmd := m.Update(webKey())
+	m = updated.(model)
+	if cmd == nil {
+		t.Fatal("w returned no launch command")
+	}
+
+	staleSuccess := webLaunchMsg{session: newWebSessionID(), url: "http://127.0.0.1:4321/s/stale/"}
+	m = apply(m, staleSuccess)
+	if m.webURL != "" || len(m.events) != 0 {
+		t.Fatalf("stale success changed track state: url=%q events=%+v", m.webURL, m.events)
+	}
+	staleWarning := webLaunchMsg{session: newWebSessionID(), err: errors.New("stale opener warning")}
+	m = apply(m, staleWarning)
+	if m.webURL != "" || len(m.events) != 0 {
+		t.Fatalf("stale warning changed track state: url=%q events=%+v", m.webURL, m.events)
+	}
+
+	m = apply(m, executeWebCommand(t, cmd))
+	if m.webURL != launcher.url || countEventPrefix(m, "Web view: "+launcher.url) != 1 {
+		t.Fatalf("same-session result not accepted: url=%q events=%+v", m.webURL, m.events)
+	}
+	events := len(m.events)
+	m = apply(m, staleSuccess)
+	m = apply(m, staleWarning)
+	if m.webURL != launcher.url || len(m.events) != events ||
+		countEventPrefix(m, "Web view: "+launcher.url) != 1 {
+		t.Fatalf("stale results changed accepted session: url=%q events=%+v", m.webURL, m.events)
+	}
+}
+
+func TestNearbyDetailStaleWebLaunchResultsIgnored(t *testing.T) {
+	cases := []struct {
+		name string
+		url  string
+		err  error
+	}{
+		{name: "success", url: "http://127.0.0.1:5999/s/retired/"},
+		{name: "server warning", err: errors.New("retired server warning")},
+		{name: "opener warning", url: "http://127.0.0.1:5998/s/retired-opener/", err: errors.New("retired opener warning")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			nearby := nearbyFixture(now)
+			first := &fakeWebLauncher{url: tc.url, err: tc.err}
+			second := &fakeWebLauncher{url: "http://127.0.0.1:5502/s/current/"}
+			created := 0
+			m := browserModel{
+				nearby: newNearbyModel(nearby, 10*time.Second), initial: nearby, interval: 10 * time.Second,
+				generation: 1, transition: func(browserRequest) tea.Cmd { return nil },
+				newDetailWeb: func(flight.Selection) WebLauncher {
+					created++
+					if created == 1 {
+						return first
+					}
+					return second
+				},
+			}
+			update := func(msg tea.Msg) tea.Cmd {
+				next, cmd := m.Update(msg)
+				m = next.(browserModel)
+				return cmd
+			}
+			update(browserData{generation: 1, snapshot: nearby})
+			update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			if !m.detailMode || created != 1 {
+				t.Fatalf("first detail setup failed: mode=%v created=%d", m.detailMode, created)
+			}
+			cmd := update(webKey())
+			if cmd == nil {
+				t.Fatal("detail w returned no launch command")
+			}
+			stale := executeWebCommand(t, cmd)
+			if _, ok := stale.(webLaunchMsg); !ok {
+				t.Fatalf("detail w command result = %T", stale)
+			}
+
+			// A stale result arriving in the nearby list is ignored.
+			update(tea.KeyPressMsg{Code: tea.KeyEsc})
+			if m.detailMode || m.detailWeb != nil || m.detail.web != nil {
+				t.Fatalf("Esc did not detach first detail web state: mode=%v web=%v", m.detailMode, m.detailWeb)
+			}
+			detailEvents := len(m.detail.events)
+			nearbyView := ansi.Strip(m.View().Content)
+			update(stale)
+			if got := ansi.Strip(m.View().Content); got != nearbyView {
+				t.Fatalf("stale web result changed nearby list:\n%s\n%s", nearbyView, got)
+			}
+			if len(m.detail.events) != detailEvents || m.detail.webURL != "" {
+				t.Fatalf("stale result changed retired detail: events=%+v url=%q", m.detail.events, m.detail.webURL)
+			}
+
+			// A stale result arriving after a new detail attaches is also ignored.
+			update(browserData{generation: m.generation, snapshot: nearby})
+			update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			if !m.detailMode || created != 2 || m.detailWeb != second || m.detail.web != second {
+				t.Fatalf("new detail setup failed: mode=%v created=%d web=%v", m.detailMode, created, m.detailWeb)
+			}
+			detailEvents = len(m.detail.events)
+			detailView := ansi.Strip(m.View().Content)
+			update(stale)
+			if got := ansi.Strip(m.View().Content); got != detailView {
+				t.Fatalf("stale web result changed new detail:\n%s\n%s", detailView, got)
+			}
+			if len(m.detail.events) != detailEvents || m.detail.webURL != "" ||
+				m.detailWeb != second || m.detail.web != second {
+				t.Fatalf("stale result changed new detail state: events=%+v url=%q web=%v", m.detail.events, m.detail.webURL, m.detail.web)
+			}
+			for _, item := range m.detail.events {
+				if tc.url != "" && strings.Contains(item.text, tc.url) {
+					t.Fatalf("stale web URL appeared in new detail events: %+v", m.detail.events)
+				}
+				if tc.err != nil && strings.Contains(item.text, tc.err.Error()) {
+					t.Fatalf("stale web warning appeared in new detail events: %+v", m.detail.events)
+				}
+			}
+
+			// Same-session results for the new detail remain accepted.
+			freshCmd := update(webKey())
+			if freshCmd == nil {
+				t.Fatal("new detail w returned no launch command")
+			}
+			update(executeWebCommand(t, freshCmd))
+			if m.detail.webURL != second.url || countEventPrefix(m.detail, "Web view: "+second.url) != 1 {
+				t.Fatalf("fresh detail result not accepted: url=%q events=%+v", m.detail.webURL, m.detail.events)
+			}
+			if tc.url != "" && countEventPrefix(m.detail, "Web view: "+tc.url) != 0 {
+				t.Fatalf("stale URL event appeared: %+v", m.detail.events)
+			}
+			if tc.err != nil {
+				for _, item := range m.detail.events {
+					if strings.Contains(item.text, tc.err.Error()) {
+						t.Fatalf("stale warning appeared: %+v", m.detail.events)
+					}
+				}
+			}
+			update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+			waitWebTracker(m)
+		})
+	}
+}

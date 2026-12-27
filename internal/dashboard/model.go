@@ -40,6 +40,7 @@ type model struct {
 	recording                    RecorderStatus
 	recordError                  error
 	web                          WebLauncher
+	webSession                   webSessionID
 	webURL                       string
 }
 
@@ -49,7 +50,7 @@ func newModel(initial flight.Snapshot, interval time.Duration) model {
 
 func newModelWithPalette(initial flight.Snapshot, interval time.Duration, styles palette) model {
 	return model{snapshot: initial, interval: interval, now: time.Now().UTC(),
-		width: 80, height: 24, liveDotOn: true, styles: styles}
+		width: 80, height: 24, liveDotOn: true, styles: styles, webSession: newWebSessionID()}
 }
 
 func tick() tea.Cmd {
@@ -78,7 +79,7 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "w":
 			if m.webEnabled() {
-				return m, launchWebCommand(m.web)
+				return m, launchWebCommand(m.webSession, m.web)
 			}
 		case "?":
 			m.showHelp = !m.showHelp
@@ -111,7 +112,7 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 	case webLaunchMsg:
-		if m.finished {
+		if m.finished || m.web == nil || msg.session != m.webSession {
 			return m, nil
 		}
 		if msg.url != "" && msg.url != m.webURL {
