@@ -8,10 +8,10 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 A small Go CLI for tracking a live flight by passenger flight number, callsign,
-aircraft hex address, or registration. Uses
-free public APIs; live tracking requires no API key. Optional Swedavia airport
-schedules and reported status use a free subscription key. This is an independent
-project, not an official Flightradar24 client.
+aircraft hex address, or registration. Uses free public APIs; live tracking
+works without an API key. An optional ADSB.lol key is sent only to ADSB.lol, and
+optional Swedavia airport schedules and reported status use a free subscription
+key. This is an independent project, not an official Flightradar24 client.
 
 ![Aerolatch terminal dashboard showing live flight tracking](aerolatch-tui.png)
 
@@ -101,6 +101,11 @@ Alternatively, run directly with `go run . track D85373` or install with
 # Loopback-only live browser view; capability URL is printed to stderr only.
 ./aerolatch track D85373 --web
 ./aerolatch track D85373 --web --no-open --record flight.ndjson
+
+# Optional ADSB.lol API key (sent only to api.adsb.lol as x-api-key).
+export ADSB_LOL_API_KEY='your-adsb-lol-api-key'
+./aerolatch track D85373 --provider adsb.lol
+./aerolatch nearby --lat 59.33 --lon 18.07 --provider adsb.lol --once
 
 # Optional Swedavia airport boards and dated tracking (SWEDAVIA_API_KEY).
 ./aerolatch departures ARN --date 2026-10-21
@@ -258,7 +263,8 @@ terminal stdin and stdout; `--speed` is valid only with `--tui`, defaults to
 the monitor from recorded observations only when it is supplied, nearby
 `--summary` always computes it internally, and track replay has no monitor
 recomputation. Replay itself performs no network access and never reads
-`SWEDAVIA_API_KEY`. Recordings refuse to overwrite existing files. Ctrl+C closes
+`SWEDAVIA_API_KEY` or `ADSB_LOL_API_KEY`. Recordings refuse to overwrite
+existing files. Ctrl+C closes
 a recording cleanly; a fatal run error is marked incomplete. See
 [recording and replay](docs/recording.md) for both formats, closure semantics,
 time behaviour, privacy, and limitations.
@@ -336,11 +342,24 @@ before any network request.
 | `adsb.lol` | `https://api.adsb.lol` |
 | `adsb.fi` | `https://opendata.adsb.fi/api` |
 
-Both providers' public callsign, hex, and registration endpoints work without an API key and provide compatible
-data for position tracking, touchdown estimates, and likely-landed detection.
+Both providers' public callsign, hex, and registration endpoints work without an
+API key and provide compatible data for position tracking, touchdown estimates,
+and likely-landed detection. ADSB.lol also accepts an optional API key. Set
+`ADSB_LOL_API_KEY` (for example,
+`export ADSB_LOL_API_KEY='your-adsb-lol-api-key'`) to send the trimmed key in
+the `x-api-key` HTTP header on `track` and `nearby` requests to `api.adsb.lol`
+only. The key is optional: unset or blank leaves requests unkeyed, and it is
+never sent to ADSB.fi, adsbdb, Swedavia, geocoding, or other services, or
+placed in URLs, JSON, logs, errors, or recordings. Keyed ADSB.lol requests do
+not follow HTTP redirects, so redirect responses fail safely without forwarding
+the key. `replay`, `--help`, and `--version` do not use it. Never commit or
+share the key. Existing rate-limit handling is unchanged: shared or free
+capacity can return HTTP 429, continuous mode backs off and honors `Retry-After`,
+and `--once` does not retry.
 Coverage and availability can differ. Flight-number resolution uses a matched
-Swedavia record when available, otherwise adsbdb; airport geometry uses OurAirports. Terminal attribution,
-JSON `source`, and live-feed errors identify the selected provider.
+Swedavia record when available, otherwise adsbdb; airport geometry uses
+OurAirports. Terminal attribution, JSON `source`, and live-feed errors identify
+the selected provider.
 
 ADSB.fi permits personal, non-commercial use, requires attribution with a link to
 its home page, and limits public endpoints to one request per second. The CLI's

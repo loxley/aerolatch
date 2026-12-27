@@ -43,16 +43,21 @@ func RetryAfter(err error) time.Duration {
 }
 
 func getJSON(ctx context.Context, client *http.Client, endpoint, service string, target any) error {
-	return getJSONLimit(ctx, client, endpoint, service, target, 2<<20)
+	return getJSONLimit(ctx, client, endpoint, service, target, 2<<20, nil)
 }
 
-func getJSONLimit(ctx context.Context, client *http.Client, endpoint, service string, target any, limit int64) error {
+func getJSONLimit(ctx context.Context, client *http.Client, endpoint, service string, target any, limit int64, headers http.Header) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "aerolatch-cli/0.1")
+	for name, values := range headers {
+		for _, value := range values {
+			req.Header.Add(name, value)
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("%s: %w", service, err)

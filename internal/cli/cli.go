@@ -66,7 +66,8 @@ displayed snapshot independently of live history truncation. Sharing the URL or
 token grants live access while the command runs; optional OpenFreeMap basemap
 tile requests are opt-in and external.
 
-Free live data: adsbdb, ADSB.lol or ADSB.fi. Optional airport data: SWEDAVIA_API_KEY.
+Free live data: adsbdb, ADSB.lol or ADSB.fi. Optional provider key: ADSB_LOL_API_KEY.
+Optional airport data: SWEDAVIA_API_KEY.
 Route mappings are reference data; codeshares and operational callsigns may differ.
 No live match does not confirm landing or cancellation.
 `
@@ -219,7 +220,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		return errors.New("--destination must be a 3-letter IATA or 4-letter ICAO airport code")
 	}
 	client := &http.Client{Timeout: *timeout}
-	live, err := provider.NewLive(*providerFlag, client)
+	live, err := newLiveProvider(*providerFlag, client)
 	if err != nil {
 		return err
 	}
@@ -360,6 +361,16 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 
 func normalize(value string) string {
 	return strings.ToUpper(strings.Join(strings.Fields(value), ""))
+}
+
+func newLiveProvider(name string, client *http.Client) (provider.Live, error) {
+	var options []provider.LiveOption
+	if strings.EqualFold(strings.TrimSpace(name), "adsb.lol") {
+		if key := strings.TrimSpace(os.Getenv("ADSB_LOL_API_KEY")); key != "" {
+			options = append(options, provider.WithLiveAPIKey(key))
+		}
+	}
+	return provider.NewLive(name, client, options...)
 }
 
 // trackTUIWebEmit orders explicit --record writes before live web publication

@@ -99,7 +99,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 		return errors.New("--tui requires interactive terminal input and output")
 	}
 	client := &http.Client{Timeout: *timeout}
-	live, err := provider.NewLive(*providerName, client)
+	live, err := newLiveProvider(*providerName, client)
 	if err != nil {
 		return err
 	}

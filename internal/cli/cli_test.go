@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +19,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Unit tests never spend a developer's real airport API quota. Tests for
-	// Swedavia explicitly opt in with a dummy key and a mocked transport.
+	// Unit tests never use a developer's real provider credentials. Tests for
+	// keyed requests explicitly opt in with dummy keys and mocked transports.
 	os.Unsetenv("SWEDAVIA_API_KEY")
+	os.Unsetenv("ADSB_LOL_API_KEY")
 	os.Exit(m.Run())
 }
 
@@ -731,5 +733,139 @@ func TestRenderUnknownValuesAndLastObservation(t *testing.T) {
 		if !strings.Contains(out.String(), expected) {
 			t.Errorf("output missing %q:\n%s", expected, &out)
 		}
+	}
+}
+
+func TestTrackForwardsADSBLOLLAPIKeyOnlyForADSBLOLL(t *testing.T) {
+	const dummyKey = "unit-test-key"
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	cases := []struct {
+		name, env, provider, host, path, wantKey string
+	}{
+		{"lol trimmed key", " \t" + dummyKey + " \n", "adsb.lol", "api.adsb.lol", "/v2/callsign/RYR9UJ", dummyKey},
+		{"lol blank key", " \t\n ", "adsb.lol", "api.adsb.lol", "/v2/callsign/RYR9UJ", ""},
+		{"fi ignores configured key", " \t" + dummyKey + " \n", "adsb.fi", "opendata.adsb.fi", "/api/v2/callsign/RYR9UJ", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ADSB_LOL_API_KEY", tc.env)
+			var gotHeader, gotURL string
+			requests := 0
+			http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				gotHeader, gotURL = r.Header.Get("x-api-key"), r.URL.String()
+				if r.URL.Host != tc.host || r.URL.Path != tc.path {
+					t.Errorf("unexpected request: %s", r.URL)
+				}
+				body := fmt.Sprintf(`{"ac":[],"now":%d,"msg":"No error"}`, time.Now().UnixMilli())
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
+			})
+			recordPath := filepath.Join(t.TempDir(), "track-key-test.ndjson")
+			var out, stderr bytes.Buffer
+			err := Run(context.Background(), []string{
+				"track", "--callsign", "RYR9UJ", "--provider", tc.provider,
+				"--once", "--json", "--record", recordPath,
+			}, &out, &stderr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if requests != 1 || gotHeader != tc.wantKey {
+				t.Fatalf("requests=%d header=%q, want header %q", requests, gotHeader, tc.wantKey)
+			}
+			if strings.Contains(gotURL, dummyKey) {
+				t.Fatalf("API key leaked into URL: %s", gotURL)
+			}
+			for name, value := range map[string]string{"stdout": out.String(), "stderr": stderr.String()} {
+				if strings.Contains(value, dummyKey) {
+					t.Fatalf("API key leaked into %s: %s", name, value)
+				}
+			}
+			recordingBytes, err := os.ReadFile(recordPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(recordingBytes), dummyKey) {
+				t.Fatalf("API key leaked into recording: %s", recordingBytes)
+			}
+		})
+	}
+}
+
+func TestTrackProviderErrorsDoNotLeakADSBLOLLAPIKey(t *testing.T) {
+	const dummyKey = "unit-test-key"
+	t.Setenv("ADSB_LOL_API_KEY", dummyKey)
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if got := r.Header.Get("x-api-key"); got != dummyKey {
+			t.Errorf("x-api-key header = %q, want %q", got, dummyKey)
+		}
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Body:       io.NopCloser(strings.NewReader(`{"msg":"unit-test-key"}`)),
+			Header:     make(http.Header),
+			Request:    r,
+		}, nil
+	})
+	var out, stderr bytes.Buffer
+	err := Run(context.Background(), []string{"track", "--callsign", "RYR9UJ", "--provider", "adsb.lol", "--once"}, &out, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "ADSB.lol: HTTP 503") {
+		t.Fatalf("unexpected error attribution: %v", err)
+	}
+	for name, value := range map[string]string{"error": err.Error(), "stdout": out.String(), "stderr": stderr.String()} {
+		if strings.Contains(value, dummyKey) {
+			t.Fatalf("API key leaked into %s: %s", name, value)
+		}
+	}
+}
+
+func TestADSBLOLLAPIKeyNotUsedByVersionHelpOrReplay(t *testing.T) {
+	const dummyKey = "unit-test-key"
+	t.Setenv("ADSB_LOL_API_KEY", dummyKey)
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	requests := 0
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		return nil, fmt.Errorf("unexpected network request: %s", r.URL)
+	})
+	for _, args := range [][]string{{"version"}, {"--version"}, {"--help"}, {"help"}, {"-h"}} {
+		var out, stderr bytes.Buffer
+		if err := Run(context.Background(), args, &out, &stderr); err != nil {
+			t.Fatalf("args %v: %v", args, err)
+		}
+		if strings.Contains(out.String(), dummyKey) || strings.Contains(stderr.String(), dummyKey) {
+			t.Fatalf("args %v exposed key", args)
+		}
+	}
+	start := time.Date(2026, 12, 5, 19, 20, 0, 0, time.UTC)
+	path := testRecording(t, []flight.NearbySnapshot{replayTestSnapshot(start, "abc001", "TEST123", 8)})
+	var out, stderr bytes.Buffer
+	if err := Run(context.Background(), []string{"replay", path, "--json"}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), dummyKey) || strings.Contains(stderr.String(), dummyKey) {
+		t.Fatal("replay output exposed ADSB_LOL_API_KEY")
+	}
+	trackPath := writeTrackRecording(t, []flight.Snapshot{trackReplaySnapshot(start, "TEST123")})
+	htmlPath := filepath.Join(t.TempDir(), "offline.html")
+	out.Reset()
+	stderr.Reset()
+	if err := Run(context.Background(), []string{"replay", trackPath, "--html", htmlPath}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 0 {
+		t.Fatalf("version/help/replay made %d network requests", requests)
+	}
+	if strings.Contains(out.String(), dummyKey) || strings.Contains(stderr.String(), dummyKey) {
+		t.Fatal("HTML replay output exposed ADSB_LOL_API_KEY")
+	}
+	htmlBytes, err := os.ReadFile(htmlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(htmlBytes), dummyKey) {
+		t.Fatal("HTML replay export exposed ADSB_LOL_API_KEY")
 	}
 }
