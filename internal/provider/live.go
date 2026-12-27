@@ -114,6 +114,20 @@ func redactAPIKeyError(err error, key string) error {
 	return errors.New(redactAPIKey(err.Error(), key))
 }
 
+func liveHTTPClient(client *http.Client, blockRedirects bool) *http.Client {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	if !blockRedirects {
+		return client
+	}
+	clone := *client
+	clone.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &clone
+}
+
 func (l Live) fetch(ctx context.Context, endpoint string, matches func(flight.Aircraft) bool, limit int64) ([]flight.Aircraft, error) {
 	apiKey := l.requestAPIKey(endpoint)
 	headers := make(http.Header)
@@ -139,7 +153,8 @@ func (l Live) fetch(ctx context.Context, endpoint string, matches func(flight.Ai
 		Now     float64 `json:"now"`
 		Message string  `json:"msg"`
 	}
-	if err := getJSONLimit(ctx, l.Client, endpoint, l.Name(), &data, limit, headers); err != nil {
+	client := liveHTTPClient(l.Client, apiKey != "")
+	if err := getJSONLimit(ctx, client, endpoint, l.Name(), &data, limit, headers); err != nil {
 		return nil, redactAPIKeyError(err, apiKey)
 	}
 	if data.Message != "" && data.Message != "No error" {

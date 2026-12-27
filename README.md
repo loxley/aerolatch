@@ -350,10 +350,12 @@ and likely-landed detection. ADSB.lol also accepts an optional API key. Set
 the `x-api-key` HTTP header on `track` and `nearby` requests to `api.adsb.lol`
 only. The key is optional: unset or blank leaves requests unkeyed, and it is
 never sent to ADSB.fi, adsbdb, Swedavia, geocoding, or other services, or
-placed in URLs, JSON, logs, errors, or recordings. `replay`, `--help`, and
-`--version` do not use it. Never commit or share the key. Existing rate-limit
-handling is unchanged: shared or free capacity can return HTTP 429, continuous
-mode backs off and honors `Retry-After`, and `--once` does not retry.
+placed in URLs, JSON, logs, errors, or recordings. Keyed ADSB.lol requests do
+not follow HTTP redirects, so redirect responses fail safely without forwarding
+the key. `replay`, `--help`, and `--version` do not use it. Never commit or
+share the key. Existing rate-limit handling is unchanged: shared or free
+capacity can return HTTP 429, continuous mode backs off and honors `Retry-After`,
+and `--once` does not retry.
 Coverage and availability can differ. Flight-number resolution uses a matched
 Swedavia record when available, otherwise adsbdb; airport geometry uses
 OurAirports. Terminal attribution, JSON `source`, and live-feed errors identify

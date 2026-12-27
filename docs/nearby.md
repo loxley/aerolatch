@@ -103,11 +103,12 @@ ADSB.lol accepts an optional API key through `ADSB_LOL_API_KEY`, using a
 placeholder value such as `your-adsb-lol-api-key`. The trimmed key is sent only
 in the `x-api-key` HTTP header on nearby area and selected-aircraft detail
 requests to `api.adsb.lol`. It is optional: unset or blank means no header, and
-ADSB.fi, geocoding, adsbdb, and other services never receive it. The key is not
-written to URLs, output, logs, errors, or recordings; replay, help, and version
-do not use it. Never commit or share the key. Existing backoff and `Retry-After`
-handling still apply; shared or free capacity may return HTTP 429, and `--once`
-does not retry.
+ADSB.fi, geocoding, adsbdb, and other services never receive it. Keyed ADSB.lol
+requests do not follow HTTP redirects, so redirect responses fail safely without
+forwarding the key. The key is not written to URLs, output, logs, errors, or
+recordings; replay, help, and version do not use it. Never commit or share the
+key. Existing backoff and `Retry-After` handling still apply; shared or free
+capacity may return HTTP 429, and `--once` does not retry.
 
 ## Dashboard navigation
 
