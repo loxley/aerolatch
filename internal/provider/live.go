@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -15,14 +16,28 @@ import (
 	"aerolatch/internal/geo"
 )
 
+const adsbLOLAPIKeyHeader = "x-api-key"
+
 type Live struct {
 	Client  *http.Client
 	BaseURL string
 	Service string
+	apiKey  string
+}
+
+// LiveOption configures optional live-provider behavior.
+type LiveOption func(*Live)
+
+// WithLiveAPIKey configures the optional ADSB.lol API key. The key is trimmed
+// and ignored for other providers.
+func WithLiveAPIKey(key string) LiveOption {
+	return func(live *Live) {
+		live.apiKey = strings.TrimSpace(key)
+	}
 }
 
 // NewLive selects a public aircraft API. Both feeds use the same v2 schema.
-func NewLive(name string, client *http.Client) (Live, error) {
+func NewLive(name string, client *http.Client, options ...LiveOption) (Live, error) {
 	live := Live{Client: client}
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "adsb.lol":
@@ -31,6 +46,14 @@ func NewLive(name string, client *http.Client) (Live, error) {
 		live.BaseURL, live.Service = "https://opendata.adsb.fi/api", "ADSB.fi"
 	default:
 		return Live{}, fmt.Errorf("unknown live-data provider %q; choose adsb.lol or adsb.fi", name)
+	}
+	for _, option := range options {
+		if option != nil {
+			option(&live)
+		}
+	}
+	if live.Service != "ADSB.lol" {
+		live.apiKey = ""
 	}
 	return live, nil
 }
@@ -65,7 +88,52 @@ func (l Live) LookupNearby(ctx context.Context, lat, lon float64, radius int) ([
 	return l.fetch(ctx, strings.TrimRight(l.BaseURL, "/")+path, nil, 16<<20)
 }
 
+func (l Live) requestAPIKey(endpoint string) string {
+	key := strings.TrimSpace(l.apiKey)
+	if key == "" || l.Service != "ADSB.lol" {
+		return ""
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil || !strings.EqualFold(parsed.Hostname(), "api.adsb.lol") {
+		return ""
+	}
+	return key
+}
+
+func redactAPIKey(value, key string) string {
+	if key == "" {
+		return value
+	}
+	return strings.ReplaceAll(value, key, "[redacted]")
+}
+
+func redactAPIKeyError(err error, key string) error {
+	if err == nil || key == "" || !strings.Contains(err.Error(), key) {
+		return err
+	}
+	return errors.New(redactAPIKey(err.Error(), key))
+}
+
+func liveHTTPClient(client *http.Client, blockRedirects bool) *http.Client {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	if !blockRedirects {
+		return client
+	}
+	clone := *client
+	clone.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &clone
+}
+
 func (l Live) fetch(ctx context.Context, endpoint string, matches func(flight.Aircraft) bool, limit int64) ([]flight.Aircraft, error) {
+	apiKey := l.requestAPIKey(endpoint)
+	headers := make(http.Header)
+	if apiKey != "" {
+		headers.Set(adsbLOLAPIKeyHeader, apiKey)
+	}
 	var data struct {
 		Aircraft *[]struct {
 			feedNavigation
@@ -85,11 +153,12 @@ func (l Live) fetch(ctx context.Context, endpoint string, matches func(flight.Ai
 		Now     float64 `json:"now"`
 		Message string  `json:"msg"`
 	}
-	if err := getJSONLimit(ctx, l.Client, endpoint, l.Name(), &data, limit); err != nil {
-		return nil, err
+	client := liveHTTPClient(l.Client, apiKey != "")
+	if err := getJSONLimit(ctx, client, endpoint, l.Name(), &data, limit, headers); err != nil {
+		return nil, redactAPIKeyError(err, apiKey)
 	}
 	if data.Message != "" && data.Message != "No error" {
-		return nil, fmt.Errorf("%s: %s", l.Name(), data.Message)
+		return nil, fmt.Errorf("%s: %s", l.Name(), redactAPIKey(data.Message, apiKey))
 	}
 	if data.Aircraft == nil || data.Now <= 0 {
 		return nil, fmt.Errorf("%s: response is missing aircraft data or feed timestamp", l.Name())
