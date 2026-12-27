@@ -2,13 +2,22 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+type liveRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f liveRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
 
 func TestSelectedProvidersParseAirborneAndSurfaceReports(t *testing.T) {
 	for _, tc := range []struct {
@@ -115,4 +124,185 @@ func TestSelectedProviderLabelsInvalidResponses(t *testing.T) {
 			t.Errorf("incorrect response error attribution for %s: %v", body, err)
 		}
 	}
+}
+
+func TestLiveADSBLOLLAPIKeyHeader(t *testing.T) {
+	const dummyKey = "unit-test-key"
+	operations := []struct {
+		name     string
+		wantPath string
+		call     func(context.Context, Live) error
+	}{
+		{
+			name: "lookup", wantPath: "/v2/callsign/RYR9UJ",
+			call: func(ctx context.Context, live Live) error {
+				_, err := live.Lookup(ctx, callsign("RYR9UJ"))
+				return err
+			},
+		},
+		{
+			name: "lookup nearby", wantPath: "/v2/point/59.33/18.07/25",
+			call: func(ctx context.Context, live Live) error {
+				_, err := live.LookupNearby(ctx, 59.33, 18.07, 25)
+				return err
+			},
+		},
+	}
+	keyCases := []struct {
+		name, key string
+		setKey    bool
+		baseURL   string
+		wantKey   string
+	}{
+		{"trimmed", " \t" + dummyKey + " \n", true, "", dummyKey},
+		{"empty", "", true, "", ""},
+		{"whitespace only", " \t\n ", true, "", ""},
+		{"unset", "", false, "", ""},
+		{"non-adsb host ignored", dummyKey, true, "https://example.invalid", ""},
+	}
+	for _, operation := range operations {
+		for _, keyCase := range keyCases {
+			t.Run(operation.name+"/"+keyCase.name, func(t *testing.T) {
+				var gotHeader, gotURL string
+				client := &http.Client{Transport: liveRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					gotHeader, gotURL = r.Header.Get("x-api-key"), r.URL.String()
+					if r.URL.Path != operation.wantPath {
+						t.Errorf("path = %q, want %q", r.URL.Path, operation.wantPath)
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"ac":[],"now":1700000000000,"msg":"No error"}`)),
+						Header:     make(http.Header),
+						Request:    r,
+					}, nil
+				})}
+				options := []LiveOption{}
+				if keyCase.setKey {
+					options = append(options, WithLiveAPIKey(keyCase.key))
+				}
+				live, err := NewLive("adsb.lol", client, options...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if keyCase.baseURL != "" {
+					live.BaseURL = keyCase.baseURL
+				}
+				if err := operation.call(context.Background(), live); err != nil {
+					t.Fatal(err)
+				}
+				if gotHeader != keyCase.wantKey {
+					t.Errorf("x-api-key header = %q, want %q", gotHeader, keyCase.wantKey)
+				}
+				if strings.Contains(gotURL, dummyKey) {
+					t.Errorf("API key leaked into request URL: %s", gotURL)
+				}
+			})
+		}
+	}
+}
+
+func TestLiveADSBIFIConfiguredKeyIgnored(t *testing.T) {
+	const dummyKey = "unit-test-key"
+	operations := []struct {
+		name     string
+		wantPath string
+		call     func(context.Context, Live) error
+	}{
+		{
+			name: "lookup", wantPath: "/api/v2/callsign/RYR9UJ",
+			call: func(ctx context.Context, live Live) error {
+				_, err := live.Lookup(ctx, callsign("RYR9UJ"))
+				return err
+			},
+		},
+		{
+			name: "lookup nearby", wantPath: "/api/v3/lat/59.33/lon/18.07/dist/25",
+			call: func(ctx context.Context, live Live) error {
+				_, err := live.LookupNearby(ctx, 59.33, 18.07, 25)
+				return err
+			},
+		},
+	}
+	for _, operation := range operations {
+		t.Run(operation.name, func(t *testing.T) {
+			var gotHeader string
+			client := &http.Client{Transport: liveRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host != "opendata.adsb.fi" || r.URL.Path != operation.wantPath {
+					t.Errorf("unexpected adsb.fi request: %s", r.URL)
+				}
+				gotHeader = r.Header.Get("x-api-key")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"ac":[],"now":1700000000000,"msg":"No error"}`)),
+					Header:     make(http.Header),
+					Request:    r,
+				}, nil
+			})}
+			live, err := NewLive("adsb.fi", client, WithLiveAPIKey(dummyKey))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := operation.call(context.Background(), live); err != nil {
+				t.Fatal(err)
+			}
+			if gotHeader != "" {
+				t.Errorf("adsb.fi received x-api-key: %q", gotHeader)
+			}
+		})
+	}
+}
+
+func TestLiveADSBLOLLAPIKeyErrorsRedactedAndRateLimited(t *testing.T) {
+	const dummyKey = "unit-test-key"
+	t.Run("429 preserves Retry-After", func(t *testing.T) {
+		client := &http.Client{Transport: liveRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if got := r.Header.Get("x-api-key"); got != dummyKey {
+				t.Errorf("x-api-key header = %q, want %q", got, dummyKey)
+			}
+			header := make(http.Header)
+			header.Set("Retry-After", "7")
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Body: io.NopCloser(strings.NewReader(dummyKey)), Header: header, Request: r}, nil
+		})}
+		live, err := NewLive("adsb.lol", client, WithLiveAPIKey(dummyKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = live.Lookup(context.Background(), callsign("RYR9UJ"))
+		if err == nil || !Retryable(err) || RetryAfter(err) != 7*time.Second {
+			t.Fatalf("rate limit not preserved: %v, retry=%s", err, RetryAfter(err))
+		}
+		if strings.Contains(err.Error(), dummyKey) {
+			t.Fatalf("rate-limit error leaked key: %v", err)
+		}
+	})
+	t.Run("provider message redacted", func(t *testing.T) {
+		client := &http.Client{Transport: liveRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"ac":[],"now":1700000000000,"msg":"Invalid API key ` + dummyKey + `"}`)),
+				Header:     make(http.Header),
+			}, nil
+		})}
+		live, err := NewLive("adsb.lol", client, WithLiveAPIKey(dummyKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = live.Lookup(context.Background(), callsign("RYR9UJ"))
+		if err == nil || strings.Contains(err.Error(), dummyKey) || !strings.Contains(err.Error(), "[redacted]") {
+			t.Fatalf("provider message not redacted: %v", err)
+		}
+	})
+	t.Run("transport error redacted", func(t *testing.T) {
+		client := &http.Client{Transport: liveRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("request failed using " + dummyKey)
+		})}
+		live, err := NewLive("adsb.lol", client, WithLiveAPIKey(dummyKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = live.Lookup(context.Background(), callsign("RYR9UJ"))
+		if err == nil || strings.Contains(err.Error(), dummyKey) || !strings.Contains(err.Error(), "[redacted]") {
+			t.Fatalf("transport error not redacted: %v", err)
+		}
+	})
 }

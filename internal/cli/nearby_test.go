@@ -669,3 +669,59 @@ func TestNearbySwedaviaConfigurationAndAreaOptOut(t *testing.T) {
 		t.Fatal("invalid Swedavia mode accepted")
 	}
 }
+
+func TestNearbyForwardsADSBLOLLAPIKeyOnlyForADSBLOLL(t *testing.T) {
+	const dummyKey = "unit-test-key"
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	cases := []struct {
+		name, env, provider, host, path, wantKey string
+	}{
+		{"lol trimmed key", " \t" + dummyKey + " \n", "adsb.lol", "api.adsb.lol", "/v2/point/0/0/25", dummyKey},
+		{"lol blank key", " \t\n ", "adsb.lol", "api.adsb.lol", "/v2/point/0/0/25", ""},
+		{"fi ignores configured key", " \t" + dummyKey + " \n", "adsb.fi", "opendata.adsb.fi", "/api/v3/lat/0/lon/0/dist/25", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ADSB_LOL_API_KEY", tc.env)
+			var gotHeader, gotURL string
+			requests := 0
+			http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				gotHeader, gotURL = r.Header.Get("x-api-key"), r.URL.String()
+				if r.URL.Host != tc.host || r.URL.Path != tc.path {
+					t.Errorf("unexpected request: %s", r.URL)
+				}
+				body := fmt.Sprintf(`{"ac":[],"now":%d}`, time.Now().UnixMilli())
+				return mockResponse(r, http.StatusOK, body), nil
+			})
+			recordPath := filepath.Join(t.TempDir(), "nearby-key-test.ndjson")
+			var out, stderr bytes.Buffer
+			err := Run(context.Background(), []string{
+				"nearby", "--lat", "0", "--lon", "0", "--provider", tc.provider,
+				"--once", "--json", "--record", recordPath,
+			}, &out, &stderr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if requests != 1 || gotHeader != tc.wantKey {
+				t.Fatalf("requests=%d header=%q, want header %q", requests, gotHeader, tc.wantKey)
+			}
+			if strings.Contains(gotURL, dummyKey) {
+				t.Fatalf("API key leaked into URL: %s", gotURL)
+			}
+			for name, value := range map[string]string{"stdout": out.String(), "stderr": stderr.String()} {
+				if strings.Contains(value, dummyKey) {
+					t.Fatalf("API key leaked into %s: %s", name, value)
+				}
+			}
+			recordingBytes, err := os.ReadFile(recordPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(recordingBytes), dummyKey) {
+				t.Fatalf("API key leaked into recording: %s", recordingBytes)
+			}
+		})
+	}
+}
