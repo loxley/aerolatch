@@ -216,7 +216,9 @@ gate when available. An airport arrival never fabricates a position, a surface
 fix, or corroborating ADS-B evidence. The matched flight airline overrides the
 reference route airline when present. When width forces it, the compact ARRIVAL
 summary keeps inferred status, phase, and airport status visible (for example
-`ARRIVAL Airborne · Approach | Swedavia: ACTIVE`).
+`ARRIVAL Airborne · Approach | Swedavia: ACTIVE`); if needed, optional wording
+is dropped and up to two width-safe lines preserve inferred status, airport
+status, and `Last` stale markers without ellipsis.
 A fresh matched airport route supplies dated destination provenance to the shared
 tracker, and reported terminal/diversion states use its existing inference rules.
 

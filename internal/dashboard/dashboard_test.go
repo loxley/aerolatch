@@ -1177,6 +1177,337 @@ func TestCompactSwedaviaArrivalSummary(t *testing.T) {
 	})
 }
 
+func TestCompactSwedaviaArrivalWidthSafeFallbacks(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	type arrivalState struct {
+		name, inferred, airport string
+		stale, possible, cancel bool
+	}
+	states := []arrivalState{
+		{name: "active", inferred: "Airborne", airport: "ACTIVE"},
+		{name: "possible landing", inferred: "Possible landing", airport: "ACTIVE", possible: true},
+		{name: "cancelled", inferred: "Airborne", airport: "CANCELLED", cancel: true},
+		{name: "stale", inferred: "Airborne", airport: "ACTIVE", stale: true},
+		{name: "stale possible landing", inferred: "Possible landing", airport: "ACTIVE", stale: true, possible: true},
+		{name: "stale cancelled", inferred: "Airborne", airport: "CANCELLED", stale: true, cancel: true},
+		{name: "stale possible cancelled", inferred: "Possible landing", airport: "CANCELLED", stale: true, possible: true, cancel: true},
+		{name: "possible landing cancelled", inferred: "Possible landing", airport: "CANCELLED", possible: true, cancel: true},
+	}
+	build := func(tc arrivalState, width, height int) model {
+		s := matchedSwedaviaFixture(at)
+		if tc.stale {
+			s.AirportReport.Stale = true
+		}
+		if tc.cancel {
+			s.AirportReport.Flight.StatusCode = "CAN"
+		}
+		if tc.possible {
+			s.Arrival = &flight.ArrivalAssessment{Status: "possible_landing"}
+		}
+		m := newModel(s, 30*time.Second)
+		m = apply(m, tea.WindowSizeMsg{Width: width, Height: height})
+		m = apply(m, snapshotMsg(s))
+		if tc.stale {
+			m = apply(m, tickMsg(at.Add(100*time.Second)))
+		}
+		return m
+	}
+	summaryLines := func(t *testing.T, m model, width int) []string {
+		t.Helper()
+		d := m.arrivalDetails()
+		rendered := m.arrivalLines(width)
+		summary := rendered
+		if len(rendered) > 0 && d.airportWhen != "" &&
+			strings.TrimSpace(ansi.Strip(rendered[len(rendered)-1])) == d.airportWhen {
+			summary = rendered[:len(rendered)-1]
+		}
+		lines := make([]string, 0, len(summary))
+		for _, line := range summary {
+			if ansi.StringWidth(line) > width {
+				t.Fatalf("arrival line overflow: %q > %d", ansi.Strip(line), width)
+			}
+			stripped := strings.TrimSpace(ansi.Strip(line))
+			if strings.Contains(stripped, "…") {
+				t.Fatalf("arrival summary was ellipsized: %q", stripped)
+			}
+			lines = append(lines, stripped)
+		}
+		if len(lines) == 0 || len(lines) > 2 {
+			t.Fatalf("arrival summary lines = %#v, want 1–2 compact lines", lines)
+		}
+		return lines
+	}
+	assertStateSummary := func(t *testing.T, tc arrivalState, lines []string) {
+		t.Helper()
+		inferred := tc.inferred
+		airport := "Swedavia: " + tc.airport
+		if tc.stale {
+			if tc.possible {
+				inferred = "Last inferred: " + tc.inferred
+			} else {
+				inferred = "Last report: " + tc.inferred
+			}
+			airport = "Last Swedavia: " + tc.airport
+		}
+		joined := strings.Join(lines, "\n")
+		if !strings.Contains(joined, inferred) {
+			t.Fatalf("%s summary missing inferred status %q: %#v", tc.name, inferred, lines)
+		}
+		if !strings.Contains(joined, airport) {
+			t.Fatalf("%s summary missing airport status %q: %#v", tc.name, airport, lines)
+		}
+		if len(lines) == 1 {
+			if !strings.Contains(lines[0], " | ") {
+				t.Fatalf("%s summary did not separate inferred and airport status: %q", tc.name, lines[0])
+			}
+		} else {
+			if !strings.Contains(lines[0], inferred) || strings.Contains(lines[0], airport) {
+				t.Fatalf("%s inferred line mixed statuses: %#v", tc.name, lines)
+			}
+			if !strings.Contains(lines[1], airport) || strings.Contains(lines[1], inferred) {
+				t.Fatalf("%s airport line mixed statuses: %#v", tc.name, lines)
+			}
+		}
+		if tc.stale {
+			for _, line := range lines {
+				if strings.Contains(line, "Swedavia: "+airport) && !strings.Contains(line, airport) {
+					t.Fatalf("%s rendered stale airport status as current: %q", tc.name, line)
+				}
+				if strings.Contains(line, "Swedavia: ") && !strings.Contains(line, "Last Swedavia: ") {
+					t.Fatalf("%s rendered bare airport status line: %q", tc.name, line)
+				}
+			}
+		}
+	}
+	assertView := func(t *testing.T, m model, width, height int, tc arrivalState, expectScroll bool) string {
+		t.Helper()
+		view := ansi.Strip(m.View().Content)
+		assertViewFits(t, view, width, height)
+		if got := strings.Contains(view, "[1–"); got != expectScroll {
+			t.Fatalf("%s %dx%d scroll indicator = %v, want %v:\n%s", tc.name, width, height, got, expectScroll, view)
+		}
+		return view
+	}
+	assertStaleAirportTime := func(t *testing.T, view, want string) {
+		t.Helper()
+		if !strings.Contains(view, want) {
+			t.Fatalf("stale view missing airport time wording %q:\n%s", want, view)
+		}
+		bare := []string{
+			"Arrival sched:", "Arrival est:", "Arrival actual:",
+			"Departure sched:", "Departure est:", "Departure actual:",
+			"Time: unavailable",
+		}
+		for _, line := range trimmedViewLines(view) {
+			for _, prefix := range bare {
+				if strings.HasPrefix(line, prefix) {
+					t.Fatalf("stale view rendered current-looking airport time %q:\n%s", line, view)
+				}
+			}
+		}
+	}
+
+	t.Run("60x18 active unchanged", func(t *testing.T) {
+		tc := states[0]
+		m := build(tc, 60, 18)
+		lines := summaryLines(t, m, 58)
+		if len(lines) != 1 || lines[0] != "ARRIVAL Airborne · Approach | Swedavia: ACTIVE" {
+			t.Fatalf("60x18 active arrival = %#v", lines)
+		}
+		view := assertView(t, m, 60, 18, tc, false)
+		if !containsTrimmedLine(trimmedViewLines(view), "ARRIVAL Airborne · Approach | Swedavia: ACTIVE") {
+			t.Fatalf("60x18 active arrival missing from view:\n%s", view)
+		}
+	})
+
+	t.Run("60x18 stale matched width-safe", func(t *testing.T) {
+		tc := states[4]
+		m := build(tc, 60, 18)
+		lines := summaryLines(t, m, 58)
+		if len(lines) != 1 || lines[0] != "Last inferred: Possible landing | Last Swedavia: ACTIVE" {
+			t.Fatalf("60x18 stale arrival = %#v", lines)
+		}
+		assertStateSummary(t, tc, lines)
+		view := assertView(t, m, 60, 18, tc, false)
+		for _, want := range []string{"Last inferred: Possible landing", "Last Swedavia: ACTIVE"} {
+			if !containsTrimmedLine(trimmedViewLines(view), want) && !strings.Contains(view, want) {
+				t.Fatalf("60x18 stale view missing %q:\n%s", want, view)
+			}
+		}
+		for _, line := range trimmedViewLines(view) {
+			if (strings.Contains(line, "Last inferred") || strings.Contains(line, "Last Swedavia") || strings.Contains(line, "ARRIVAL")) &&
+				strings.Contains(line, "…") {
+				t.Fatalf("60x18 stale arrival summary contains ellipsis: %q\n%s", line, view)
+			}
+		}
+		if strings.Contains(view, "| Swedavia: ACTIVE") {
+			t.Fatalf("60x18 stale view rendered current-looking airport status:\n%s", view)
+		}
+		assertStaleAirportTime(t, view, "Last departure actual: 14:59:53Z")
+
+		onlyStateStale := states[0]
+		onlyStateStale.stale = false
+		s := matchedSwedaviaFixture(at)
+		m = newModel(s, 30*time.Second)
+		m = apply(m, tea.WindowSizeMsg{Width: 60, Height: 18})
+		m = apply(m, snapshotMsg(s))
+		m = apply(m, tickMsg(at.Add(100*time.Second)))
+		lines = summaryLines(t, m, 58)
+		if len(lines) != 1 || lines[0] != "Last report: Airborne | Last Swedavia: ACTIVE" {
+			t.Fatalf("60x18 state-stale arrival = %#v", lines)
+		}
+		stateView := assertView(t, m, 60, 18, onlyStateStale, false)
+		if strings.Contains(stateView, "| Swedavia: ACTIVE") {
+			t.Fatalf("state-stale view rendered current-looking airport status:\n%s", stateView)
+		}
+		for _, line := range trimmedViewLines(stateView) {
+			if (strings.Contains(line, "Last report") || strings.Contains(line, "Last Swedavia") || strings.Contains(line, "ARRIVAL")) &&
+				strings.Contains(line, "…") {
+				t.Fatalf("state-stale arrival summary was ellipsized: %q\n%s", line, stateView)
+			}
+		}
+		assertStaleAirportTime(t, stateView, "Last departure actual: 14:59:53Z")
+	})
+
+	t.Run("wider stale keeps last wording and time", func(t *testing.T) {
+		tc := states[3]
+		want := "ARRIVAL Last report: Airborne · Last phase: Approach | Last Swedavia: ACTIVE"
+		for _, size := range []struct{ width, height int }{{80, 24}, {120, 32}} {
+			m := build(tc, size.width, size.height)
+			lines := summaryLines(t, m, 78)
+			if len(lines) != 1 || lines[0] != want {
+				t.Fatalf("%dx%d stale arrival = %#v, want %q", size.width, size.height, lines, want)
+			}
+			view := assertView(t, m, size.width, size.height, tc, false)
+			if !containsTrimmedLine(trimmedViewLines(view), want) {
+				t.Fatalf("%dx%d stale arrival missing from view:\n%s", size.width, size.height, view)
+			}
+			assertStaleAirportTime(t, view, "Last departure actual: 14:59:53Z")
+		}
+	})
+
+	t.Run("48x18 possible landing and cancelled", func(t *testing.T) {
+		cases := []struct {
+			tc   arrivalState
+			want string
+		}{
+			{states[1], "Possible landing · Approach | Swedavia: ACTIVE"},
+			{states[2], "Airborne · Approach | Swedavia: CANCELLED"},
+		}
+		for _, item := range cases {
+			m := build(item.tc, 48, 18)
+			lines := summaryLines(t, m, 46)
+			if len(lines) != 1 || lines[0] != item.want {
+				t.Fatalf("%s 48x18 arrival = %#v, want %q", item.tc.name, lines, item.want)
+			}
+			assertStateSummary(t, item.tc, lines)
+			view := assertView(t, m, 48, 18, item.tc, false)
+			if !containsTrimmedLine(trimmedViewLines(view), item.want) {
+				t.Fatalf("%s 48x18 arrival missing from view:\n%s", item.tc.name, view)
+			}
+		}
+	})
+
+	t.Run("minimum 38-column width", func(t *testing.T) {
+		for _, tc := range states {
+			t.Run(tc.name, func(t *testing.T) {
+				m := build(tc, 38, 18)
+				for _, raw := range m.arrivalLines(36) {
+					if ansi.StringWidth(raw) > 36 || strings.Contains(ansi.Strip(raw), "…") {
+						t.Fatalf("arrivalLines(36) unsafe line: %q", ansi.Strip(raw))
+					}
+				}
+				lines := summaryLines(t, m, 36)
+				assertStateSummary(t, tc, lines)
+				if tc.name == "possible landing cancelled" {
+					if len(lines) != 2 || lines[0] != "Possible landing · Approach" || lines[1] != "Swedavia: CANCELLED" {
+						t.Fatalf("38-column two-line fallback did not keep fitting phase: %#v", lines)
+					}
+				}
+				view := assertView(t, m, 38, 18, tc, false)
+				for _, token := range []string{strings.Split(lines[0], " | ")[0], strings.Split(lines[len(lines)-1], " | ")[len(strings.Split(lines[len(lines)-1], " | "))-1]} {
+					if token == "" || !strings.Contains(view, token) {
+						t.Fatalf("%s 38x18 view missing critical status %q:\n%s", tc.name, token, view)
+					}
+				}
+				if tc.stale {
+					assertStaleAirportTime(t, view, "Last departure actual: 14:59:53Z")
+				}
+				if tc.stale && strings.Contains(view, "| Swedavia: ") {
+					t.Fatalf("%s 38x18 view rendered current-looking airport status:\n%s", tc.name, view)
+				}
+
+				short := build(tc, 38, 14)
+				shortLines := summaryLines(t, short, 36)
+				if len(shortLines) != len(lines) {
+					t.Fatalf("%s 38x14 summary changed lines: %#v vs %#v", tc.name, shortLines, lines)
+				}
+				shortView := assertView(t, short, 38, 14, tc, true)
+				available := max(1, 14-len(short.headerLines(36))-2)
+				body := ansi.Strip(strings.Join(short.trackBodyLines(36, available), "\n"))
+				for _, line := range shortLines {
+					if !strings.Contains(body, line) {
+						t.Fatalf("%s 38x14 scroll body lost arrival line %q:\n%s", tc.name, line, shortView)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("stale airport time labels", func(t *testing.T) {
+		arrivalScheduled := at.Add(time.Hour + 15*time.Minute)
+		estimated := at.Add(time.Hour + 7*time.Minute)
+		actual := at.Add(59*time.Minute + 53*time.Second)
+		cases := []struct {
+			name      string
+			direction string
+			times     flight.FlightTimes
+			want      string
+		}{
+			{"arrival scheduled", "arrivals", flight.FlightTimes{Scheduled: &arrivalScheduled}, "Last arrival sched: 27 Dec 16:15Z"},
+			{"arrival estimated", "arrivals", flight.FlightTimes{Estimated: &estimated}, "Last arrival est: 16:07Z"},
+			{"arrival actual", "arrivals", flight.FlightTimes{Actual: &actual}, "Last arrival actual: 15:59:53Z"},
+			{"departure unavailable", "departures", flight.FlightTimes{}, "Last time: unavailable"},
+		}
+		for _, item := range cases {
+			t.Run(item.name, func(t *testing.T) {
+				s := matchedSwedaviaFixture(at)
+				s.AirportReport.Stale = true
+				s.AirportReport.Direction = item.direction
+				f := s.AirportReport.Flight
+				f.Departure, f.Arrival = flight.FlightTimes{}, flight.FlightTimes{}
+				if item.direction == "arrivals" {
+					f.Arrival = item.times
+				} else {
+					f.Departure = item.times
+				}
+				m := newModel(s, 30*time.Second)
+				m = apply(m, tea.WindowSizeMsg{Width: 38, Height: 18})
+				m = apply(m, snapshotMsg(s))
+				m = apply(m, tickMsg(at.Add(100*time.Second)))
+				view := assertView(t, m, 38, 18, states[3], false)
+				assertStaleAirportTime(t, view, item.want)
+			})
+		}
+	})
+
+	t.Run("wider full summaries unchanged", func(t *testing.T) {
+		tc := states[0]
+		want := "ARRIVAL Airport: ACTIVE (Swedavia) · Phase: approach · Inferred: AIRBORNE"
+		for _, size := range []struct{ width, height, contentWidth int }{{80, 24, 78}, {120, 32, 78}} {
+			m := build(tc, size.width, size.height)
+			lines := summaryLines(t, m, size.contentWidth)
+			if len(lines) != 1 || lines[0] != want {
+				t.Fatalf("%dx%d full arrival = %#v, want %q", size.width, size.height, lines, want)
+			}
+			view := assertView(t, m, size.width, size.height, tc, false)
+			if !containsTrimmedLine(trimmedViewLines(view), want) {
+				t.Fatalf("%dx%d full arrival missing from view:\n%s", size.width, size.height, view)
+			}
+		}
+	})
+}
+
 func TestSwedaviaAirportBlockOmittedForNonCurrentOrMissingFlight(t *testing.T) {
 	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
 	cases := []struct {
@@ -1871,6 +2202,18 @@ func TestDashboardTerminalHelper(t *testing.T) {
 			}
 			if mode == "modern-swedavia-airline" {
 				frames = modernSwedaviaAirlineFallbackFixtures(time.Now().UTC())
+			}
+			if mode == "arrival-active" || mode == "arrival-stale" {
+				at := time.Now().UTC()
+				if mode == "arrival-stale" {
+					at = at.Add(-100 * time.Second)
+				}
+				s := matchedSwedaviaFixture(at)
+				if mode == "arrival-stale" {
+					s.AirportReport.Stale = true
+					s.Inspection = &flight.InspectionInfo{UpdatedAt: time.Now().UTC(), RouteStatus: "available"}
+				}
+				frames = []flight.Snapshot{s}
 			}
 			for _, s := range frames {
 				if err := emit(s); err != nil {

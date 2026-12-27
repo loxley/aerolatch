@@ -94,7 +94,11 @@ times are displayed in UTC; human status text can contain local times and is not
 parsed for timestamps. On narrow terminals where the full ARRIVAL summary would
 overflow, a compact form such as
 `ARRIVAL Airborne · Approach | Swedavia: ACTIVE` keeps inferred status, phase,
-and airport-scoped status visible without ellipsis.
+and airport-scoped status visible without ellipsis. If that compact form still
+overflows, the optional `ARRIVAL` prefix and phase wording are shortened or
+dropped before critical statuses, and up to two width-safe compact lines are
+used at minimum width. Stale airport, inferred, phase, and displayed airport time wording retains
+its `Last` marker and is never displayed as current.
 
 - `CAN` is cancelled, `LAN` landed, and `DEL` deleted (not cancelled).
 - Terminal airport states hold unacquired flight-number/callsign sessions rather

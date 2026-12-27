@@ -458,6 +458,10 @@ airline overrides the reference route airline when present, falling back to the
 route airline. Where the full ARRIVAL summary would overflow a narrow terminal,
 a compact form keeps inferred status, phase, and airport-scoped status visible
 (for example `ARRIVAL Airborne · Approach | Swedavia: ACTIVE`) with no ellipsis.
+If that compact form still does not fit, optional `ARRIVAL` prefix and phase
+wording are dropped before the inferred status, airport status, or stale `Last`
+markers, using up to two width-safe compact lines at the minimum supported
+width rather than truncating critical statuses.
 
 The example is illustrative. The actual view adapts to terminal dimensions:
 
