@@ -95,10 +95,64 @@ restrictive permissions are not supported, platform defaults or limitations may
 apply.
 
 Only a successful Enter in the runtime picker writes configuration; opening or
-navigating the picker does not write. `auto` and all 11 built-in IDs are
-supported. Custom theme loading is not implemented yet; no `themes/` directory
-is read or created by this version (a future custom-theme feature may use
-`<root>/themes/` without changing this config schema).
+navigating the picker does not write. `auto`, all 11 built-in IDs, and valid
+locally defined custom theme IDs are supported.
+
+## Custom themes
+
+Custom themes are optional top-level JSON files at
+`<app config root>/themes/<id>.json`, using the same application config root as
+`config.json`. Theme directories are read only on TUI paths; a missing themes
+directory is normal. Non-`.json` entries and dotfiles are ignored, and
+subdirectories are not traversed. The filename stem is the canonical theme ID:
+1–32 ASCII characters matching `^[a-z0-9]+(-[a-z0-9]+)*$`. Built-in theme IDs
+and `auto` are reserved. Aerolatch reads at most 64 candidate theme files and
+at most 16 KiB per file. Symlinks, non-regular entries, oversized or unreadable
+files, and invalid themes are skipped with sanitized warnings on stderr before
+TUI startup. Files are read beneath the themes directory with `os.OpenRoot`.
+There are no includes, URLs, templates, command execution, environment
+interpolation, or writes to theme files.
+
+The optional custom-theme schema is:
+
+- `name` (required): string, trimmed, non-empty, at most 48 runes, and with no
+  control characters.
+- `extends` (optional): canonical ID of an explicit built-in palette (not
+  `auto`, an unknown ID, or another custom theme). When present, `colors` must
+  contain non-empty overrides applied over that built-in palette.
+- `colors` (required): object of color tokens. Without `extends`, it must
+  provide all 12 tokens with no defaults: `canvas`, `surface`,
+  `surfaceSelected`, `rule`, `ink`, `muted`, `subtle`, `accent`, `brand`,
+  `good`, `warn`, `bad`.
+- Top-level field names and color token names are exact and case-sensitive.
+  Color values must be strict `#RRGGBB` strings; hex case is accepted and
+  normalized to uppercase.
+- A strict token-level JSON decoder rejects duplicate keys at every object
+  level, unknown or incorrectly capitalized fields/tokens, wrong value types,
+  malformed JSON, non-object roots, and trailing data.
+
+Inherited themes apply their overrides over the built-in palette; standalone
+themes use all 12 declared tokens. Classification is derived from the resolved
+`canvas` using WCAG relative luminance: luminance `>= 0.5` is **Light**,
+otherwise **Dark**. An inherited theme is classified from its resolved canvas,
+never from the base theme's classification. Resolved palettes for both forms
+must pass the same contrast and distinctness thresholds listed below.
+Diagnostics quote sanitized relative filenames and field paths and include
+actionable reasons such as missing token lists or contrast ratios.
+
+Valid custom entries are appended after built-ins in deterministic ID order and
+appear automatically in the `T` picker with derived classification, swatches,
+live preview, applied/preview state, scrolling, persistence, and Escape restore.
+Saving stores the canonical custom ID in `config.json`; a restart resolves and
+applies it. Removing or invalidating a saved custom theme file falls back safely
+to `auto` (with a warning for invalid files), preserves the existing
+`config.json`, and allows a later picker save to replace the theme without
+recreating or modifying any theme file. Custom-to-custom inheritance and live
+reload are not supported.
+
+Examples: [Harbor Night](themes/examples/harbor-night.json) inherits from
+`tokyo-night` with accent and brand overrides; [Paper Light](themes/examples/paper-light.json)
+is a standalone 12-token light theme.
 
 ## Runtime theme picker
 
@@ -154,7 +208,7 @@ unchanged while the picker is open.
 the terminal default background untouched; only the existing card and panel
 surfaces apply backgrounds. Existing `auto` output remains unchanged.
 
-Explicit themes:
+Explicit and custom themes:
 
 - Ignore `COLORFGBG`.
 - Paint a full-viewport dashboard canvas across every cell of Track, all Nearby
@@ -172,9 +226,10 @@ Explicit themes:
 
 ## Contrast and readability
 
-All 11 explicit palettes must pass deterministic contrast tests against their
-own canvas, surface, and selected-row surface tokens. The required thresholds
-are:
+All 11 built-in explicit palettes and valid custom palettes must pass
+deterministic contrast validation against their own canvas, surface, and
+selected-row surface tokens. Custom palettes are validated at load time with
+the same rules the built-in tests enforce. The required thresholds are:
 
 | Token(s) | Background | Minimum contrast ratio |
 | --- | --- | --- |
@@ -183,9 +238,10 @@ are:
 | `muted`, `accent` | `surfaceSelected` | 3.5:1 |
 | `subtle` | `canvas`, `surface` | 3.0:1 |
 
-Tests also require `canvas`, `surface`, and `surfaceSelected` to be distinct
-(with at least 1.08:1 canvas/surface and 1.18:1 surface/selected spacing) and
-`good`, `warn`, and `bad` status colors to be distinct. Explicit palettes derive
+Validation also requires `canvas`, `surface`, and `surfaceSelected` to be
+distinct (with at least 1.08:1 canvas/surface and 1.18:1 surface/selected
+spacing) and `good`, `warn`, and `bad` status colors to be distinct. Explicit
+and custom palettes derive
 `border=rule`, `title=accent` bold, and `dim=muted`; explicit themes ignore
 `COLORFGBG`, including for these structural styles. The thresholds are
 deterministic contrast checks, not a guarantee of legibility for every terminal
