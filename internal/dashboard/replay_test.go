@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -112,4 +113,61 @@ func TestReplayPresentationStatePersistsAndSuppressesLiveWebKey(t *testing.T) {
 		t.Fatal("final replay frame did not finish and request exit")
 	}
 	checkReplayView(t, m.View().Content, true)
+}
+
+func TestRunReplayWithOptionsPaintsExplicitThemeCanvas(t *testing.T) {
+	t.Setenv("CLICOLOR_FORCE", "1")
+	at := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	run := func(theme Theme) string {
+		input, inputWriter := io.Pipe()
+		t.Cleanup(func() {
+			input.Close()
+			inputWriter.Close()
+		})
+		var output bytes.Buffer
+		done := make(chan error, 1)
+		go func() {
+			done <- RunReplayWithOptions(context.Background(), input, &output, flight.Snapshot{Query: "START", Source: "ADSB.fi"}, time.Second,
+				func(ctx context.Context, emit func(flight.Snapshot) error) error {
+					return emit(fixture(at))
+				}, ReplayOptions{Theme: theme})
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("RunReplayWithOptions did not terminate")
+		}
+		return output.String()
+	}
+	theme, err := ResolveTheme("dracula")
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicit := run(theme)
+	auto := run(Theme{})
+	background := regexp.MustCompile(`\x1b\[[0-9;]*(?:4[0-7]|10[0-7])m`)
+	blankBackgrounds := func(output string) int {
+		count := 0
+		for _, line := range strings.Split(output, "\n") {
+			if ansi.Strip(line) == "" && background.MatchString(line) {
+				count++
+			}
+		}
+		return count
+	}
+	if blankBackgrounds(explicit) == 0 {
+		t.Fatalf("explicit replay output missing canvas background on blank viewport rows: %q", explicit[:min(len(explicit), 300)])
+	}
+	if blankBackgrounds(auto) != 0 {
+		t.Fatalf("default replay painted explicit canvas background on blank viewport rows: %q", auto[:min(len(auto), 300)])
+	}
+	if view := ansi.Strip(explicit); !strings.Contains(view, "NSZ4366") || !strings.Contains(view, "REPLAY") {
+		t.Fatalf("explicit replay lost content:\n%s", view)
+	}
+	if view := ansi.Strip(auto); !strings.Contains(view, "NSZ4366") || !strings.Contains(view, "REPLAY") {
+		t.Fatalf("auto replay lost content:\n%s", view)
+	}
 }
