@@ -1,0 +1,707 @@
+package dashboard
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"aerolatch/internal/flight"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+func richNearbySnapshot(now time.Time) flight.NearbySnapshot {
+	fixA := now.Add(-2 * time.Second)
+	fixB := now.Add(-4 * time.Second)
+	fixC := now.Add(-1 * time.Second)
+	fixD := now.Add(-8 * time.Second)
+	return flight.NearbySnapshot{
+		CheckedAt: now, Location: flight.Location{Name: "Stockholm", Region: "Stockholm County", Country: "Sweden", Latitude: 59.33, Longitude: 18.07, Source: "city"},
+		RadiusNM: 25, Source: "ADSB.fi", Status: "visible", Excluded: 3,
+		Aircraft: []flight.NearbyAircraft{
+			{Aircraft: flight.Aircraft{Hex: "abc001", Callsign: "SAS123", Registration: "SE-ABC", Type: "A320", Latitude: ptr(59.34), Longitude: ptr(18.07), AltitudeFeet: ptr(8400.0), GroundSpeed: ptr(125.0), Track: ptr(0.0), PositionUpdated: &fixA, LastContact: &fixA}, DistanceNM: 0.6, BearingDegrees: 0, Direction: "N"},
+			{Aircraft: flight.Aircraft{Hex: "abc002", Callsign: "NSZ4366", Registration: "SE-DEF", Type: "B38M", Latitude: ptr(59.35), Longitude: ptr(18.09), AltitudeFeet: ptr(12100.0), GroundSpeed: ptr(210.0), Track: ptr(45.0), PositionUpdated: &fixB, LastContact: &fixB}, DistanceNM: 1.8, BearingDegrees: 45, Direction: "NE"},
+			{Aircraft: flight.Aircraft{Hex: "abc003", Callsign: "RYR9UJ", Registration: "EI-EFG", Type: "B738", Latitude: ptr(59.33), Longitude: ptr(18.12), OnGround: ptr(true), AltitudeFeet: ptr(0.0), GroundSpeed: ptr(18.0), Track: ptr(90.0), PositionUpdated: &fixC, LastContact: &fixC}, DistanceNM: 3.4, BearingDegrees: 90, Direction: "E"},
+			{Aircraft: flight.Aircraft{Hex: "abc004", Callsign: "TEST123", Registration: "SE-GHI", Type: "A20N", Latitude: ptr(59.29), Longitude: ptr(18.07), PositionUpdated: &fixD, LastContact: &fixD}, DistanceNM: 5.2, BearingDegrees: 180, Direction: "S"},
+		},
+	}
+}
+
+func nearbyViewModel(s flight.NearbySnapshot, width, height int) nearbyModel {
+	m := newNearbyModel(s, 10*time.Second)
+	m = updateNearby(m, nearbyMsg(s))
+	m = updateNearby(m, tea.WindowSizeMsg{Width: width, Height: height})
+	return m
+}
+
+func assertNearbyFits(t *testing.T, view string, width, height int) []string {
+	t.Helper()
+	lines := strings.Split(view, "\n")
+	if len(lines) > height {
+		t.Fatalf("view height %d exceeds %d:\n%s", len(lines), height, view)
+	}
+	for _, line := range lines {
+		if ansi.StringWidth(line) > width {
+			t.Fatalf("view overflow (%d > %d): %q", ansi.StringWidth(line), width, line)
+		}
+	}
+	return lines
+}
+
+func nearbyLineIndex(lines []string, parts ...string) int {
+	for i, line := range lines {
+		matched := true
+		for _, part := range parts {
+			if !strings.Contains(line, part) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func nearbySurfaceBackgrounds(t *testing.T, p palette) (string, string) {
+	t.Helper()
+	_, normal := lineBackgrounds(t, p.surfaceTone(toneMuted, false).Render("X"))
+	_, selected := lineBackgrounds(t, p.selectedSurfaceTone(toneMuted, false).Render("X"))
+	if len(normal) != 1 || len(selected) != 1 || normal[0] == "" || selected[0] == "" {
+		t.Fatal("missing surface background")
+	}
+	if normal[0] == selected[0] {
+		t.Fatal("selected surface background is not distinct from normal surface")
+	}
+	return normal[0], selected[0]
+}
+
+func assertLineBackground(t *testing.T, rawLine, want string, width int) {
+	t.Helper()
+	_, bgs := lineBackgrounds(t, rawLine)
+	if len(bgs) < 2 {
+		t.Fatalf("line has too few cells: %q", rawLine)
+	}
+	end := min(len(bgs), 1+width)
+	for i := 1; i < end; i++ {
+		if bgs[i] != want {
+			t.Fatalf("cell %d background = %q, want %q in %q", i, bgs[i], want, ansi.Strip(rawLine))
+		}
+	}
+}
+
+func TestNearbyWideMasterDetailLayout(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	for _, size := range []struct{ width, height int }{{110, 32}, {120, 32}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			s := richNearbySnapshot(now)
+			m := nearbyViewModel(s, size.width, size.height)
+			raw := m.View().Content
+			lines := assertNearbyFits(t, ansi.Strip(raw), size.width, size.height)
+			rawLines := strings.Split(raw, "\n")
+			if want := m.styles.surfaceTone(toneAccent, true).Render("SAS123"); !strings.Contains(raw, want) {
+				t.Fatalf("%dx%d wide preview selected callsign is not cyan accent", size.width, size.height)
+			}
+
+			selected := nearbyLineIndex(lines, "▸ SAS123")
+			if selected < 0 {
+				t.Fatalf("selected row glyph/identity missing:\n%s", ansi.Strip(raw))
+			}
+			if !strings.Contains(lines[selected], "A320 · SE-ABC · hex abc001") {
+				t.Fatalf("selected primary row missing context: %q", lines[selected])
+			}
+			if selected+1 >= len(lines) || !strings.Contains(lines[selected+1], "0.6 nm · N 000° · 8,400 ft · 125 kt · fix 2s") {
+				t.Fatalf("selected telemetry row missing:\n%s", ansi.Strip(raw))
+			}
+			normalBG, selectedBG := nearbySurfaceBackgrounds(t, m.styles)
+			masterWidth := splitColumns(nearbyContentWidth(size.width), 2, 4)[0]
+			assertLineBackground(t, rawLines[selected], selectedBG, masterWidth)
+			assertLineBackground(t, rawLines[selected+1], selectedBG, masterWidth)
+			unselected := nearbyLineIndex(lines, "NSZ4366", "B38M")
+			if unselected < 0 || unselected+1 >= len(lines) || !strings.Contains(lines[unselected+1], "1.8 nm · NE 045° · 12,100 ft · 210 kt · fix 4s") {
+				t.Fatalf("unselected two-line row missing:\n%s", ansi.Strip(raw))
+			}
+			assertLineBackground(t, rawLines[unselected], normalBG, masterWidth)
+			assertLineBackground(t, rawLines[unselected+1], normalBG, masterWidth)
+			for _, want := range []string{
+				"SELECTED AIRCRAFT", "SAS123", "A320 · SE-ABC · hex abc001", "0.6 nm from centre",
+				"ALTITUDE", "GROUND SPEED", "BEARING", "FIX AGE", "8,400 ft", "125 kt", "N 000°", "2s",
+			} {
+				if !strings.Contains(ansi.Strip(raw), want) {
+					t.Errorf("wide preview missing %q:\n%s", want, ansi.Strip(raw))
+				}
+			}
+
+			next := updateNearby(m, tea.KeyPressMsg{Code: tea.KeyDown})
+			nextRaw := next.View().Content
+			nextLines := assertNearbyFits(t, ansi.Strip(nextRaw), size.width, size.height)
+			if nearbyLineIndex(nextLines, "▸ NSZ4366") < 0 || nearbyLineIndex(nextLines, "▸ SAS123") >= 0 {
+				t.Fatalf("selection highlight did not move:\n%s", ansi.Strip(nextRaw))
+			}
+			width := nearbyContentWidth(size.width)
+			widths := splitColumns(width, 2, 4)
+			preview := ansi.Strip(strings.Join(next.detailedPreviewLines(widths[1], next.rows(), next.index(next.rows()), true), "\n"))
+			for _, want := range []string{"NSZ4366", "12,100 ft", "210 kt", "NE 045°", "4s"} {
+				if !strings.Contains(preview, want) {
+					t.Errorf("preview did not update with %q:\n%s", want, preview)
+				}
+			}
+			for _, old := range []string{"SAS123", "8,400 ft", "125 kt"} {
+				if strings.Contains(preview, old) {
+					t.Errorf("preview retained stale value %q:\n%s", old, preview)
+				}
+			}
+		})
+	}
+}
+
+func TestNearbyWidePreviewStatesAndLongValues(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	s := richNearbySnapshot(now)
+	m := nearbyViewModel(s, 120, 32)
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyDown})
+	view := ansi.Strip(m.View().Content)
+	assertNearbyFits(t, view, 120, 32)
+	for _, want := range []string{"▸ RYR9UJ", "GROUND", "18 kt", "E 090°", "surface report"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("on-ground preview missing %q:\n%s", want, view)
+		}
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyDown})
+	view = ansi.Strip(m.View().Content)
+	assertNearbyFits(t, view, 120, 32)
+	for _, want := range []string{"▸ TEST123", "ALTITUDE", "GROUND SPEED", "unavailable", "S 180°", "8s"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("unavailable preview missing %q:\n%s", want, view)
+		}
+	}
+	long := richNearbySnapshot(now)
+	long.Aircraft[0].Callsign = "LONGIDENT123"
+	long.Aircraft[0].AltitudeFeet = ptr(123456789.0)
+	long.Aircraft[0].GroundSpeed = ptr(1234.56)
+	long.Aircraft[0].Registration = "SE-LONG-REGISTRATION"
+	m = nearbyViewModel(long, 110, 32)
+	view = ansi.Strip(m.View().Content)
+	assertNearbyFits(t, view, 110, 32)
+	for _, want := range []string{"▸ LONGIDENT123", "123,456,789 ft", "1,235 kt", "SE-LONG-REGISTRATION"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("long-value preview missing %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestNearbySelectedSurfaceAdaptsTheme(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	for _, tc := range []struct{ name, hint string }{{"light", "0;15"}, {"dark", "15;0"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("COLORFGBG", tc.hint)
+			p := newPalette()
+			normalBG, selectedBG := nearbySurfaceBackgrounds(t, p)
+			m := newNearbyModel(richNearbySnapshot(now), 10*time.Second)
+			m.styles = p
+			m = updateNearby(m, nearbyMsg(richNearbySnapshot(now)))
+			m = updateNearby(m, tea.WindowSizeMsg{Width: 120, Height: 32})
+			raw := m.View().Content
+			lines := strings.Split(ansi.Strip(raw), "\n")
+			rawLines := strings.Split(raw, "\n")
+			selected := nearbyLineIndex(lines, "▸ SAS123")
+			unselected := nearbyLineIndex(lines, "NSZ4366", "B38M")
+			if selected < 0 || unselected < 0 {
+				t.Fatalf("rows missing:\n%s", ansi.Strip(raw))
+			}
+			masterWidth := splitColumns(nearbyContentWidth(120), 2, 4)[0]
+			assertLineBackground(t, rawLines[selected], selectedBG, masterWidth)
+			assertLineBackground(t, rawLines[unselected], normalBG, masterWidth)
+			if selectedBG == normalBG {
+				t.Fatal("theme did not provide a distinct selected surface")
+			}
+			if want := m.styles.surfaceTone(toneAccent, true).Render("SAS123"); !strings.Contains(raw, want) {
+				t.Fatal("theme did not render wide preview callsign in accent cyan")
+			}
+		})
+	}
+}
+
+func TestNearbyInlineFallback(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	for _, size := range []struct{ width, height int }{{80, 24}, {60, 24}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			s := richNearbySnapshot(now)
+			m := nearbyViewModel(s, size.width, size.height)
+			if got := m.layoutKind(); got != nearbyInline {
+				t.Fatalf("layout = %v, want inline", got)
+			}
+			if page := m.pageSize(); page < len(s.Aircraft) {
+				t.Fatalf("inline page size = %d, want all %d populated rows visible", page, len(s.Aircraft))
+			}
+			view := ansi.Strip(m.View().Content)
+			lines := assertNearbyFits(t, view, size.width, size.height)
+			preview := nearbyLineIndex(lines, "SELECTED AIRCRAFT")
+			if preview < 0 {
+				t.Fatalf("inline condensed preview rule missing:\n%s", view)
+			}
+			for _, row := range []struct{ callsign, context string }{
+				{"SAS123", "A320 · SE-ABC · hex abc001"},
+				{"NSZ4366", "B38M · SE-DEF · hex abc002"},
+				{"RYR9UJ", "B738 · EI-EFG · hex abc003"},
+				{"TEST123", "A20N · SE-GHI · hex abc004"},
+			} {
+				rowIndex := nearbyLineIndex(lines, "▸ "+row.callsign)
+				if rowIndex < 0 {
+					rowIndex = nearbyLineIndex(lines, "  "+row.callsign)
+				}
+				if rowIndex < 0 || rowIndex >= preview || !strings.Contains(lines[rowIndex], row.context) {
+					t.Fatalf("inline visible row %s/%s missing or not before preview:\n%s", row.callsign, row.context, view)
+				}
+			}
+			if !strings.Contains(view, "rows 1–4/4") {
+				t.Errorf("inline list row range missing:\n%s", view)
+			}
+			for _, want := range []string{
+				"SAS123 · A320 · SE-ABC · abc001",
+				"ALT 8,400 ft · GS 125 kt",
+				"0.6nm · N 000° · fix 2s",
+			} {
+				if !strings.Contains(view, want) {
+					t.Errorf("inline condensed summary missing %q:\n%s", want, view)
+				}
+			}
+			for _, forbidden := range []string{"ALTITUDE", "GROUND SPEED", "BEARING", "FIX AGE"} {
+				if strings.Contains(view, forbidden) {
+					t.Errorf("inline layout rendered large 2x2 preview card label %q:\n%s", forbidden, view)
+				}
+			}
+		})
+	}
+}
+
+func TestNearbyInlinePagingRowsRangeAt80x24(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	s := richNearbySnapshot(now)
+	base := richNearbySnapshot(now)
+	for i := 0; i < 4; i++ {
+		row := base.Aircraft[0]
+		row.Hex = fmt.Sprintf("%06x", 0xdef100+i)
+		row.Callsign = fmt.Sprintf("PAGE%02d", i)
+		row.DistanceNM = 10 + float64(i)
+		row.Latitude = ptr(59.33 + float64(i)*0.01)
+		s.Aircraft = append(s.Aircraft, row)
+	}
+	m := nearbyViewModel(s, 80, 24)
+	page := m.pageSize()
+	total := len(m.rows())
+	if page < 4 || page >= total {
+		t.Fatalf("80x24 inline page size = %d for %d rows, want 4..%d", page, total, total-1)
+	}
+	rowRange := func(first, last int) string {
+		return fmt.Sprintf("rows %d–%d/%d", first, last, total)
+	}
+	assertRange := func(t *testing.T, m nearbyModel, first, last int) string {
+		t.Helper()
+		view := ansi.Strip(m.View().Content)
+		assertNearbyFits(t, view, 80, 24)
+		if want := rowRange(first, last); !strings.Contains(view, want) {
+			t.Fatalf("80x24 inline row range missing %q:\n%s", want, view)
+		}
+		return view
+	}
+
+	view := assertRange(t, m, 1, page)
+	if !strings.Contains(view, "▸ SAS123") {
+		t.Fatalf("initial selection missing:\n%s", view)
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyDown})
+	view = assertRange(t, m, 1, page)
+	if !strings.Contains(view, "▸ NSZ4366") {
+		t.Fatalf("selection change did not update list:\n%s", view)
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	selectedIndex := m.index(m.rows())
+	wantFirst := max(1, selectedIndex-page+2)
+	wantLast := min(total, wantFirst+page-1)
+	view = assertRange(t, m, wantFirst, wantLast)
+	if !strings.Contains(view, "▸ "+m.rows()[selectedIndex].Callsign) {
+		t.Fatalf("PgDown selected row not visible:\n%s", view)
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnd})
+	last := m.rows()[total-1]
+	if m.selected != last.Hex {
+		t.Fatalf("End selected %q, want %q", m.selected, last.Hex)
+	}
+	view = assertRange(t, m, total-page+1, total)
+	if !strings.Contains(view, "▸ "+last.Callsign) {
+		t.Fatalf("End selected row not visible:\n%s", view)
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyHome})
+	view = assertRange(t, m, 1, page)
+	if !strings.Contains(view, "▸ SAS123") {
+		t.Fatalf("Home did not restore first row:\n%s", view)
+	}
+}
+
+func TestNearbyCompactFallbackStatesAndLongValues(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	for _, size := range []struct{ width, height int }{{60, 18}, {38, 14}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			s := richNearbySnapshot(now)
+			m := nearbyViewModel(s, size.width, size.height)
+			if got := m.layoutKind(); got != nearbyCompact {
+				t.Fatalf("layout = %v, want compact", got)
+			}
+			lines := assertNearbyFits(t, ansi.Strip(m.View().Content), size.width, size.height)
+			selected := nearbyLineIndex(lines, "▸ SAS123")
+			if selected < 0 || strings.Contains(lines[selected], "…") {
+				t.Fatalf("compact selected row missing or truncated: %q", lines[selected])
+			}
+			for _, want := range []string{"0.6nm", "8,400ft", "125kt", "2s"} {
+				if !strings.Contains(lines[selected], want) {
+					t.Errorf("compact row missing %q: %q", want, lines[selected])
+				}
+			}
+			view := strings.Join(lines, "\n")
+			for _, want := range []string{"SAS123 · A320 · SE-ABC · abc001", "ALT 8,400 ft · GS 125 kt", "0.6nm · N 000° · fix 2s"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("compact preview missing %q:\n%s", want, view)
+				}
+			}
+
+			m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyDown})
+			m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyDown})
+			view = ansi.Strip(m.View().Content)
+			assertNearbyFits(t, view, size.width, size.height)
+			for _, want := range []string{"▸ RYR9UJ", "GROUND", "18kt", "ALT GROUND · GS 18 kt", "E 090°"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("compact on-ground state missing %q:\n%s", want, view)
+				}
+			}
+
+			m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyDown})
+			view = ansi.Strip(m.View().Content)
+			assertNearbyFits(t, view, size.width, size.height)
+			for _, want := range []string{"▸ TEST123", "ALT unavailable · GS unavailable", "fix 8s"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("compact unavailable state missing %q:\n%s", want, view)
+				}
+			}
+
+			long := richNearbySnapshot(now)
+			long.Aircraft[0].Callsign = "LONGIDENT123"
+			long.Aircraft[0].AltitudeFeet = ptr(123456789.0)
+			long.Aircraft[0].GroundSpeed = ptr(1234.56)
+			m = nearbyViewModel(long, size.width, size.height)
+			view = ansi.Strip(m.View().Content)
+			assertNearbyFits(t, view, size.width, size.height)
+			if !strings.Contains(view, "LONGIDENT123") || !strings.Contains(view, "123,456,789 ft") || !strings.Contains(view, "1,235 kt") {
+				t.Errorf("compact long values missing or overflowed:\n%s", view)
+			}
+		})
+	}
+}
+
+func TestNearbyResizePromptAndSupportedMinimum(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	s := richNearbySnapshot(now)
+	for _, size := range []struct{ width, height int }{{37, 14}, {38, 13}} {
+		m := nearbyViewModel(s, size.width, size.height)
+		view := ansi.Strip(m.View().Content)
+		assertNearbyFits(t, view, size.width, size.height)
+		if !strings.Contains(view, "Resize terminal to at least 38×14.") || !strings.Contains(view, "AEROLATCH / NEARBY") {
+			t.Errorf("resize prompt missing at %dx%d:\n%s", size.width, size.height, view)
+		}
+	}
+	narrow := nearbyViewModel(s, 30, 10)
+	view := ansi.Strip(narrow.View().Content)
+	assertNearbyFits(t, view, 30, 10)
+	if !strings.Contains(view, "AEROLATCH / NEARBY") || !strings.Contains(view, "Resize terminal") || strings.Contains(view, "SAS123") {
+		t.Errorf("narrow 30x10 prompt incorrect:\n%s", view)
+	}
+	m := nearbyViewModel(s, 38, 14)
+	view = ansi.Strip(m.View().Content)
+	assertNearbyFits(t, view, 38, 14)
+	if strings.Contains(view, "Resize terminal") || !strings.Contains(view, "▸ SAS123") || !strings.Contains(view, "ALT 8,400 ft · GS 125 kt") {
+		t.Errorf("supported 38x14 compact fallback incorrect:\n%s", view)
+	}
+}
+
+func TestNearbyHelpAttributionAndGNSSAcrossLayouts(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	makeSnapshot := func() flight.NearbySnapshot {
+		s := richNearbySnapshot(now)
+		s.Interference = &flight.InterferenceAssessment{
+			State: flight.InterferencePossible, Reason: "Sustained drops overlapped across at least three aircraft.",
+			Observed: 6, Eligible: 5, Comparable: 4, Degraded: 4, Cluster: 3,
+			WindowFrom: now.Add(-2 * time.Minute), WindowTo: now,
+			Evidence: []flight.InterferenceEvidence{
+				{Hex: "abc001", InCluster: true, Changes: []flight.InterferenceChange{{Field: "nac_p", Baseline: 11, Current: 8}}},
+				{Hex: "abc002", InCluster: true, Changes: []flight.InterferenceChange{{Field: "nic", Baseline: 8, Current: 5}}},
+				{Hex: "abc003", InCluster: true, Changes: []flight.InterferenceChange{{Field: "rc_m", Baseline: 186, Current: 500}}},
+			},
+		}
+		return s
+	}
+	for _, size := range []struct{ width, height int }{{120, 32}, {80, 24}, {60, 24}, {60, 18}, {38, 14}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			m := nearbyViewModel(makeSnapshot(), size.width, size.height)
+			view := ansi.Strip(m.View().Content)
+			assertNearbyFits(t, view, size.width, size.height)
+			for _, want := range []string{"AEROLATCH / NEARBY", "Stockholm", "Radius: 25 nm", "4 FRESH", "ADSB.fi · fetched", "GNSS", "open-meteo.com", "quit"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("primary view missing %q:\n%s", want, view)
+				}
+			}
+			if strings.Contains(view, "FRESH AIRCRAFT") {
+				t.Errorf("provider line retained redundant fresh count:\n%s", view)
+			}
+			if !strings.Contains(view, "geonames.org") && !strings.Contains(view, "GeoNames") {
+				t.Errorf("primary view missing GeoNames attribution:\n%s", view)
+			}
+			help := ansi.Strip(updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"}).View().Content)
+			assertNearbyFits(t, help, size.width, size.height)
+			for _, want := range []string{"NEARBY HELP", "abc001", "open-meteo.com", "adsb.lol", "quit"} {
+				if !strings.Contains(help, want) {
+					t.Errorf("help missing %q:\n%s", want, help)
+				}
+			}
+		})
+	}
+}
+
+func TestNearbySelectionLostAndRetainedVisualState(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	s := richNearbySnapshot(now)
+	m := nearbyViewModel(s, 110, 32)
+	retained := s
+	retained.Status, retained.Error = "retrying", "rate limited"
+	retained.LastObserved, retained.Aircraft = s.Aircraft, nil
+	m = updateNearby(m, nearbyMsg(retained))
+	view := ansi.Strip(m.View().Content)
+	assertNearbyFits(t, view, 110, 32)
+	for _, want := range []string{"NOT CURRENT", "Retained observations are not selectable", "SAS123", "NSZ4366"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("retained view missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "▸") {
+		t.Errorf("retained observations showed active selection glyph:\n%s", view)
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.picked != "" {
+		t.Fatal("retained observation selected for detail")
+	}
+
+	fresh := richNearbySnapshot(now)
+	fresh.Aircraft = fresh.Aircraft[1:]
+	m = updateNearby(m, nearbyMsg(fresh))
+	view = ansi.Strip(m.View().Content)
+	assertNearbyFits(t, view, 110, 32)
+	if !strings.Contains(view, "Selected aircraft left the fresh list") || strings.Contains(view, "▸") {
+		t.Errorf("selection-lost view incorrect:\n%s", view)
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.picked != "" {
+		t.Fatal("selection lost allowed Enter to pick another aircraft")
+	}
+}
+
+func TestNearbyPagingBoundsAndScrolling(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	s := richNearbySnapshot(now)
+	base := richNearbySnapshot(now)
+	for i := 0; i < 10; i++ {
+		row := base.Aircraft[0]
+		row.Hex = fmt.Sprintf("%06x", 0xdef000+i)
+		row.Callsign = fmt.Sprintf("PAGE%02d", i)
+		row.DistanceNM = 10 + float64(i)
+		row.Latitude = ptr(59.33 + float64(i)*0.01)
+		s.Aircraft = append(s.Aircraft, row)
+	}
+	m := nearbyViewModel(s, 110, 32)
+	page := m.pageSize()
+	if page < 2 || page >= len(m.rows()) {
+		t.Fatalf("page size = %d for %d rows", page, len(m.rows()))
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnd})
+	last := m.rows()[len(m.rows())-1]
+	if m.selected != last.Hex {
+		t.Fatalf("End selected %q, want %q", m.selected, last.Hex)
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "▸ "+last.Callsign) {
+		t.Fatalf("End did not scroll selected row into view:\n%s", view)
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	if m.selected != last.Hex {
+		t.Fatal("PgDown moved past the final row")
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyHome})
+	if m.selected != m.rows()[0].Hex {
+		t.Fatal("Home did not select the first row")
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyUp})
+	if m.selected != m.rows()[0].Hex {
+		t.Fatal("Up moved before the first row")
+	}
+	m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	if want := m.rows()[min(len(m.rows())-1, page)].Hex; m.selected != want {
+		t.Fatalf("PgDown selected %q, want %q", m.selected, want)
+	}
+}
+
+// Opt-in fixture for deterministic populated nearby PTY screenshots.
+func TestNearbyRichTerminalHelper(t *testing.T) {
+	if os.Getenv("AEROLATCH_TUI_TEST") != "nearby-rich" {
+		t.Skip("PTY screenshot helper")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	scan := func(ctx context.Context, emit func(flight.NearbySnapshot) error) error {
+		if err := emit(richNearbySnapshot(time.Now().UTC())); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	track := func(ctx context.Context, selection flight.Selection, emit func(flight.Snapshot) error) error {
+		s := fixture(time.Now().UTC())
+		s.Query = selection.Aircraft.Hex
+		if err := emit(s); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if err := Browse(ctx, os.Stdin, os.Stdout, richNearbySnapshot(time.Now().UTC()), 10*time.Second, scan, track); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintln(os.Stdout, "NEARBY_RICH_OK")
+}
+
+func TestNearbyProviderLineOmitsFreshCountAndKeepsStates(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	t.Run("active", func(t *testing.T) {
+		m := nearbyViewModel(richNearbySnapshot(now), 120, 32)
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, "ADSB.fi · fetched 0s ago") ||
+			!strings.Contains(view, "● 4 FRESH") ||
+			strings.Contains(view, "FRESH AIRCRAFT") {
+			t.Fatalf("active provider/status line incorrect:\n%s", view)
+		}
+	})
+	t.Run("loading", func(t *testing.T) {
+		m := newNearbyModel(richNearbySnapshot(now), 10*time.Second)
+		m = updateNearby(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+		view := ansi.Strip(m.View().Content)
+		assertNearbyFits(t, view, 80, 24)
+		if !strings.Contains(view, "ADSB.fi · CONNECTING · fetched waiting") ||
+			!strings.Contains(view, "● CONNECTING") ||
+			strings.Contains(view, "FRESH AIRCRAFT") {
+			t.Fatalf("loading provider/status line incorrect:\n%s", view)
+		}
+	})
+	t.Run("error and retry", func(t *testing.T) {
+		s := richNearbySnapshot(now)
+		s.Status, s.Error = "retrying", "rate limited"
+		s.RetryAt = ptr(now.Add(5 * time.Second))
+		s.LastObserved, s.Aircraft = s.Aircraft, nil
+		m := nearbyViewModel(s, 80, 24)
+		view := ansi.Strip(m.View().Content)
+		assertNearbyFits(t, view, 80, 24)
+		for _, want := range []string{"ADSB.fi · RETRYING / NOT CURRENT · fetched 0s ago", "▲ NOT CURRENT", "rate limited", "retry "} {
+			if !strings.Contains(view, want) {
+				t.Errorf("error/retry view missing %q:\n%s", want, view)
+			}
+		}
+		if strings.Contains(view, "FRESH AIRCRAFT") {
+			t.Errorf("error provider line retained fresh count:\n%s", view)
+		}
+	})
+	t.Run("stopped", func(t *testing.T) {
+		m := nearbyViewModel(richNearbySnapshot(now), 80, 24)
+		m = updateNearby(m, doneMsg{})
+		view := ansi.Strip(m.View().Content)
+		assertNearbyFits(t, view, 80, 24)
+		if !strings.Contains(view, "ADSB.fi · STOPPED · fetched 0s ago") || !strings.Contains(view, "■ STOPPED") || strings.Contains(view, "FRESH AIRCRAFT") {
+			t.Fatalf("stopped provider/status line incorrect:\n%s", view)
+		}
+	})
+}
+
+func TestNearbyLoadingEmptyAndRetainedStatesAcrossLayouts(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	base := richNearbySnapshot(now)
+	for _, size := range []struct{ width, height int }{{120, 32}, {80, 24}, {38, 14}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			m := newNearbyModel(base, 10*time.Second)
+			m = updateNearby(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			view := ansi.Strip(m.View().Content)
+			assertNearbyFits(t, view, size.width, size.height)
+			for _, want := range []string{"AEROLATCH / NEARBY", "CONNECTING", "Waiting for aircraft", "open-meteo.com", "quit"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("loading view missing %q:\n%s", want, view)
+				}
+			}
+
+			empty := base
+			empty.Aircraft = nil
+			empty.Excluded = 0
+			m = nearbyViewModel(empty, size.width, size.height)
+			view = ansi.Strip(m.View().Content)
+			assertNearbyFits(t, view, size.width, size.height)
+			for _, want := range []string{"0 FRESH", "No fresh positions in radius", "open-meteo.com", "quit"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("empty view missing %q:\n%s", want, view)
+				}
+			}
+
+			retained := base
+			retained.Aircraft = nil
+			retained.LastObserved = base.Aircraft
+			retained.Status, retained.Error = "retrying", "rate limited"
+			m = nearbyViewModel(retained, size.width, size.height)
+			view = ansi.Strip(m.View().Content)
+			assertNearbyFits(t, view, size.width, size.height)
+			for _, want := range []string{"NOT CURRENT", "rate limited", "SAS123", "open-meteo.com", "quit"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("retained view missing %q:\n%s", want, view)
+				}
+			}
+			if strings.Contains(view, "▸") {
+				t.Errorf("retained view presented a selectable row:\n%s", view)
+			}
+			m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			if m.picked != "" {
+				t.Fatal("retained observation was selected for detail")
+			}
+		})
+	}
+}
+
+func TestNearbyReplayControlsAcrossLayouts(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	for _, size := range []struct{ width, height int }{{120, 32}, {80, 24}, {38, 14}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			m := nearbyViewModel(richNearbySnapshot(now), size.width, size.height)
+			m.detailDisabled = true
+			view := ansi.Strip(m.View().Content)
+			assertNearbyFits(t, view, size.width, size.height)
+			if !strings.Contains(strings.ToLower(view), "replay") && !strings.Contains(view, "unavailable") {
+				t.Errorf("replay footer lacks disabled detail explanation:\n%s", view)
+			}
+			m = updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			if m.picked != "" {
+				t.Fatal("replay entered detail")
+			}
+			help := ansi.Strip(updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"}).View().Content)
+			assertNearbyFits(t, help, size.width, size.height)
+			if !strings.Contains(help, "Enter unavailable in replay") {
+				t.Errorf("replay help lacks explanation:\n%s", help)
+			}
+		})
+	}
+}

@@ -170,7 +170,19 @@ The lookup happens once at startup. Ambiguous searches show an interactive locat
 picker; JSON and nonterminal commands instead list IDs to select with `--place-id`.
 No geocoding API key is needed for non-commercial use.
 
-The dashboard shows distance, compass bearing, altitude, speed, and position age.
+The dashboard shows distance, compass bearing, altitude, ground speed, and
+position age. Wide terminals use a master-detail layout with nearest-first,
+two-line aircraft rows and a live selected-aircraft preview with 2×2 metric
+cards; the selected row is marked with **▸** and a distinct full-row surface,
+never colour alone, and the preview callsign uses the accent cyan tone. Medium
+terminals show the list inline above a condensed selected-aircraft summary
+(identity, ALT/GROUND, GS, distance, bearing, and fix age) so more aircraft rows
+stay visible, while compact terminals use condensed rows and a compact preview
+that still keep the same key facts readable. The header badge shows the fresh
+aircraft count; the provider line keeps source and fetched age without repeating
+that count. The list shows its visible `rows X–Y/N` range when scrolling or
+paging. **GROUND** and **unavailable** are shown honestly, and terminals smaller
+than 38×14 show a resize prompt.
 Use **↑↓ / j k** to select an aircraft, **Enter** to track it by hex, and **Esc** to
 return to a freshly polled nearby list. In the selected-aircraft detail view,
 **`r`** starts/stops an independent `<hex>.ndjson` track recording in the current

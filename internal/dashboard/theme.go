@@ -28,16 +28,17 @@ const (
 // components. The terminal's default background remains untouched; surfaces
 // apply only to card/panel content areas.
 type themeTokens struct {
-	surface color.Color
-	rule    color.Color
-	ink     color.Color
-	muted   color.Color
-	subtle  color.Color
-	accent  color.Color
-	brand   color.Color
-	good    color.Color
-	warn    color.Color
-	bad     color.Color
+	surface         color.Color
+	surfaceSelected color.Color
+	rule            color.Color
+	ink             color.Color
+	muted           color.Color
+	subtle          color.Color
+	accent          color.Color
+	brand           color.Color
+	good            color.Color
+	warn            color.Color
+	bad             color.Color
 }
 
 type palette struct {
@@ -56,16 +57,17 @@ func newPalette() palette {
 		return lipgloss.NewStyle().Foreground(lightDark(lipgloss.Color(light), lipgloss.Color(dark)))
 	}
 	tokens := themeTokens{
-		surface: pick("#E2E8F0", "#1B2A3A"),
-		rule:    pick("#CBD5E1", "#4E4E4E"),
-		ink:     pick("#0F172A", "#E6EEF5"),
-		muted:   pick("#475569", "#94A7B0"),
-		subtle:  pick("#64748B", "#647787"),
-		accent:  pick("#007A80", "#63E6DF"),
-		brand:   pick("#0E7490", "#67E8F9"),
-		good:    pick("#087A36", "#80ED99"),
-		warn:    pick("#996000", "#F5C76B"),
-		bad:     pick("#B52540", "#FF728A"),
+		surface:         pick("#E2E8F0", "#1B2A3A"),
+		surfaceSelected: pick("#CBD5E1", "#25485C"),
+		rule:            pick("#CBD5E1", "#4E4E4E"),
+		ink:             pick("#0F172A", "#E6EEF5"),
+		muted:           pick("#475569", "#94A7B0"),
+		subtle:          pick("#64748B", "#647787"),
+		accent:          pick("#007A80", "#63E6DF"),
+		brand:           pick("#0E7490", "#67E8F9"),
+		good:            pick("#087A36", "#80ED99"),
+		warn:            pick("#996000", "#F5C76B"),
+		bad:             pick("#B52540", "#FF728A"),
 	}
 	return palette{
 		border: style("#168052", "#277C5C"), title: style("#007A80", "#63E6DF").Bold(true),
@@ -124,6 +126,14 @@ func (p palette) defaultTone(tone componentTone, bold bool) lipgloss.Style {
 
 func (p palette) surfaceTone(tone componentTone, bold bool) lipgloss.Style {
 	style := lipgloss.NewStyle().Background(p.tokens.surface).Foreground(toneColor(p.tokens, tone))
+	if bold {
+		style = style.Bold(true)
+	}
+	return style
+}
+
+func (p palette) selectedSurfaceTone(tone componentTone, bold bool) lipgloss.Style {
+	style := lipgloss.NewStyle().Background(p.tokens.surfaceSelected).Foreground(toneColor(p.tokens, tone))
 	if bold {
 		style = style.Bold(true)
 	}

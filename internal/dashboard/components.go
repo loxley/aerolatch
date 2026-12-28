@@ -74,19 +74,47 @@ func surfaceContentWidth(width int) int {
 	return max(0, width-2*surfacePadding(width))
 }
 
-// renderSurfaceRow paints one complete row with the same solid surface
-// background, including both horizontal padding margins. Every row of a
-// borderless card uses this helper, preventing default-background gaps.
-func renderSurfaceRow(p palette, width int, spans ...inlineSpan) string {
+// renderSurfaceRowOn paints one complete row on a chosen solid surface
+// background, including both horizontal padding margins.
+func renderSurfaceRowOn(p palette, width int, styleFor func(componentTone, bool) lipgloss.Style, spans ...inlineSpan) string {
 	if width <= 0 {
 		return ""
 	}
 	pad := surfacePadding(width)
 	contentWidth := max(0, width-2*pad)
-	base := p.surfaceTone(toneMuted, false)
-	body := renderStyledSpans(contentWidth, spans, p.surfaceTone, base)
+	base := styleFor(toneMuted, false)
+	body := renderStyledSpans(contentWidth, spans, styleFor, base)
 	padText := base.Render(strings.Repeat(" ", pad))
 	return padText + body + padText
+}
+
+// renderSurfaceRow paints one complete row with the same solid surface
+// background, including both horizontal padding margins. Every row of a
+// borderless card uses this helper, preventing default-background gaps.
+func renderSurfaceRow(p palette, width int, spans ...inlineSpan) string {
+	return renderSurfaceRowOn(p, width, p.surfaceTone, spans...)
+}
+
+// renderSelectedSurfaceRow paints a complete selected row with the adaptive
+// selected-surface highlight.
+func renderSelectedSurfaceRow(p palette, width int, spans ...inlineSpan) string {
+	return renderSurfaceRowOn(p, width, p.selectedSurfaceTone, spans...)
+}
+
+// renderSurfaceCard renders content rows on a borderless slate surface with
+// optional symmetrical surface padding rows.
+func renderSurfaceCard(p palette, width int, verticalPadding bool, rows [][]inlineSpan) []string {
+	lines := make([]string, 0, len(rows)+2)
+	if verticalPadding {
+		lines = append(lines, renderSurfaceRow(p, width))
+	}
+	for _, row := range rows {
+		lines = append(lines, renderSurfaceRow(p, width, row...))
+	}
+	if verticalPadding {
+		lines = append(lines, renderSurfaceRow(p, width))
+	}
+	return lines
 }
 
 type statusBadgeSpec struct {

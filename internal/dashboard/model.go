@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -376,11 +375,4 @@ func (m model) aircraft() (*flight.Aircraft, bool) {
 
 func human(value string) string {
 	return strings.ReplaceAll(value, "_", " ")
-}
-
-func measurement(value *float64, unit string) string {
-	if value == nil {
-		return "unavailable"
-	}
-	return fmt.Sprintf("%.0f %s", *value, unit)
 }

@@ -420,7 +420,7 @@ def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
         terminal.wait(b"CHOOSE LOCATION")
         terminal.queries_allowed = False
         start = terminal.send(b"j\r")
-        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"AEROLATCH / NEARBY", start)
         identity = b"SAS1021" if mode.startswith("nearby-cli-swedavia") else b"TEST123"
         terminal.wait(identity, start)
         for _ in range(cycles):
@@ -456,7 +456,7 @@ def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
             if returns:
                 started = time.monotonic()
                 start = terminal.send(b"\x1b")
-                terminal.wait(b"NEARBY AIRCRAFT", start)
+                terminal.wait(b"AEROLATCH / NEARBY", start)
                 assert time.monotonic() - started < 1, "Esc waited on network/route lookup"
                 if mode != "nearby-cli-cooldown":
                     terminal.wait(identity, start)
@@ -472,7 +472,7 @@ def nearby_web_scenario(binary, name):
         terminal.wait(b"CHOOSE LOCATION")
         terminal.queries_allowed = False
         start = terminal.send(b"j\r")
-        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"AEROLATCH / NEARBY", start)
         terminal.wait(b"TEST123", start)
         start = terminal.send(b"\r")
         terminal.wait(b"AEROLATCH / TRACK", start)
@@ -481,7 +481,7 @@ def nearby_web_scenario(binary, name):
         start = terminal.send(b"w")
         terminal.wait(b"Web view: http://127.0.0.1", start)
         start = terminal.send(b"\x1b")
-        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"AEROLATCH / NEARBY", start)
         terminal.wait(b"TEST123", start)
         start = terminal.send(b"\r")
         terminal.wait(b"AEROLATCH / TRACK", start)
@@ -501,7 +501,7 @@ def nearby_record_scenario(binary, name):
         terminal.wait(b"CHOOSE LOCATION")
         terminal.queries_allowed = False
         start = terminal.send(b"j\r")
-        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"AEROLATCH / NEARBY", start)
         terminal.wait(b"TEST123", start)
         # List r must not start recording; only nearby detail owns a track controller.
         terminal.send(b"r")
@@ -513,7 +513,7 @@ def nearby_record_scenario(binary, name):
         start = terminal.send(b"r")
         terminal.wait(b"REC abc001.ndjson", start)
         start = terminal.send(b"\x1b")
-        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"AEROLATCH / NEARBY", start)
         terminal.wait(b"TEST123", start)
         terminal.finish(marker=b"CLI_NEARBY_RECORD_OK")
         print(f"PASS foreground PTY: {name}")
@@ -524,7 +524,7 @@ def nearby_record_scenario(binary, name):
 def replay_scenario(binary, name):
     terminal = Terminal(binary, "nearby-replay", sessions=1)
     try:
-        terminal.wait(b"NEARBY AIRCRAFT")
+        terminal.wait(b"AEROLATCH / NEARBY")
         terminal.queries_allowed = False
         terminal.wait(b"REPLAY1")
         terminal.wait(b"REPLAY2")
