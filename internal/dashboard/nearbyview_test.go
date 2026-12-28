@@ -451,7 +451,7 @@ func TestNearbyHelpAttributionAndGNSSAcrossLayouts(t *testing.T) {
 			m := nearbyViewModel(makeSnapshot(), size.width, size.height)
 			view := ansi.Strip(m.View().Content)
 			assertNearbyFits(t, view, size.width, size.height)
-			for _, want := range []string{"AEROLATCH / NEARBY", "Stockholm", "Radius: 25 nm", "4 FRESH", "ADSB.fi · fetched", "GNSS", "open-meteo.com", "quit"} {
+			for _, want := range []string{"AEROLATCH / NEARBY", "Stockholm", "Radius: 25 nm", "4 FRESH", "ADSB.fi · fetched", "GNSS", "open-meteo.com", "Quit"} {
 				if !strings.Contains(view, want) {
 					t.Errorf("primary view missing %q:\n%s", want, view)
 				}
@@ -464,7 +464,7 @@ func TestNearbyHelpAttributionAndGNSSAcrossLayouts(t *testing.T) {
 			}
 			help := ansi.Strip(updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"}).View().Content)
 			assertNearbyFits(t, help, size.width, size.height)
-			for _, want := range []string{"NEARBY HELP", "abc001", "open-meteo.com", "adsb.lol", "quit"} {
+			for _, want := range []string{"NEARBY HELP", "abc001", "open-meteo.com", "adsb.lol", "Quit"} {
 				if !strings.Contains(help, want) {
 					t.Errorf("help missing %q:\n%s", want, help)
 				}
@@ -796,7 +796,7 @@ func TestNearbyLoadingEmptyAndRetainedStatesAcrossLayouts(t *testing.T) {
 			m = updateNearby(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
 			view := ansi.Strip(m.View().Content)
 			assertNearbyFits(t, view, size.width, size.height)
-			for _, want := range []string{"AEROLATCH / NEARBY", "CONNECTING", "Waiting for aircraft", "open-meteo.com", "quit"} {
+			for _, want := range []string{"AEROLATCH / NEARBY", "CONNECTING", "Waiting for aircraft", "open-meteo.com", "Quit"} {
 				if !strings.Contains(view, want) {
 					t.Errorf("loading view missing %q:\n%s", want, view)
 				}
@@ -808,7 +808,7 @@ func TestNearbyLoadingEmptyAndRetainedStatesAcrossLayouts(t *testing.T) {
 			m = nearbyViewModel(empty, size.width, size.height)
 			view = ansi.Strip(m.View().Content)
 			assertNearbyFits(t, view, size.width, size.height)
-			for _, want := range []string{"0 FRESH", "No fresh positions in radius", "open-meteo.com", "quit"} {
+			for _, want := range []string{"0 FRESH", "No fresh positions in radius", "open-meteo.com", "Quit"} {
 				if !strings.Contains(view, want) {
 					t.Errorf("empty view missing %q:\n%s", want, view)
 				}
@@ -821,7 +821,7 @@ func TestNearbyLoadingEmptyAndRetainedStatesAcrossLayouts(t *testing.T) {
 			m = nearbyViewModel(retained, size.width, size.height)
 			view = ansi.Strip(m.View().Content)
 			assertNearbyFits(t, view, size.width, size.height)
-			for _, want := range []string{"NOT CURRENT", "rate limited", "SAS123", "open-meteo.com", "quit"} {
+			for _, want := range []string{"NOT CURRENT", "rate limited", "SAS123", "open-meteo.com", "Quit"} {
 				if !strings.Contains(view, want) {
 					t.Errorf("retained view missing %q:\n%s", want, view)
 				}
@@ -858,5 +858,282 @@ func TestNearbyReplayControlsAcrossLayouts(t *testing.T) {
 				t.Errorf("replay help lacks explanation:\n%s", help)
 			}
 		})
+	}
+}
+
+func TestNearbyHeaderBadgesRightAlignAcrossStatesAndSizes(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	states := []struct {
+		name  string
+		badge string
+		build func() nearbyModel
+	}{
+		{
+			name: "fresh", badge: "● 4 FRESH",
+			build: func() nearbyModel {
+				m := newNearbyModel(richNearbySnapshot(now), 10*time.Second)
+				return updateNearby(m, nearbyMsg(richNearbySnapshot(now)))
+			},
+		},
+		{
+			name: "connecting", badge: "● CONNECTING",
+			build: func() nearbyModel {
+				return newNearbyModel(richNearbySnapshot(now), 10*time.Second)
+			},
+		},
+		{
+			name: "error", badge: "▲ NOT CURRENT",
+			build: func() nearbyModel {
+				s := richNearbySnapshot(now)
+				s.Status, s.Error = "retrying", "rate limited"
+				s.LastObserved, s.Aircraft = s.Aircraft, nil
+				m := newNearbyModel(s, 10*time.Second)
+				return updateNearby(m, nearbyMsg(s))
+			},
+		},
+		{
+			name: "stopped", badge: "■ STOPPED",
+			build: func() nearbyModel {
+				m := newNearbyModel(richNearbySnapshot(now), 10*time.Second)
+				m = updateNearby(m, nearbyMsg(richNearbySnapshot(now)))
+				return updateNearby(m, doneMsg{})
+			},
+		},
+		{
+			name: "zero fresh", badge: "▲ 0 FRESH",
+			build: func() nearbyModel {
+				s := richNearbySnapshot(now)
+				s.Aircraft = nil
+				m := newNearbyModel(s, 10*time.Second)
+				return updateNearby(m, nearbyMsg(s))
+			},
+		},
+	}
+	for _, size := range []struct{ width, height int }{{38, 14}, {60, 18}, {80, 24}, {120, 32}} {
+		for _, state := range states {
+			t.Run(fmt.Sprintf("%s/%dx%d", state.name, size.width, size.height), func(t *testing.T) {
+				m := updateNearby(state.build(), tea.WindowSizeMsg{Width: size.width, Height: size.height})
+				rawLines := strings.Split(m.View().Content, "\n")
+				if len(rawLines) != size.height {
+					t.Fatalf("view height = %d, want %d", len(rawLines), size.height)
+				}
+				header := ansi.Strip(rawLines[0])
+				if got := ansi.StringWidth(header); got != size.width-1 {
+					t.Fatalf("header width = %d, want %d: %q", got, size.width-1, header)
+				}
+				if !strings.HasSuffix(header, state.badge) {
+					t.Fatalf("header %q does not end with %q", header, state.badge)
+				}
+				if strings.HasPrefix(header, "AEROLATCH") {
+					t.Fatalf("header lacks outer margin: %q", header)
+				}
+			})
+		}
+	}
+}
+
+func TestNearbyFooterAnchorsAcrossModesAndMinimumWidths(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	modes := []string{"normal", "replay", "help", "picker"}
+	for _, size := range []struct{ width, height int }{{38, 14}, {60, 18}, {80, 24}, {120, 32}} {
+		for _, mode := range modes {
+			t.Run(fmt.Sprintf("%s/%dx%d", mode, size.width, size.height), func(t *testing.T) {
+				m := nearbyViewModel(richNearbySnapshot(now), size.width, size.height)
+				switch mode {
+				case "replay":
+					m.detailDisabled = true
+				case "help":
+					m = updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"})
+				case "picker":
+					m = updateNearby(m, tea.KeyPressMsg{Code: 'T', Text: "T"})
+				}
+				raw := m.View().Content
+				rawLines := strings.Split(raw, "\n")
+				if len(rawLines) != size.height {
+					t.Fatalf("view height = %d, want %d", len(rawLines), size.height)
+				}
+				for _, line := range rawLines {
+					if ansi.StringWidth(ansi.Strip(line)) > size.width-1 {
+						t.Fatalf("row overflowed margins: %q", ansi.Strip(line))
+					}
+				}
+				if strings.TrimSpace(ansi.Strip(rawLines[len(rawLines)-1])) == "" {
+					t.Fatalf("footer not anchored:\n%s", ansi.Strip(raw))
+				}
+				if mode == "picker" {
+					keyLines := pickerKeyLines(viewportWidth(size.width), m.styles)
+					if len(keyLines) == 0 || len(rawLines) < 1+len(keyLines) {
+						t.Fatalf("picker key rows = %d, height = %d", len(keyLines), len(rawLines))
+					}
+					view := ansi.Strip(raw)
+					enterHint := "[Enter] Save"
+					if size.width >= 80 {
+						enterHint = "[Enter] Apply & Save"
+					}
+					for _, want := range []string{enterHint, "[Esc] Cancel", "[q] Quit"} {
+						if !strings.Contains(view, want) {
+							t.Fatalf("picker missing %q:\n%s", want, view)
+						}
+					}
+					if size.width == 38 && len(keyLines) != 2 {
+						t.Fatalf("minimum picker key rows = %d, want 2", len(keyLines))
+					}
+					return
+				}
+				if len(rawLines) < 2 {
+					t.Fatal("missing footer rows")
+				}
+				attribution := strings.TrimSpace(ansi.Strip(rawLines[len(rawLines)-2]))
+				keys := strings.TrimSpace(ansi.Strip(rawLines[len(rawLines)-1]))
+				if attribution == "" || !strings.Contains(attribution, "http") {
+					t.Fatalf("attribution footer not anchored above keys: %q", attribution)
+				}
+				switch mode {
+				case "help":
+					if keys != "[? / Esc] Close Help   [q] Quit" {
+						t.Fatalf("help footer = %q", keys)
+					}
+				case "replay":
+					if size.width >= 80 && keys != "[↑↓] Select   [Enter] Unavailable   [T] Theme   [?] Help   [q] Quit" {
+						t.Fatalf("wide replay footer = %q", keys)
+					}
+					if size.width == 60 {
+						if keys != "[↑↓] Select   [T] Theme   [?] Help   [q] Quit   Replay" {
+							t.Fatalf("60-column replay footer = %q", keys)
+						}
+					}
+					if size.width == 38 {
+						if keys != "[↑↓] Replay   [?] Help   [q] Quit" {
+							t.Fatalf("minimum replay footer = %q", keys)
+						}
+					}
+				default:
+					if size.width >= 80 && keys != "[↑↓] Select   [Enter] Track   [T] Theme   [?] Help   [q] Quit" {
+						t.Fatalf("wide normal footer = %q", keys)
+					}
+					if size.width == 38 && keys != "[↑↓] Select   [?] Help   [q] Quit" {
+						t.Fatalf("minimum normal footer = %q", keys)
+					}
+					if size.width == 60 && keys != "[↑↓] Select   [T] Theme   [?] Help   [q] Quit" {
+						t.Fatalf("60-column normal footer = %q", keys)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestNearbyHelpControlsAliasesAndReplayGuidance(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	for _, size := range []struct{ width, height int }{{38, 14}, {80, 24}, {120, 32}} {
+		for _, replay := range []bool{false, true} {
+			t.Run(fmt.Sprintf("replay=%v/%dx%d", replay, size.width, size.height), func(t *testing.T) {
+				m := nearbyViewModel(richNearbySnapshot(now), size.width, size.height)
+				m.detailDisabled = replay
+				m = updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"})
+				view := ansi.Strip(m.View().Content)
+				assertNearbyFits(t, view, size.width, size.height)
+				for _, want := range []string{"[↑↓ / j k] Select", "[PgUp/PgDn] Page", "[q / Ctrl+C] Quit", "[? / Esc] Close Help", "[q] Quit"} {
+					if !strings.Contains(view, want) {
+						t.Fatalf("help missing alias/control %q:\n%s", want, view)
+					}
+				}
+				if replay {
+					for _, want := range []string{"[Enter] Unavailable", "Enter unavailable in replay"} {
+						if !strings.Contains(view, want) {
+							t.Fatalf("replay help missing %q:\n%s", want, view)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestNearbyFooterPreservesSemanticHintTones(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	cases := []struct {
+		name       string
+		width      int
+		height     int
+		replay     bool
+		active     string
+		subtleText string
+	}{
+		{name: "normal", width: 120, height: 32, active: "[↑↓] Select"},
+		{name: "replay unavailable", width: 120, height: 32, replay: true, active: "[↑↓] Select", subtleText: "[Enter] Unavailable"},
+		{name: "replay compact meta", width: 60, height: 18, replay: true, active: "[↑↓] Select", subtleText: "Replay"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := nearbyViewModel(richNearbySnapshot(now), tc.width, tc.height)
+			m.detailDisabled = tc.replay
+			rawLines := strings.Split(m.View().Content, "\n")
+			rawFooter := rawLines[len(rawLines)-1]
+			active := m.styles.defaultTone(toneMuted, false).Render(tc.active)
+			if !strings.Contains(rawFooter, active) {
+				t.Fatalf("footer active hint %q not rendered toneMuted: %q", tc.active, rawFooter)
+			}
+			if tc.subtleText != "" {
+				subtle := m.styles.defaultTone(toneSubtle, false).Render(tc.subtleText)
+				if !strings.Contains(rawFooter, subtle) {
+					t.Fatalf("footer subtle hint %q not rendered toneSubtle: %q", tc.subtleText, rawFooter)
+				}
+				if tc.subtleText == "[Enter] Unavailable" && strings.Contains(rawFooter, m.styles.defaultTone(toneMuted, false).Render(tc.subtleText)) {
+					t.Fatalf("unavailable hint used active muted tone: %q", rawFooter)
+				}
+			}
+		})
+	}
+}
+
+func TestNearbyPickerFooterPreservesAttributionAndKeyTones(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	m := nearbyViewModel(richNearbySnapshot(now), 120, 32)
+	m = updateNearby(m, tea.KeyPressMsg{Code: 'T', Text: "T"})
+	viewport := viewportWidth(120)
+	rawLines := strings.Split(m.View().Content, "\n")
+	keyLines := pickerKeyLines(viewport, m.styles)
+	if len(keyLines) == 0 || len(rawLines) < 1+len(keyLines) {
+		t.Fatalf("picker key rows = %d, view rows = %d", len(keyLines), len(rawLines))
+	}
+	attributionIndex := len(rawLines) - 1 - len(keyLines)
+	rawAttribution := rawLines[attributionIndex]
+	wantAttribution := m.styles.defaultTone(toneSubtle, false).Render(m.nearbyAttribution(viewport))
+	if !strings.Contains(rawAttribution, wantAttribution) {
+		t.Fatalf("picker attribution not rendered toneSubtle: %q", rawAttribution)
+	}
+	if strings.Contains(rawAttribution, m.styles.defaultTone(toneNeutral, false).Render(m.nearbyAttribution(viewport))) {
+		t.Fatalf("picker attribution rendered in default ink tone: %q", rawAttribution)
+	}
+	rawKeys := strings.Join(rawLines[attributionIndex+1:], "\n")
+	wantKey := m.styles.defaultTone(toneMuted, false).Render("[Enter] Apply & Save")
+	if !strings.Contains(rawKeys, wantKey) {
+		t.Fatalf("picker key hints lost toneMuted: %q", rawKeys)
+	}
+}
+
+func TestNearbyCompactPageSizeAndHelpTruncation(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	m := nearbyViewModel(richNearbySnapshot(now), 38, 14)
+	if m.layoutKind() != nearbyCompact {
+		t.Fatalf("layout kind = %v, want compact", m.layoutKind())
+	}
+	if got := m.pageSize(); got < 1 {
+		t.Fatalf("compact page size = %d, want >= 1", got)
+	}
+	truncated := m.nearbyHelpLines(viewportWidth(38), 1)
+	if len(truncated) != 1 {
+		t.Fatalf("zero-capacity help lines = %d, want section rule only: %q", len(truncated), truncated)
+	}
+	if plain := ansi.Strip(truncated[0]); !strings.Contains(plain, "NEARBY HELP") {
+		t.Fatalf("section rule missing from truncated help: %q", plain)
+	}
+}
+
+func TestNearbyHelpDetailReturnWording(t *testing.T) {
+	descriptions := nearbyHelpDescriptions()
+	if len(descriptions) == 0 || descriptions[0] != "Esc in detail returns here; close help first." {
+		t.Fatalf("detail return help wording = %q", descriptions)
 	}
 }

@@ -491,9 +491,10 @@ width rather than truncating critical statuses.
 
 The example is illustrative. The actual view adapts to terminal dimensions:
 
-- **Hierarchy and column:** the track content column is capped at a compact
-  left-aligned width (about 78 columns) on wide terminals, with the status badge
-  aligned to that content edge and consistent outer margin. Branding uses
+- **Hierarchy and column:** header and footer rows span the viewport width with
+  one-cell outer margins, right-aligning the status badge to the viewport edge;
+  the track body content column remains capped at a compact left-aligned width
+  (about 78 columns) on wide terminals. Branding uses
   `AEROLATCH / TRACK`; the callsign/query is strongest with type and registration
   muted on the same line, airline below, and an uppercase route label above a
   bold airport-to-airport route. Provider, hex, and exact position/fix metadata
@@ -538,8 +539,13 @@ The example is illustrative. The actual view adapts to terminal dimensions:
   permits and collapse gracefully on short terminals; matched Swedavia airport
   details use three consecutive lines at tall heights and condense to one
   width-safe line on smaller terminals while prioritizing telemetry, freshness,
-  arrival, and errors; page scrolling reaches any remaining content. Below
-  38×12, a resize prompt appears while tracking continues. With `auto`, the
+  arrival, and errors; page scrolling reaches any remaining content. Attribution
+  and keyboard footer rows are anchored at the bottom, with body rows padded or
+  truncated above them. Footer and help hints use bracketed Title Case chips
+  such as `[r] Record`, `[r] Stop Recording`, `[w] Web`, `[T] Theme`,
+  `[?] Help`, and `[q] Quit`, separated by three spaces with width-prioritized
+  fallbacks; the help footer uses `[?] Close Help   [q] Quit`. Below 38×12, a
+  resize prompt appears while tracking continues. With `auto`, the
   terminal default background is preserved and slate card surfaces and colors
   adapt to `COLORFGBG` light/dark hints and terminal color capabilities. Explicit
   themes ignore `COLORFGBG` and paint a full-viewport dashboard canvas; see
@@ -587,10 +593,14 @@ body while keeping the live header and attribution footer. **↑ / ↓** or **k 
 j** moves and immediately previews the candidate palette across the whole TUI;
 **Enter** applies and persists the canonical theme ID and closes on success;
 **Esc** restores the theme active when opened, writes nothing, and closes; a
-save failure stays open with a sanitized inline error, Enter retries, and Esc
-cancels. **q / Ctrl+C** still quit/clean up, and other keys are ignored while
-open. Applied and preview themes are distinguished by symbols, labels, and an
-`Applied: X · Preview: Y` status line, with candidate swatches and a sample
+save failure stays open with a sanitized inline error and
+`[Enter] Retry   [Esc] Cancel` actions. Picker hints use
+`[↑↓] Preview   [Enter] Apply & Save   [Esc] Cancel   [q] Quit`, switching to
+compact `[Enter] Save` wording where space is constrained and a reserved
+two-line hint footer at the minimum width. **q / Ctrl+C** still quit or clean
+up, and other keys are ignored while open. Applied and preview themes are
+distinguished by symbols, labels, and an `Applied: X · Preview: Y` status line,
+with candidate swatches and a sample
 metric preview with altitude and ground-speed sparklines where space permits.
 The picker adapts across widths/heights, scrolls with a theme range, survives
 resize, and degrades under `NO_COLOR` and limited-color terminals. Tracking,

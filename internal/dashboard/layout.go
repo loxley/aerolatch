@@ -2,12 +2,74 @@ package dashboard
 
 import "strings"
 
-const maxTrackContentWidth = 78
+const (
+	maxTrackContentWidth  = 78
+	maxNearbyContentWidth = 116
+)
 
-// trackContentWidth caps the track content column to a compact left-aligned
-// width while retaining a one-cell outer margin at narrow terminals.
+// viewportWidth is the usable inner width after one-cell left/right margins.
+func viewportWidth(terminalWidth int) int {
+	return max(terminalWidth-2, 0)
+}
+
+// trackContentWidth caps the track body column to a compact left-aligned
+// width while retaining one-cell outer margins at narrow terminals.
 func trackContentWidth(terminalWidth int) int {
-	return min(max(terminalWidth-2, 0), maxTrackContentWidth)
+	return min(viewportWidth(terminalWidth), maxTrackContentWidth)
+}
+
+// nearbyContentWidth caps the nearby body column while header and footer rows
+// still span the full viewport width.
+func nearbyContentWidth(terminalWidth int) int {
+	return min(viewportWidth(terminalWidth), maxNearbyContentWidth)
+}
+
+func bodyHeightFor(height, headerRows, footerRows int) int {
+	return max(1, height-headerRows-footerRows)
+}
+
+func frameComposedRow(line string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	return " " + fit(line, width)
+}
+
+// composeViewport frames header/footer rows at the full viewport width and
+// body rows at the applicable body cap. Body rows are truncated or padded
+// before the footer so bottom rows stay anchored and the exact height holds.
+func composeViewport(header, body, footer []string, viewport, bodyWidth, height int) []string {
+	if height <= 0 {
+		return nil
+	}
+	if len(footer) > height {
+		footer = footer[:height]
+	}
+	if len(header)+len(footer) > height {
+		header = header[:max(0, height-len(footer))]
+	}
+	bodyRows := max(0, height-len(header)-len(footer))
+	if len(body) > bodyRows {
+		body = body[:bodyRows]
+	}
+	rows := make([]string, 0, height)
+	for _, line := range header {
+		rows = append(rows, frameComposedRow(line, viewport))
+	}
+	for i := 0; i < bodyRows; i++ {
+		line := ""
+		if i < len(body) {
+			line = body[i]
+		}
+		rows = append(rows, frameComposedRow(line, bodyWidth))
+	}
+	for _, line := range footer {
+		rows = append(rows, frameComposedRow(line, viewport))
+	}
+	for len(rows) < height {
+		rows = append(rows, frameComposedRow("", viewport))
+	}
+	return rows[:height]
 }
 
 func metricCardsVerticalPadding(height int) bool {

@@ -154,7 +154,7 @@ func TestTrackRecordingToggleStateEventsHelpAndLayout(t *testing.T) {
 		t.Fatalf("subsequent displayed snapshot was not preserved: writes=%d", writes)
 	}
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"REC D85373.ndjson", "[r] Stop rec", "TEST123"} {
+	for _, want := range []string{"REC D85373.ndjson", "[r] Stop Recording", "TEST123"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("active view missing %q:\n%s", want, view)
 		}

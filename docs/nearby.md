@@ -113,8 +113,11 @@ capacity may return HTTP 429, and `--once` does not retry.
 ## Dashboard layout and navigation
 
 The nearby dashboard (`AEROLATCH / NEARBY`) adapts to the terminal size while
-keeping the same controls and data semantics. Wide terminals (at least 100
-columns and 24 rows) use a borderless master-detail layout: nearest-first,
+keeping the same controls and data semantics. Header and footer rows span the
+viewport width with one-cell outer margins, right-aligning the fresh-aircraft
+badge to the viewport edge; body content remains capped at 116 columns.
+Wide terminals (at least 100 columns and 24 rows) use a borderless
+master-detail layout: nearest-first,
 two-line rows show callsign/identity and telemetry, while the selected-aircraft
 preview updates immediately with identity, type, registration, hex, distance,
 altitude/surface state, ground speed, bearing, and fix age in 2×2 metric cards;
@@ -137,13 +140,27 @@ smaller than 38×14 show a resize prompt. Missing measurements show
 **unavailable**, and on-ground reports show **GROUND**. Help, expiry/retained
 **NOT CURRENT** warnings, GNSS evidence, attribution links, and the footer
 controls remain available, with narrow fallbacks when full URLs do not fit.
+Attribution and keyboard footer rows are anchored at the bottom, with body rows
+padded or truncated above them. Footer and help controls use bracketed Title
+Case key hints with three-space separators and width-prioritized fallbacks.
+Normal footer is
+`[↑↓] Select   [Enter] Track   [T] Theme   [?] Help   [q] Quit`, and help
+footer is `[? / Esc] Close Help   [q] Quit`. Where space permits, replay footer
+is `[↑↓] Select   [Enter] Unavailable   [T] Theme   [?] Help   [q] Quit`, with
+`[Enter] Unavailable` in the subtle unavailable tone; at 60 columns the
+unavailable action falls back to subtle `Replay` metadata
+(`[↑↓] Select   [T] Theme   [?] Help   [q] Quit   Replay`), and at 38×14 to
+`[↑↓] Replay   [?] Help   [q] Quit`. At 38×14, normal mode retains
+`[↑↓] Select   [?] Help   [q] Quit`, and help retains arrow/j/k and Ctrl+C
+aliases plus `Enter unavailable in replay` guidance.
 
 - **↑↓ / j k:** select an aircraft; **Page Up/Down**, **Home/End:** navigate rows.
 - **Enter:** open the existing detailed radar dashboard using the selected hex.
 - **T:** open the shared theme picker to preview candidates live; Enter applies
   and saves, Esc restores the theme active when opened (not available in the
   place picker, which starts with the resolved startup theme).
-- **Esc in detail:** return to the nearby list; if help is open, close it first.
+- **Esc in detail:** returns to the nearby list; if help is open, close it
+  first.
 - **? / Esc:** open/close nearby help.
 - **q / Ctrl+C:** quit from either screen and restore the terminal.
 
@@ -211,12 +228,13 @@ overrides continue to win on later launches even after saving another theme in
 the picker. The picker shows applied and preview state separately (markers,
 labels, status line), immediate live preview, candidate swatches, and a sample
 metric preview with altitude and ground-speed sparklines where space permits;
-failed saves keep the picker open with a sanitized reason and Enter retry/Esc
-cancel. Locally defined custom themes under `<app config root>/themes` follow
-the same TUI-only discovery, validation, picker, and restart rules; invalid
-files produce stderr warnings and saved missing or invalid custom themes fall
-back to `auto`. See [TUI themes](themes.md) for the config path table,
-persistence safety, custom schema and examples, and picker details.
+failed saves keep the picker open with a sanitized reason and
+`[Enter] Retry   [Esc] Cancel` actions. Locally defined custom themes under
+`<app config root>/themes` follow the same TUI-only discovery, validation,
+picker, and restart rules; invalid files produce stderr warnings and saved
+missing or invalid custom themes fall back to `auto`. See
+[TUI themes](themes.md) for the config path table, persistence safety, custom
+schema and examples, and picker details.
 
 ## Swedavia airport information
 

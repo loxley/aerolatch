@@ -256,7 +256,7 @@ func TestThemePickerSaveFailureShowsReasonAtSupportedWidths(t *testing.T) {
 				}
 				view := ansi.Strip(m.View().Content)
 				assertViewFits(t, view, size.width, size.height)
-				for _, want := range []string{"permission denied", "Enter retry", "Esc cancel", "Applied: Nord", "Preview: Nord (same)"} {
+				for _, want := range []string{"permission denied", "[Enter] Retry", "[Esc] Cancel", "Applied: Nord", "Preview: Nord (same)"} {
 					if !strings.Contains(view, want) {
 						t.Fatalf("%dx%d save failure missing %q:\n%s", size.width, size.height, want, view)
 					}
@@ -274,24 +274,48 @@ func TestThemePickerSaveFailureShowsReasonAtSupportedWidths(t *testing.T) {
 
 func TestThemePickerCompactKeyHintsUseEnterSave(t *testing.T) {
 	p := newPaletteFor(Theme{id: "nord"})
-	wide := ansi.Strip(pickerKeysLine(78, p))
-	if !strings.Contains(wide, "Enter apply & save") || !strings.Contains(wide, "q quit") {
-		t.Fatalf("wide key hint = %q", wide)
+	wideLines := pickerKeyLines(78, p)
+	if len(wideLines) != 1 {
+		t.Fatalf("wide key hint lines = %d, want 1", len(wideLines))
 	}
-	if strings.Contains(wide, "Enter save") {
-		t.Fatalf("wide key hint unexpectedly used compact wording: %q", wide)
+	wide := strings.TrimSpace(ansi.Strip(wideLines[0]))
+	wantWide := "[↑↓] Preview   [Enter] Apply & Save   [Esc] Cancel   [q] Quit"
+	if wide != wantWide {
+		t.Fatalf("wide key hint = %q, want %q", wide, wantWide)
 	}
 	for _, width := range []int{58, 45, 36, 28} {
-		rendered := pickerKeysLine(width, p)
-		if got := ansi.StringWidth(rendered); got > width {
-			t.Fatalf("compact key hint width = %d, limit %d: %q", got, width, ansi.Strip(rendered))
+		lines := pickerKeyLines(width, p)
+		if len(lines) == 0 {
+			t.Fatalf("%d-column picker returned no key hints", width)
 		}
-		text := ansi.Strip(rendered)
-		if !strings.Contains(text, "Enter save") || strings.Contains(text, "Enter apply") {
-			t.Fatalf("%d-column compact key hint = %q", width, text)
+		for _, rendered := range lines {
+			if got := ansi.StringWidth(rendered); got > width {
+				t.Fatalf("picker key hint width = %d, limit %d: %q", got, width, ansi.Strip(rendered))
+			}
+			if strings.Contains(ansi.Strip(rendered), "…") {
+				t.Fatalf("%d-column picker key hint was ellipsized: %q", width, ansi.Strip(rendered))
+			}
 		}
-		if width >= 45 && !strings.Contains(text, "q quit") {
-			t.Fatalf("%d-column compact key hint dropped q quit: %q", width, text)
+		text := ansi.Strip(strings.Join(lines, "\n"))
+		if width >= 58 {
+			if !strings.Contains(text, "[Enter] Save") || strings.Contains(text, "Apply") || !strings.Contains(text, "[q] Quit") {
+				t.Fatalf("%d-column compact key hint = %q", width, text)
+			}
+		}
+	}
+	minimum := pickerKeyLines(36, p)
+	if len(minimum) != 2 {
+		t.Fatalf("minimum-width picker key lines = %d, want 2: %q", len(minimum), minimum)
+	}
+	minText := ansi.Strip(strings.Join(minimum, "\n"))
+	for _, want := range []string{"[↑↓] Preview", "[Enter] Save", "[Esc] Cancel", "[q] Quit"} {
+		if !strings.Contains(minText, want) {
+			t.Fatalf("minimum-width picker hints missing %q: %q", want, minText)
+		}
+	}
+	for _, line := range minimum {
+		if ansi.StringWidth(line) > 36 || strings.Contains(ansi.Strip(line), "…") {
+			t.Fatalf("minimum-width picker hint overflowed: %q", ansi.Strip(line))
 		}
 	}
 }
@@ -394,7 +418,7 @@ func TestThemePickerTrackPreviewApplyCancelAndBlockedKeys(t *testing.T) {
 		t.Fatalf("save failure error leaked injected escape sequence:\n%q", rawView)
 	}
 	view = ansi.Strip(rawView)
-	if !strings.Contains(view, "Could not save config: permission denied") || !strings.Contains(view, "Enter retry") {
+	if !strings.Contains(view, "Could not save config: permission denied") || !strings.Contains(view, "[Enter] Retry") {
 		t.Fatalf("save failure error not clear/sanitized:\n%s", view)
 	}
 	persister.err = nil
@@ -554,7 +578,7 @@ func TestThemePickerTrackLayoutsScrollAndMinimumPrompt(t *testing.T) {
 		})
 	}
 
-	if help := base.help(100); !strings.Contains(help, "T            Choose, preview, and save TUI theme") {
+	if help := base.help(100); !strings.Contains(help, "[T] Choose, preview, and save TUI theme") {
 		t.Fatalf("track help missing theme key guidance:\n%s", help)
 	}
 
@@ -702,7 +726,7 @@ func TestThemePickerNearbyBlockedKeysHelpAndSelectionPreserved(t *testing.T) {
 	if !m.help {
 		t.Fatal("help did not open")
 	}
-	if help := ansi.Strip(m.View().Content); !strings.Contains(help, "T opens the theme picker") || !strings.Contains(help, "T theme") {
+	if help := ansi.Strip(m.View().Content); !strings.Contains(help, "[T] Opens the theme picker") || !strings.Contains(help, "[T] Theme") {
 		t.Fatalf("nearby help missing theme key guidance:\n%s", help)
 	}
 	m = updateNearby(m, pickerKeyT())
@@ -919,14 +943,19 @@ func TestThemePickerHelperEdgeCases(t *testing.T) {
 	errorState := newThemeState(Theme{id: "nord"}, builtin, nil)
 	errorState.openPicker()
 	errorState.picker.err = "permission denied"
-	if lines := pickerErrorLines(&errorState, rowPalette, 100); len(lines) != 1 || !strings.Contains(ansi.Strip(lines[0]), "Could not save config:") {
+	if lines := pickerErrorLines(&errorState, rowPalette, 100); len(lines) != 1 ||
+		!strings.Contains(ansi.Strip(lines[0]), "Could not save config:") ||
+		!strings.Contains(ansi.Strip(lines[0]), "   [Enter] Retry   [Esc] Cancel") {
 		t.Fatalf("full error lines = %q", lines)
 	}
-	if lines := pickerErrorLines(&errorState, rowPalette, 60); len(lines) != 1 || !strings.Contains(ansi.Strip(lines[0]), "Save failed: permission denied") {
+	if lines := pickerErrorLines(&errorState, rowPalette, 60); len(lines) != 2 ||
+		!strings.Contains(ansi.Strip(lines[0]), "Could not save config: permission denied") ||
+		!strings.Contains(ansi.Strip(lines[1]), "[Enter] Retry") ||
+		!strings.Contains(ansi.Strip(lines[1]), "[Esc] Cancel") {
 		t.Fatalf("compact error lines = %q", lines)
 	}
 	errorState.picker.err = strings.Repeat("x", 100)
-	if lines := pickerErrorLines(&errorState, rowPalette, 40); len(lines) != 2 || !strings.Contains(ansi.Strip(lines[1]), "Enter retry") {
+	if lines := pickerErrorLines(&errorState, rowPalette, 40); len(lines) != 2 || !strings.Contains(ansi.Strip(lines[1]), "[Enter] Retry") {
 		t.Fatalf("two-line error = %q", lines)
 	}
 
@@ -942,8 +971,8 @@ func TestThemePickerHelperEdgeCases(t *testing.T) {
 	if got := pickerKeysLine(0, rowPalette); got != "" {
 		t.Fatalf("zero width keys = %q", got)
 	}
-	if got := ansi.Strip(pickerKeysLine(3, rowPalette)); ansi.StringWidth(got) != 3 {
-		t.Fatalf("narrow keys width = %d: %q", ansi.StringWidth(got), got)
+	if got := ansi.Strip(pickerKeysLine(3, rowPalette)); got != "" {
+		t.Fatalf("narrow keys should omit whole chips without ellipsis: %q", got)
 	}
 }
 
@@ -964,5 +993,42 @@ func TestThemePickerClipsTallPreviewToAvailableHeight(t *testing.T) {
 	}
 	if !strings.Contains(ansi.Strip(strings.Join(lines, "\n")), "PREVIEW") {
 		t.Fatalf("preview missing from clipped picker:\n%s", ansi.Strip(strings.Join(lines, "\n")))
+	}
+}
+
+func TestPickerErrorActionFallbacksAndKeyLineWrappers(t *testing.T) {
+	p := newPaletteFor(Theme{id: "nord"})
+	state := newThemeState(Theme{id: "nord"}, BuiltInThemeCatalog(), nil)
+	state.openPicker()
+	state.picker.err = "permission denied"
+	hints := pickerErrorActionHints()
+	if got := pickerErrorLineWithActions(p, 0, "Save failed: permission denied", hints); got != "" {
+		t.Fatalf("zero-width error action line = %q", got)
+	}
+	if got := pickerErrorLineWithActions(p, 4, "Save failed: permission denied", hints); got != "" {
+		t.Fatalf("too-narrow error action line = %q", got)
+	}
+	lines := pickerErrorLines(&state, p, 65)
+	if len(lines) != 1 {
+		t.Fatalf("compact error action lines = %d, want 1: %q", len(lines), lines)
+	}
+	got := ansi.Strip(lines[0])
+	for _, want := range []string{"Save failed: permission denied", "[Enter] Retry", "[Esc] Cancel"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compact error action line missing %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "Could not save config:") {
+		t.Fatalf("compact fallback kept verbose error prefix: %q", got)
+	}
+	if got := pickerKeysLine(0, p); got != "" {
+		t.Fatalf("empty-width picker keys wrapper = %q", got)
+	}
+	wide := pickerKeyLines(78, p)
+	if len(wide) == 0 {
+		t.Fatal("wide picker key lines missing")
+	}
+	if got := pickerKeysLine(78, p); got != wide[0] {
+		t.Fatalf("non-empty picker keys wrapper = %q, want %q", got, wide[0])
 	}
 }

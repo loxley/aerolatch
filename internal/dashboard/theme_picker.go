@@ -200,34 +200,54 @@ func pickerStatusLines(state *themeState, p palette, width int) []string {
 	}
 }
 
+func pickerErrorActionHints() []keyHint {
+	return []keyHint{
+		{Key: "Enter", Label: "Retry", Tone: toneMuted, Priority: 100},
+		{Key: "Esc", Label: "Cancel", Tone: toneMuted, Priority: 100},
+	}
+}
+
+func pickerErrorLineWithActions(p palette, width int, text string, hints []keyHint) string {
+	if width <= 0 {
+		return ""
+	}
+	text = clean(text)
+	if ansiWidth(text)+3+keyHintsWidth(hints) > width {
+		return ""
+	}
+	spans := []inlineSpan{
+		{text: text, tone: toneBad, bold: true},
+		{text: "   ", tone: toneSubtle},
+	}
+	spans = append(spans, keyHintSpans(width-ansiWidth(text)-3, hints)...)
+	return renderInlineSpans(p, width, spans...)
+}
+
 func pickerErrorLines(state *themeState, p palette, width int) []string {
 	if state.picker.err == "" || width <= 0 {
 		return nil
 	}
 	message := clean(state.picker.err)
-	full := "Could not save config: " + message + " · Enter retry · Esc cancel"
-	if ansiWidth(full) <= width {
-		return []string{pickerLine(p, width, full, toneBad, true)}
+	actions := pickerErrorActionHints()
+	if line := pickerErrorLineWithActions(p, width, "Could not save config: "+message, actions); line != "" {
+		return []string{line}
 	}
-	compact := "Save failed: " + message + " · Enter retry · Esc cancel"
-	if ansiWidth(compact) <= width {
-		return []string{pickerLine(p, width, compact, toneBad, true)}
+	if line := pickerErrorLineWithActions(p, width, "Save failed: "+message, actions); line != "" {
+		return []string{line}
 	}
-	for _, prefix := range []string{"Could not save config: ", "Save failed: "} {
-		first := prefix + message
-		if ansiWidth(first) <= width {
-			return []string{
-				pickerLine(p, width, first, toneBad, true),
-				pickerLine(p, width, "Enter retry · Esc cancel", toneBad, true),
-			}
-		}
+	first := "Could not save config: " + message
+	if ansiWidth(first) > width {
+		first = "Save failed: " + message
 	}
-	const prefix = "Save failed: "
-	first := prefix + ansi.Truncate(message, max(0, width-ansiWidth(prefix)), "…")
-	return []string{
-		pickerLine(p, width, first, toneBad, true),
-		pickerLine(p, width, "Enter retry · Esc cancel", toneBad, true),
+	if ansiWidth(first) > width {
+		const prefix = "Save failed: "
+		first = prefix + ansi.Truncate(message, max(0, width-ansiWidth(prefix)), "…")
 	}
+	lines := []string{pickerLine(p, width, first, toneBad, true)}
+	if actionLine := renderKeyHints(p, width, actions); actionLine != "" {
+		lines = append(lines, actionLine)
+	}
+	return lines
 }
 
 type pickerRowSpan struct {
@@ -550,21 +570,50 @@ func pickerPreviewLines(entry ThemeEntry, width int, compact bool) []string {
 	return lines
 }
 
-func pickerKeysLine(width int, p palette) string {
+func pickerKeyLines(width int, p palette) []string {
 	if width <= 0 {
-		return ""
+		return nil
 	}
-	candidates := []string{
-		"↑↓ / j k preview · Enter apply & save · Esc cancel · q quit",
-		"↑↓ preview · Enter save · Esc cancel · q quit",
-		"↑↓ preview · Enter save · Esc · q",
-		"↑↓ Enter save · Esc · q",
-		"↑↓ Enter Esc q",
+	wide := []keyHint{
+		{Key: "↑↓", Label: "Preview", Tone: toneMuted, Priority: 100},
+		{Key: "Enter", Label: "Apply & Save", Tone: toneMuted, Priority: 100},
+		{Key: "Esc", Label: "Cancel", Tone: toneMuted, Priority: 100},
+		{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 100},
 	}
-	for _, candidate := range candidates {
-		if ansiWidth(candidate) <= width {
-			return renderInlineSpans(p, width, inlineSpan{text: candidate, tone: toneSubtle})
+	if keyHintsWidth(wide) <= width {
+		return []string{renderKeyHints(p, width, wide)}
+	}
+	compact := []keyHint{
+		{Key: "↑↓", Label: "Preview", Tone: toneMuted, Priority: 100},
+		{Key: "Enter", Label: "Save", Tone: toneMuted, Priority: 100},
+		{Key: "Esc", Label: "Cancel", Tone: toneMuted, Priority: 100},
+		{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 100},
+	}
+	if keyHintsWidth(compact) <= width {
+		return []string{renderKeyHints(p, width, compact)}
+	}
+	var lines []string
+	for _, row := range [][]keyHint{
+		{
+			{Key: "↑↓", Label: "Preview", Tone: toneMuted, Priority: 80},
+			{Key: "Enter", Label: "Save", Tone: toneMuted, Priority: 100},
+		},
+		{
+			{Key: "Esc", Label: "Cancel", Tone: toneMuted, Priority: 90},
+			{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 100},
+		},
+	} {
+		if line := renderKeyHints(p, width, row); line != "" {
+			lines = append(lines, line)
 		}
 	}
-	return renderInlineSpans(p, width, inlineSpan{text: ansi.Truncate(candidates[len(candidates)-1], width, "…"), tone: toneSubtle})
+	return lines
+}
+
+func pickerKeysLine(width int, p palette) string {
+	lines := pickerKeyLines(width, p)
+	if len(lines) == 0 {
+		return ""
+	}
+	return lines[0]
 }

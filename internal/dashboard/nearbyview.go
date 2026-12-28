@@ -8,9 +8,8 @@ import (
 	"aerolatch/internal/flight"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
-
-const maxNearbyContentWidth = 116
 
 type nearbyLayoutKind int
 
@@ -19,13 +18,6 @@ const (
 	nearbyInline
 	nearbyCompact
 )
-
-func nearbyContentWidth(terminalWidth int) int {
-	if terminalWidth <= 0 {
-		return 0
-	}
-	return min(max(terminalWidth-2, 0), maxNearbyContentWidth)
-}
 
 func (m nearbyModel) layoutKind() nearbyLayoutKind {
 	if m.width >= 100 && m.height >= 24 {
@@ -238,34 +230,35 @@ func (m nearbyModel) nearbyAttribution(width int) string {
 }
 
 func (m nearbyModel) nearbyKeys(width int) string {
-	keys := "↑↓ select · Enter track · T theme · ? help · q / Ctrl+C quit"
-	if m.detailDisabled {
-		keys = "↑↓ select · Enter unavailable · T theme · ? help · q / Ctrl+C quit"
+	hints := []keyHint{
+		{Key: "↑↓", Label: "Select", Tone: toneMuted, Priority: 100},
+		{Key: "Enter", Label: "Track", Tone: toneMuted, Priority: 70},
+		{Key: "T", Label: "Theme", Tone: toneMuted, Priority: 80},
+		{Key: "?", Label: "Help", Tone: toneMuted, Priority: 90},
+		{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 90},
 	}
-	if ansiWidth(keys) > width {
-		if m.detailDisabled {
-			keys = "↑↓ select · replay · T theme · ? help · q quit"
-		} else {
-			keys = "↑↓ select · T theme · ? help · q quit"
-		}
+	if !m.detailDisabled {
+		return renderKeyHints(m.styles, width, hints)
 	}
-	if ansiWidth(keys) > width {
-		if m.detailDisabled {
-			keys = "↑↓ replay · T theme · q quit"
-		} else {
-			keys = "↑↓ · T theme · ? · q quit"
-		}
+	hints[1] = keyHint{Key: "Enter", Label: "Unavailable", Tone: toneSubtle, Priority: 60}
+	if line := renderKeyHints(m.styles, width, hints); strings.Contains(ansi.Strip(line), "Unavailable") {
+		return line
 	}
-	if ansiWidth(keys) > width {
-		keys = "↑↓ · T · ? · q"
+	if line := renderKeyHints(m.styles, width, hints, keyHintMeta{Text: "Replay", Priority: 75}); strings.Contains(ansi.Strip(line), "Replay") {
+		return line
 	}
-	return keys
+	return renderKeyHints(m.styles, width, []keyHint{
+		{Key: "↑↓", Label: "Replay", Tone: toneMuted, Priority: 100},
+		{Key: "T", Label: "Theme", Tone: toneMuted, Priority: 80},
+		{Key: "?", Label: "Help", Tone: toneMuted, Priority: 90},
+		{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 90},
+	})
 }
 
 func (m nearbyModel) nearbyFooterLines(width int) []string {
 	return []string{
 		renderInlineSpans(m.styles, width, inlineSpan{text: m.nearbyAttribution(width), tone: toneSubtle}),
-		renderInlineSpans(m.styles, width, inlineSpan{text: m.nearbyKeys(width), tone: toneSubtle}),
+		m.nearbyKeys(width),
 	}
 }
 
@@ -765,13 +758,14 @@ func (m nearbyModel) compactPreviewLines(width int, rows []flight.NearbyAircraft
 }
 
 func (m nearbyModel) pageSize() int {
-	width := nearbyContentWidth(m.width)
-	if width <= 0 {
+	viewport := viewportWidth(m.width)
+	bodyWidth := nearbyContentWidth(m.width)
+	if bodyWidth <= 0 {
 		return 1
 	}
-	header := m.nearbyHeaderLines(width)
-	footer := m.nearbyFooterLines(width)
-	bodyHeight := max(1, m.height-len(header)-len(footer))
+	header := m.nearbyHeaderLines(viewport)
+	footer := m.nearbyFooterLines(viewport)
+	bodyHeight := bodyHeightFor(m.height, len(header), len(footer))
 	rows := m.rows()
 	index := m.index(rows)
 	if m.snapshot.Error != "" {
@@ -781,10 +775,10 @@ func (m nearbyModel) pageSize() int {
 	case nearbyWide:
 		return max(1, twoLineCapacity(bodyHeight, true))
 	case nearbyInline:
-		preview := m.inlinePreviewLines(width, rows, index)
+		preview := m.inlinePreviewLines(bodyWidth, rows, index)
 		return max(1, twoLineCapacity(max(0, bodyHeight-len(preview)), true))
 	default:
-		preview := m.compactPreviewLines(width, rows, index)
+		preview := m.compactPreviewLines(bodyWidth, rows, index)
 		return max(1, oneLineCapacity(max(0, bodyHeight-len(preview)), true))
 	}
 }
@@ -804,37 +798,38 @@ func (m nearbyModel) helpHeaderLines(width int) []string {
 }
 
 func (m nearbyModel) helpFooterLines(width int) []string {
-	return []string{renderInlineSpans(m.styles, width, inlineSpan{text: "? / Esc close help · q quit", tone: toneSubtle})}
+	return []string{
+		renderInlineSpans(m.styles, width, inlineSpan{text: m.nearbyAttribution(width), tone: toneSubtle}),
+		renderKeyHints(m.styles, width, []keyHint{
+			{Key: "? / Esc", Label: "Close Help", Tone: toneMuted, Priority: 100},
+			{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 100},
+		}),
+	}
 }
 
-func (m nearbyModel) helpControlsLine(width int) string {
-	full := "↑↓ / j k select · PgUp/PgDn page · Enter track · T theme · q quit"
-	candidates := []string{
-		"↑↓ select · Enter track · T theme · ? help · q quit",
-		"↑↓ select · T theme · ? help · q quit",
-		"↑↓/jk PgUp/PgDn Enter T ? q quit",
-		"↑↓ select · T theme · ? help",
-		"↑↓ · T · ? · q",
+func (m nearbyModel) helpControlHints() []keyHint {
+	hints := []keyHint{
+		{Key: "↑↓ / j k", Label: "Select", Tone: toneMuted, Priority: 100},
+		{Key: "PgUp/PgDn", Label: "Page", Tone: toneMuted, Priority: 70},
+		{Key: "Enter", Label: "Track", Tone: toneMuted, Priority: 80},
+		{Key: "T", Label: "Theme", Tone: toneMuted, Priority: 85},
+		{Key: "q / Ctrl+C", Label: "Quit", Tone: toneMuted, Priority: 95},
 	}
 	if m.detailDisabled {
-		full = "↑↓ / j k select · PgUp/PgDn page · Enter unavailable in replay · T theme · q quit"
-		candidates = []string{
-			"↑↓ select · Enter unavailable in replay · T theme · q quit",
-			"Enter unavailable in replay · T theme · q quit",
-			"Enter unavailable in replay · T theme",
-			"Enter unavailable in replay",
-			"T theme · q quit",
+		hints[2] = keyHint{Key: "Enter", Label: "Unavailable", Tone: toneSubtle, Priority: 60}
+	}
+	return hints
+}
+
+func (m nearbyModel) helpControlLines(width int) []string {
+	rows := wrapKeyHints(width, m.helpControlHints())
+	lines := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if line := renderKeyHints(m.styles, width, row); line != "" {
+			lines = append(lines, line)
 		}
 	}
-	if ansiWidth(full) <= width {
-		return full
-	}
-	for _, candidate := range candidates {
-		if ansiWidth(candidate) <= width {
-			return candidate
-		}
-	}
-	return ansiTruncate(candidates[len(candidates)-1], width)
+	return lines
 }
 
 func nearbyHelpURLs(width int) []string {
@@ -846,7 +841,7 @@ func nearbyHelpURLs(width int) []string {
 
 func nearbyHelpDescriptions() []string {
 	return []string{
-		"Esc in detail returns here; close detail help first.",
+		"Esc in detail returns here; close help first.",
 		"Sorted by horizontal distance from the fixed search centre.",
 		"Bearing is from the centre, clockwise from true north.",
 		"Not device geolocation, slant range, or visibility prediction.",
@@ -854,7 +849,7 @@ func nearbyHelpDescriptions() []string {
 		"Retained results after errors are NOT CURRENT or selectable.",
 		"Selected aircraft is followed by hex, not its changing callsign.",
 		"Reference routes resolve in the background; not confirmed dated flights.",
-		"T opens the theme picker; Enter applies and saves, Esc restores.",
+		"[T] Opens the theme picker; [Enter] applies and saves, [Esc] restores.",
 	}
 }
 
@@ -894,36 +889,32 @@ func (m nearbyModel) nearbyHelpLines(width int, bodyHeight int) []string {
 	}
 	urls := nearbyHelpURLs(width)
 	capacity := max(0, bodyHeight-1)
-	slots := max(0, capacity-1-len(urls))
+	controls := m.helpControlLines(width)
+	replayLine := ""
+	if m.detailDisabled {
+		replayLine = "Enter unavailable in replay."
+	}
+	fixed := len(controls)
+	if replayLine != "" {
+		fixed++
+	}
+	slots := max(0, capacity-fixed-len(urls))
 	selected := nearbyHelpSelection(slots, details, nearbyHelpDescriptions())
-	content := []string{m.helpControlsLine(width)}
-	content = append(content, selected...)
-	content = append(content, urls...)
+	content := append([]string{}, controls...)
+	if replayLine != "" {
+		content = append(content, renderInlineSpans(m.styles, width, inlineSpan{text: replayLine, tone: toneMuted}))
+	}
+	for _, line := range selected {
+		content = append(content, renderInlineSpans(m.styles, width, inlineSpan{text: line, tone: toneMuted}))
+	}
+	for _, line := range urls {
+		content = append(content, renderInlineSpans(m.styles, width, inlineSpan{text: line, tone: toneMuted}))
+	}
 	if len(content) > capacity {
 		content = content[:capacity]
 	}
 	lines := []string{renderSectionRule(m.styles, "Nearby Help", width)}
-	for _, line := range content {
-		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: line, tone: toneMuted}))
-	}
-	return lines
-}
-
-func renderNearbyScreen(lines []string, width, height int) string {
-	if height <= 0 {
-		return ""
-	}
-	if len(lines) > height {
-		lines = lines[:height]
-	}
-	rendered := make([]string, 0, height)
-	for _, line := range lines {
-		rendered = append(rendered, " "+fit(line, width))
-	}
-	for len(rendered) < height {
-		rendered = append(rendered, " "+fit("", width))
-	}
-	return strings.Join(rendered, "\n")
+	return append(lines, content...)
 }
 
 func (m nearbyModel) nearbyBodyLines(width, bodyHeight int, rows []flight.NearbyAircraft, index int) []string {
@@ -966,37 +957,32 @@ func (m nearbyModel) View() tea.View {
 	if m.width < 38 || m.height < 14 {
 		return m.styles.themedView(bounded("AEROLATCH / NEARBY\nResize terminal to at least 38×14.\nq / Ctrl+C quit", m.width, m.height), m.width, m.height)
 	}
-	width := nearbyContentWidth(m.width)
-	header := m.nearbyHeaderLines(width)
-	footer := m.nearbyFooterLines(width)
-	bodyHeight := max(1, m.height-len(header)-len(footer))
-	rows := m.rows()
-	index := m.index(rows)
-	if m.snapshot.Error != "" {
-		index = -1
-	}
-	var lines []string
+	viewport := viewportWidth(m.width)
+	bodyWidth := nearbyContentWidth(m.width)
+	var header, body, footer []string
 	switch {
 	case m.themeState.picker.open:
-		lines = append(lines, header...)
-		body := renderThemePicker(&m.themeState, width, bodyHeight)
-		for len(body) < bodyHeight {
-			body = append(body, strings.Repeat(" ", width))
-		}
-		lines = append(lines, body...)
-		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: m.nearbyAttribution(width), tone: toneSubtle}))
-		lines = append(lines, pickerKeysLine(width, m.styles))
+		header = m.nearbyHeaderLines(viewport)
+		attribution := renderInlineSpans(m.styles, viewport, inlineSpan{text: m.nearbyAttribution(viewport), tone: toneSubtle})
+		footer = append([]string{attribution}, pickerKeyLines(viewport, m.styles)...)
+		bodyHeight := bodyHeightFor(m.height, len(header), len(footer))
+		body = renderThemePicker(&m.themeState, bodyWidth, bodyHeight)
 	case m.help:
-		helpHeader := m.helpHeaderLines(width)
-		helpFooter := m.helpFooterLines(width)
-		helpBodyHeight := max(1, m.height-len(helpHeader)-len(helpFooter))
-		lines = append(lines, helpHeader...)
-		lines = append(lines, m.nearbyHelpLines(width, helpBodyHeight)...)
-		lines = append(lines, helpFooter...)
+		header = m.helpHeaderLines(viewport)
+		footer = m.helpFooterLines(viewport)
+		bodyHeight := bodyHeightFor(m.height, len(header), len(footer))
+		body = m.nearbyHelpLines(bodyWidth, bodyHeight)
 	default:
-		lines = append(lines, header...)
-		lines = append(lines, m.nearbyBodyLines(width, bodyHeight, rows, index)...)
-		lines = append(lines, footer...)
+		header = m.nearbyHeaderLines(viewport)
+		footer = m.nearbyFooterLines(viewport)
+		bodyHeight := bodyHeightFor(m.height, len(header), len(footer))
+		rows := m.rows()
+		index := m.index(rows)
+		if m.snapshot.Error != "" {
+			index = -1
+		}
+		body = m.nearbyBodyLines(bodyWidth, bodyHeight, rows, index)
 	}
-	return m.styles.themedView(renderNearbyScreen(lines, width, m.height), m.width, m.height)
+	rows := composeViewport(header, body, footer, viewport, bodyWidth, m.height)
+	return m.styles.themedView(strings.Join(rows, "\n"), m.width, m.height)
 }
