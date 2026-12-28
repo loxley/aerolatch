@@ -210,36 +210,58 @@ func swedaviaTerminalGateLine(info swedaviaAirportInfo) string {
 
 func (m model) compactSwedaviaAirportLine(width int, info swedaviaAirportInfo) string {
 	tokens := []string{}
+	scheduledIdx, movementIdx, terminalIdx := -1, -1, -1
 	if info.scheduled != nil {
+		scheduledIdx = len(tokens)
 		tokens = append(tokens, "Scheduled "+info.scheduled.UTC().Format("15:04")+" UTC")
 	}
 	if line := swedaviaMovementTimeLine(info); line != "" {
+		movementIdx = len(tokens)
 		tokens = append(tokens, line)
 	}
 	if line := swedaviaTerminalGateLine(info); line != "" {
+		terminalIdx = len(tokens)
 		tokens = append(tokens, line)
 	}
-	selected := make([]string, 0, len(tokens))
-	used := 0
-	for _, token := range tokens {
-		token = clean(token)
-		if token == "" {
-			continue
-		}
-		added := ansiWidth(token)
-		if len(selected) > 0 {
-			added += 3
-		}
-		if used+added > width {
-			break
-		}
-		selected = append(selected, token)
-		used += added
+	for i := range tokens {
+		tokens[i] = clean(tokens[i])
 	}
-	if len(selected) == 0 {
+	if len(tokens) == 0 {
 		return ""
 	}
-	return renderInlineSpans(m.styles, width, inlineSpan{text: strings.Join(selected, " · "), tone: toneMuted})
+	if ansiWidth(strings.Join(tokens, " · ")) <= width {
+		return renderInlineSpans(m.styles, width, inlineSpan{text: strings.Join(tokens, " · "), tone: toneMuted})
+	}
+
+	selected := make([]bool, len(tokens))
+	used := 0
+	selectToken := func(index int) {
+		if index < 0 || tokens[index] == "" {
+			return
+		}
+		added := ansiWidth(tokens[index])
+		if used > 0 {
+			added += 3
+		}
+		if used+added <= width {
+			selected[index] = true
+			used += added
+		}
+	}
+	selectToken(movementIdx)
+	selectToken(scheduledIdx)
+	selectToken(terminalIdx)
+
+	selectedTokens := make([]string, 0, len(tokens))
+	for i, token := range tokens {
+		if selected[i] {
+			selectedTokens = append(selectedTokens, token)
+		}
+	}
+	if len(selectedTokens) == 0 {
+		return ""
+	}
+	return renderInlineSpans(m.styles, width, inlineSpan{text: strings.Join(selectedTokens, " · "), tone: toneMuted})
 }
 
 func (m model) headerLine(width int) string {
@@ -1376,86 +1398,228 @@ func (m model) eventsSection(width, count int) []string {
 
 func (m model) footerLine(width int) string {
 	sourceName := clean(m.snapshot.Source)
-	source := sourceName
+	providerURL := sourceName
 	switch m.snapshot.Source {
 	case "ADSB.fi":
-		source = "https://adsb.fi"
+		providerURL = "https://adsb.fi"
 	case "ADSB.lol":
-		source = "https://www.adsb.lol"
+		providerURL = "https://www.adsb.lol"
 	}
+	inspectionStatus := ""
+	if info := m.snapshot.Inspection; info != nil && info.SwedaviaStatus != "" {
+		inspectionStatus = "Swedavia: " + human(info.SwedaviaStatus)
+	}
+	legacySource := providerURL
 	if m.snapshot.AirportReport != nil {
-		source = "https://www.swedavia.se · " + source
-	} else if info := m.snapshot.Inspection; info != nil && info.SwedaviaStatus != "" {
-		source = "Swedavia: " + human(info.SwedaviaStatus) + " + " + source
+		legacySource = "https://www.swedavia.se · " + providerURL
+	} else if inspectionStatus != "" {
+		legacySource = inspectionStatus + " + " + providerURL
 	}
-	if ansiWidth(source) > width-2 {
-		source = sourceName
+	if ansiWidth(legacySource) > width-2 {
+		legacySource = sourceName
 		if m.snapshot.AirportReport != nil {
-			source = "Swedavia · " + source
-		} else if info := m.snapshot.Inspection; info != nil && info.SwedaviaStatus != "" {
-			source = "Swedavia: " + human(info.SwedaviaStatus) + " + " + source
+			legacySource = "Swedavia · " + sourceName
+		} else if inspectionStatus != "" {
+			legacySource = inspectionStatus + " + " + sourceName
 		}
 	}
-	attribution := source
-	if sourceName != "" && !strings.Contains(source, sourceName) {
-		attribution = sourceName + " · " + source
+	legacyAttribution := legacySource
+	if sourceName != "" && !strings.Contains(legacySource, sourceName) {
+		legacyAttribution = sourceName + " · " + legacySource
 	}
 	fetched := "waiting"
 	if m.received {
 		fetched = age(&m.snapshot.CheckedAt, m.now)
 	}
-	footer := fmt.Sprintf("%s · %s UTC · fetched %s · poll %s", attribution, m.now.UTC().Format("15:04:05"), fetched, m.interval)
+	renderFooter := func(text string) string {
+		return renderInlineSpans(m.styles, width, inlineSpan{text: text, tone: toneSubtle})
+	}
 	if m.snapshot.RetryAt != nil {
-		footer = attribution + " · retry " + m.snapshot.RetryAt.UTC().Format("15:04:05Z")
+		footer := legacyAttribution + " · retry " + m.snapshot.RetryAt.UTC().Format("15:04:05Z")
+		if info := m.snapshot.Inspection; info != nil && info.RequestState != "" {
+			if info.WaitUntil != nil && info.WaitUntil.After(m.now) {
+				footer = fmt.Sprintf("%s · Waiting for provider: %s · Esc nearby · q quit", legacyAttribution, info.WaitUntil.Sub(m.now).Round(time.Second))
+			} else {
+				started := info.RequestStartedAt
+				if info.WaitUntil != nil {
+					started = info.WaitUntil
+				}
+				footer = legacyAttribution + " · Fetching aircraft…"
+				if started != nil {
+					footer += " " + max(0, m.now.Sub(*started)).Round(time.Second).String()
+				}
+			}
+		}
+		if m.finished {
+			footer = legacyAttribution + " · TRACKING STOPPED · q to exit"
+		}
+		return renderFooter(footer)
 	}
 	if info := m.snapshot.Inspection; info != nil && info.RequestState != "" {
+		footer := ""
 		if info.WaitUntil != nil && info.WaitUntil.After(m.now) {
-			footer = fmt.Sprintf("%s · Waiting for provider: %s · Esc nearby · q quit", attribution, info.WaitUntil.Sub(m.now).Round(time.Second))
+			footer = fmt.Sprintf("%s · Waiting for provider: %s · Esc nearby · q quit", legacyAttribution, info.WaitUntil.Sub(m.now).Round(time.Second))
 		} else {
 			started := info.RequestStartedAt
 			if info.WaitUntil != nil {
 				started = info.WaitUntil
 			}
-			footer = attribution + " · Fetching aircraft…"
+			footer = legacyAttribution + " · Fetching aircraft…"
 			if started != nil {
 				footer += " " + max(0, m.now.Sub(*started)).Round(time.Second).String()
 			}
 		}
+		if m.finished {
+			footer = legacyAttribution + " · TRACKING STOPPED · q to exit"
+		}
+		return renderFooter(footer)
 	}
 	if m.finished {
-		footer = attribution + " · TRACKING STOPPED · q to exit"
+		return renderFooter(legacyAttribution + " · TRACKING STOPPED · q to exit")
 	}
-	return renderInlineSpans(m.styles, width, inlineSpan{text: footer, tone: toneSubtle})
+
+	if m.snapshot.AirportReport == nil && inspectionStatus != "" {
+		source := inspectionStatus + " + " + providerURL
+		if ansiWidth(source) > width-2 {
+			source = inspectionStatus + " + " + sourceName
+		}
+		attribution := source
+		if sourceName != "" && !strings.Contains(source, sourceName) {
+			attribution = sourceName + " · " + source
+		}
+		footer := fmt.Sprintf("%s · %s UTC · fetched %s · poll %s", attribution, m.now.UTC().Format("15:04:05"), fetched, m.interval)
+		return renderFooter(footer)
+	}
+	var attributions []string
+	var attributionFallbacks []string
+	switch {
+	case m.snapshot.AirportReport != nil:
+		full := "https://www.swedavia.se"
+		if providerURL != "" {
+			full += " · " + providerURL
+		}
+		readable := "Swedavia"
+		if sourceName != "" {
+			readable += " · " + sourceName
+		}
+		attributions = []string{full, readable}
+		attributionFallbacks = []string{readable, full}
+	default:
+		attributions = []string{providerURL}
+		if legacyAttribution != providerURL {
+			attributions = append(attributions, legacyAttribution)
+		}
+		attributionFallbacks = []string{legacyAttribution, providerURL}
+	}
+	shortFetched := strings.TrimSuffix(fetched, " ago")
+	tails := []string{
+		fmt.Sprintf(" · %s UTC · fetched %s · poll %s", m.now.UTC().Format("15:04:05"), fetched, m.interval),
+		fmt.Sprintf(" · fetched %s · poll %s", fetched, m.interval),
+		fmt.Sprintf(" · fetched %s · poll %s", shortFetched, m.interval),
+	}
+	for _, attribution := range attributions {
+		if attribution == "" {
+			continue
+		}
+		for _, tail := range tails {
+			if candidate := attribution + tail; ansiWidth(candidate) <= width {
+				return renderFooter(candidate)
+			}
+		}
+	}
+	for _, attribution := range attributionFallbacks {
+		if attribution != "" && ansiWidth(attribution) <= width {
+			return renderFooter(attribution)
+		}
+	}
+	if len(attributions) > 0 {
+		return renderFooter(attributions[0])
+	}
+	return renderFooter(legacyAttribution)
 }
 
 func (m model) keysLine(width int, scrolled bool, offset, total int) string {
-	spans := make([]inlineSpan, 0, 20)
-	add := func(key, label string) {
+	type keyHint struct {
+		key, label string
+	}
+	hints := make([]keyHint, 0, 5)
+	canReturnIdx, recorderIdx, webIdx := -1, -1, -1
+	if m.canReturn {
+		canReturnIdx = len(hints)
+		hints = append(hints, keyHint{"Esc", "Nearby"})
+	}
+	if m.recorder != nil {
+		recorderIdx = len(hints)
+		if m.recording.Active {
+			hints = append(hints, keyHint{"r", "Stop rec"})
+		} else {
+			hints = append(hints, keyHint{"r", "Record"})
+		}
+	}
+	if m.webEnabled() {
+		webIdx = len(hints)
+		hints = append(hints, keyHint{"w", "Web"})
+	}
+	helpIdx := len(hints)
+	hints = append(hints, keyHint{"?", "Help"})
+	quitIdx := len(hints)
+	hints = append(hints, keyHint{"q", "Quit"})
+
+	entryWidth := func(hint keyHint) int {
+		return ansiWidth("[" + hint.key + "] " + hint.label)
+	}
+	selected := make([]bool, len(hints))
+	selectedWidth := 0
+	selectedCount := 0
+	include := func(index int) bool {
+		if index < 0 || selected[index] {
+			return false
+		}
+		needed := entryWidth(hints[index])
+		if selectedCount > 0 {
+			needed += 3
+		}
+		if selectedWidth+needed > width {
+			return false
+		}
+		selected[index] = true
+		selectedWidth += needed
+		selectedCount++
+		return true
+	}
+	selected[helpIdx] = true
+	selected[quitIdx] = true
+	selectedCount = 2
+	selectedWidth = entryWidth(hints[helpIdx]) + 3 + entryWidth(hints[quitIdx])
+
+	rangeText := ""
+	rangeSelected := false
+	if scrolled {
+		rangeText = fmt.Sprintf("[%d–%d/%d]", offset+1, min(total, offset+max(1, m.viewAvailableBody())), total)
+		if selectedWidth+3+ansiWidth(rangeText) <= width {
+			rangeSelected = true
+			selectedWidth += 3 + ansiWidth(rangeText)
+		}
+	}
+	for _, index := range []int{canReturnIdx, recorderIdx, webIdx} {
+		include(index)
+	}
+
+	spans := make([]inlineSpan, 0, selectedCount*2+4)
+	for i, hint := range hints {
+		if !selected[i] {
+			continue
+		}
 		if len(spans) > 0 {
 			spans = append(spans, inlineSpan{text: "   "})
 		}
 		spans = append(spans,
-			inlineSpan{text: "[" + key + "]", tone: toneMuted},
-			inlineSpan{text: " " + label, tone: toneMuted},
+			inlineSpan{text: "[" + hint.key + "]", tone: toneMuted},
+			inlineSpan{text: " " + hint.label, tone: toneMuted},
 		)
 	}
-	if m.canReturn {
-		add("Esc", "Nearby")
-	}
-	if m.recorder != nil {
-		if m.recording.Active {
-			add("r", "Stop rec")
-		} else {
-			add("r", "Record")
-		}
-	}
-	if m.webEnabled() {
-		add("w", "Web")
-	}
-	add("?", "Help")
-	add("q", "Quit")
-	if scrolled {
-		spans = append(spans, inlineSpan{text: fmt.Sprintf("   [%d–%d/%d]", offset+1, min(total, offset+max(1, m.viewAvailableBody())), total), tone: toneSubtle})
+	if rangeSelected {
+		spans = append(spans, inlineSpan{text: "   " + rangeText, tone: toneSubtle})
 	}
 	return renderInlineSpans(m.styles, width, spans...)
 }

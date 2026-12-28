@@ -140,7 +140,7 @@ func TestRadarLayoutsFitTerminalAndExposeCoreData(t *testing.T) {
 				}
 			}
 			if size[0] >= 80 && size[1] >= 24 {
-				for _, want := range []string{"AEROLATCH / TRACK", "NSZ4366", "LIVE", "SE-RTG", "300 ft", "125 kt", "ROUGH TOUCHDOWN", "~21:11 UTC", "2.7 nm · straight line", "FIX ", "CONTACT ", "TRACK ", "RECENT EVENTS", "ADSB.fi", "adsbdb reference", "https://adsb.fi", "REFERENCE ROUTE", "Airport active"} {
+				for _, want := range []string{"AEROLATCH / TRACK", "NSZ4366", "LIVE", "SE-RTG", "300 ft", "125 kt", "ROUGH TOUCHDOWN", "~21:11 UTC", "2.7 nm · straight line", "FIX ", "CONTACT ", "TRACK ", "RECENT EVENTS", "adsbdb reference", "https://adsb.fi", "REFERENCE ROUTE", "Airport active"} {
 					if !strings.Contains(view, want) {
 						t.Errorf("missing %q:\n%s", want, view)
 					}
@@ -175,14 +175,19 @@ func TestRadarProviderURLAttributionAndReadableNames(t *testing.T) {
 	for _, size := range [][2]int{{80, 24}, {38, 12}} {
 		m = apply(m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		view := ansi.Strip(m.View().Content)
-		wantList := []string{"ADSB.lol", "https://www.adsb.lol"}
+		wantList := []string{"https://www.adsb.lol"}
 		if size[0] >= 80 {
 			wantList = append(wantList, "adsbdb reference")
+		} else {
+			wantList = append(wantList, "ADSB.lol")
 		}
 		for _, want := range wantList {
 			if !strings.Contains(view, want) {
 				t.Errorf("size %v missing %q:\n%s", size, want, view)
 			}
+		}
+		if strings.Contains(view, "ADSB.lol · https://www.adsb.lol") && size[0] >= 80 {
+			t.Errorf("size %v duplicated provider name and URL:\n%s", size, view)
 		}
 		if strings.Contains(view, "ADSB.lol https://") {
 			t.Errorf("size %v duplicated provider name and URL:\n%s", size, view)
@@ -201,9 +206,16 @@ func TestRadarProviderURLAttributionAndReadableNames(t *testing.T) {
 	m = apply(m, snapshotMsg(withAirport))
 	m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"ADSB.lol", "https://www.swedavia.se · https://www.adsb.lol"} {
+	for _, want := range []string{"https://www.swedavia.se · https://www.adsb.lol", "fetched 0s ago", "poll 30s"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("80-column airport view missing %q:\n%s", want, view)
+		}
+	}
+	for _, line := range strings.Split(view, "\n") {
+		if strings.Contains(line, "https://www.swedavia.se · https://www.adsb.lol") {
+			if strings.Count(strings.ToLower(line), "adsb.lol") != 1 {
+				t.Errorf("80-column airport footer duplicated provider attribution: %q", line)
+			}
 		}
 	}
 	help := ansi.Strip(m.help(78))
@@ -247,6 +259,358 @@ func TestRadarProviderURLAttributionAndReadableNames(t *testing.T) {
 	for _, line := range strings.Split(narrow, "\n") {
 		if ansi.StringWidth(line) > 38 {
 			t.Errorf("38-column inspection overflow: %q", line)
+		}
+	}
+}
+
+func TestTrackKeysFooterPrioritizesHelpAndQuitAcrossWidthsAndModes(t *testing.T) {
+	at := time.Date(2026, 10, 17, 21, 9, 31, 0, time.UTC)
+	type mode struct {
+		name         string
+		canReturn    bool
+		recorder     bool
+		active       bool
+		web          bool
+		replay       bool
+		finish       bool
+		expectedWide string
+	}
+	modes := []mode{
+		{name: "minimal", expectedWide: "[?] Help   [q] Quit"},
+		{
+			name: "controls inactive", canReturn: true, recorder: true, web: true,
+			expectedWide: "[Esc] Nearby   [r] Record   [w] Web   [?] Help   [q] Quit",
+		},
+		{
+			name: "recording active", canReturn: true, recorder: true, active: true, web: true,
+			expectedWide: "[Esc] Nearby   [r] Stop rec   [w] Web   [?] Help   [q] Quit",
+		},
+		{
+			name: "replay", canReturn: true, web: true, replay: true,
+			expectedWide: "[Esc] Nearby   [?] Help   [q] Quit",
+		},
+		{
+			name: "finished", canReturn: true, web: true, finish: true,
+			expectedWide: "[Esc] Nearby   [?] Help   [q] Quit",
+		},
+	}
+	for _, size := range []struct{ width, height int }{{38, 12}, {38, 24}, {60, 18}, {80, 24}, {120, 32}} {
+		for _, tc := range modes {
+			t.Run(fmt.Sprintf("%dx%d/%s", size.width, size.height, tc.name), func(t *testing.T) {
+				m := newModel(flight.Snapshot{}, 30*time.Second)
+				m.canReturn = tc.canReturn
+				if tc.recorder {
+					m.recorder = &fakeRecorder{}
+					m.recording = RecorderStatus{Active: tc.active, Filename: "NSZ4366.ndjson"}
+				}
+				if tc.web {
+					m.web = &fakeWebLauncher{url: "http://127.0.0.1:4321/s/session/"}
+				}
+				m.replay = tc.replay
+				m = apply(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+				m = apply(m, snapshotMsg(fixture(at)))
+				if tc.finish {
+					m = apply(m, doneMsg{})
+				}
+				raw := m.View().Content
+				view := ansi.Strip(raw)
+				assertViewFits(t, view, size.width, size.height)
+				rawLines := strings.Split(raw, "\n")
+				rawKeys := rawLines[len(rawLines)-1]
+				if ansi.StringWidth(rawKeys) > size.width || strings.Contains(ansi.Strip(rawKeys), "…") {
+					t.Fatalf("keys line overflowed or ellipsized: %q", ansi.Strip(rawKeys))
+				}
+				keys := strings.TrimSpace(ansi.Strip(rawKeys))
+				for _, want := range []string{"[?] Help", "[q] Quit"} {
+					if !strings.Contains(keys, want) {
+						t.Fatalf("keys line missing %q: %q\n%s", want, keys, view)
+					}
+				}
+				width := trackContentWidth(size.width)
+				available := m.viewAvailableBody()
+				scrolled := len(m.trackBodyLines(width, available)) > available
+				if scrolled && !strings.Contains(keys, "[1–") {
+					t.Fatalf("scrolled keys line lost range indicator: %q\n%s", keys, view)
+				}
+				if width >= 78 && !scrolled && keys != tc.expectedWide {
+					t.Fatalf("wide keys line changed: %q, want %q", keys, tc.expectedWide)
+				}
+				if size.width == 38 && size.height == 24 && !scrolled && tc.name == "controls inactive" {
+					if keys != "[Esc] Nearby   [?] Help   [q] Quit" {
+						t.Fatalf("narrow controls priority wrong: %q", keys)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCompactSwedaviaAirportLinePrioritizesMovementTime(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	day := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+	actual := day.Add(14*time.Hour + 59*time.Minute + 53*time.Second)
+	estimated := day.Add(15*time.Hour + 7*time.Minute)
+	type compactCase struct {
+		name   string
+		mutate func(*flight.Snapshot)
+		wants  map[int]string // content width -> expected compact line
+	}
+	cases := []compactCase{
+		{
+			name: "departure actual",
+			wants: map[int]string{
+				36: "Departed 14:59:53 UTC",
+				58: "Scheduled 15:00 UTC · Departed 14:59:53 UTC",
+				78: "Scheduled 15:00 UTC · Departed 14:59:53 UTC · Departure terminal T5 · Gate E5",
+			},
+		},
+		{
+			name: "departure estimated",
+			mutate: func(s *flight.Snapshot) {
+				s.AirportReport.Flight.Departure.Actual = nil
+				s.AirportReport.Flight.Departure.Estimated = &estimated
+			},
+			wants: map[int]string{
+				36: "Estimated 15:07 UTC",
+				58: "Scheduled 15:00 UTC · Estimated 15:07 UTC",
+				78: "Scheduled 15:00 UTC · Estimated 15:07 UTC · Departure terminal T5 · Gate E5",
+			},
+		},
+		{
+			name: "arrival actual",
+			mutate: func(s *flight.Snapshot) {
+				s.AirportReport.Airport = "CPH"
+				s.AirportReport.Direction = "arrivals"
+				f := s.AirportReport.Flight
+				f.Departure = flight.FlightTimes{}
+				f.Arrival = flight.FlightTimes{
+					Scheduled: ptr(day.Add(15 * time.Hour)),
+					Actual:    &actual,
+				}
+			},
+			wants: map[int]string{
+				36: "Arrived 14:59:53 UTC",
+				58: "Scheduled 15:00 UTC · Arrived 14:59:53 UTC",
+				78: "Scheduled 15:00 UTC · Arrived 14:59:53 UTC · Arrival terminal T5 · Gate E5",
+			},
+		},
+		{
+			name: "actual absent",
+			mutate: func(s *flight.Snapshot) {
+				s.AirportReport.Flight.Departure.Actual = nil
+			},
+			wants: map[int]string{
+				36: "Scheduled 15:00 UTC",
+				58: "Scheduled 15:00 UTC · Departure terminal T5 · Gate E5",
+				78: "Scheduled 15:00 UTC · Departure terminal T5 · Gate E5",
+			},
+		},
+	}
+	for _, tc := range cases {
+		for _, size := range []struct{ width, height int }{{38, 12}, {38, 24}, {60, 18}, {80, 24}} {
+			t.Run(fmt.Sprintf("%s/%dx%d", tc.name, size.width, size.height), func(t *testing.T) {
+				s := matchedSwedaviaFixture(at)
+				if tc.mutate != nil {
+					tc.mutate(&s)
+				}
+				m := newModel(s, 30*time.Second)
+				m = apply(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+				m = apply(m, snapshotMsg(s))
+				width := trackContentWidth(size.width)
+				lines := m.airportHeaderLines(width)
+				if len(lines) != 1 {
+					t.Fatalf("compact airport header lines = %d, want 1", len(lines))
+				}
+				got := strings.TrimSpace(ansi.Strip(lines[0]))
+				want := tc.wants[width]
+				if got != want {
+					t.Fatalf("compact airport line = %q, want %q", got, want)
+				}
+				if ansi.StringWidth(lines[0]) > width || strings.Contains(got, "…") {
+					t.Fatalf("compact airport line overflowed or ellipsized: %q", got)
+				}
+				view := ansi.Strip(m.View().Content)
+				assertViewFits(t, view, size.width, size.height)
+				if !containsTrimmedLine(trimmedViewLines(view), want) {
+					t.Fatalf("rendered view missing compact airport line %q:\n%s", want, view)
+				}
+			})
+		}
+	}
+}
+
+func TestTrackFooterPreservesSpecialStateSemantics(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	footer := func(t *testing.T, m model, width int) string {
+		t.Helper()
+		return strings.TrimSpace(ansi.Strip(m.footerLine(width)))
+	}
+	t.Run("retry", func(t *testing.T) {
+		s := fixture(at)
+		s.Status, s.Error = "retrying", "rate limited"
+		s.RetryAt = ptr(at.Add(5 * time.Second))
+		m := newModel(s, 30*time.Second)
+		m = apply(m, snapshotMsg(s))
+		got := footer(t, m, 200)
+		if !strings.Contains(got, "ADSB.fi · https://adsb.fi · retry 15:00:05Z") {
+			t.Fatalf("retry footer = %q", got)
+		}
+	})
+	t.Run("waiting for provider", func(t *testing.T) {
+		s := fixture(at)
+		s.Inspection = &flight.InspectionInfo{
+			UpdatedAt: at, RouteStatus: "available", SwedaviaStatus: "waiting_for_route",
+			RequestState: "waiting", WaitUntil: ptr(at.Add(5 * time.Second)),
+		}
+		m := newModel(s, 30*time.Second)
+		m = apply(m, snapshotMsg(s))
+		got := footer(t, m, 200)
+		if !strings.Contains(got, " · Waiting for provider: 5s · Esc nearby · q quit") {
+			t.Fatalf("waiting footer = %q", got)
+		}
+	})
+	t.Run("fetching", func(t *testing.T) {
+		s := fixture(at)
+		s.Inspection = &flight.InspectionInfo{
+			UpdatedAt: at, RouteStatus: "available", SwedaviaStatus: "waiting_for_route",
+			RequestState: "fetching", RequestStartedAt: &at,
+		}
+		m := newModel(s, 30*time.Second)
+		m = apply(m, snapshotMsg(s))
+		got := footer(t, m, 200)
+		if !strings.Contains(got, " · Fetching aircraft… 0s") {
+			t.Fatalf("fetching footer = %q", got)
+		}
+	})
+	t.Run("finished", func(t *testing.T) {
+		m := newModel(fixture(at), 30*time.Second)
+		m = apply(m, snapshotMsg(fixture(at)))
+		m = apply(m, doneMsg{})
+		got := footer(t, m, 200)
+		if !strings.Contains(got, "ADSB.fi · https://adsb.fi · TRACKING STOPPED · q to exit") {
+			t.Fatalf("finished footer = %q", got)
+		}
+	})
+}
+
+func TestNormalFooterDeduplicatesProviderAndPreservesNarrowFallback(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		source, domain string
+		wants          map[int]string
+	}{
+		{
+			source: "ADSB.fi",
+			domain: "adsb.fi",
+			wants: map[int]string{
+				36: "ADSB.fi · https://adsb.fi",
+				58: "https://adsb.fi · 15:00:00 UTC · fetched 0s ago · poll 30s",
+				78: "https://adsb.fi · 15:00:00 UTC · fetched 0s ago · poll 30s",
+			},
+		},
+		{
+			source: "ADSB.lol",
+			domain: "adsb.lol",
+			wants: map[int]string{
+				36: "ADSB.lol · https://www.adsb.lol",
+				58: "https://www.adsb.lol · fetched 0s ago · poll 30s",
+				78: "https://www.adsb.lol · 15:00:00 UTC · fetched 0s ago · poll 30s",
+			},
+		},
+	} {
+		for _, size := range []struct{ width, height int }{{38, 12}, {38, 24}, {60, 18}, {80, 24}, {120, 32}} {
+			t.Run(fmt.Sprintf("%s/%dx%d", tc.source, size.width, size.height), func(t *testing.T) {
+				s := fixture(at)
+				s.Source = tc.source
+				m := newModel(s, 30*time.Second)
+				m = apply(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+				m = apply(m, snapshotMsg(s))
+				width := trackContentWidth(size.width)
+				footer := strings.TrimSpace(ansi.Strip(m.footerLine(width)))
+				want := tc.wants[width]
+				if footer != want {
+					t.Fatalf("normal footer = %q, want %q", footer, want)
+				}
+				if strings.Contains(footer, "…") || ansi.StringWidth(footer) > width {
+					t.Fatalf("normal footer overflowed or ellipsized: %q", footer)
+				}
+				if width >= 58 && strings.Count(strings.ToLower(footer), tc.domain) != 1 {
+					t.Fatalf("normal footer duplicated provider attribution: %q", footer)
+				}
+				view := ansi.Strip(m.View().Content)
+				assertViewFits(t, view, size.width, size.height)
+				if !containsTrimmedLine(trimmedViewLines(view), footer) {
+					t.Fatalf("rendered view missing footer %q:\n%s", footer, view)
+				}
+			})
+		}
+	}
+}
+
+func TestAirportReportFooterResponsiveAttribution(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		source, domain string
+		wants          map[int]string
+	}{
+		{
+			source: "ADSB.fi",
+			domain: "adsb.fi",
+			wants: map[int]string{
+				36: "Swedavia · ADSB.fi",
+				58: "Swedavia · ADSB.fi · fetched 0s ago · poll 30s",
+				78: "https://www.swedavia.se · https://adsb.fi · fetched 0s ago · poll 30s",
+			},
+		},
+		{
+			source: "ADSB.lol",
+			domain: "adsb.lol",
+			wants: map[int]string{
+				36: "Swedavia · ADSB.lol",
+				58: "Swedavia · ADSB.lol · fetched 0s ago · poll 30s",
+				78: "https://www.swedavia.se · https://www.adsb.lol · fetched 0s ago · poll 30s",
+			},
+		},
+	} {
+		for _, size := range []struct{ width, height int }{{38, 12}, {38, 24}, {60, 18}, {80, 24}, {120, 32}} {
+			t.Run(fmt.Sprintf("%s/%dx%d", tc.source, size.width, size.height), func(t *testing.T) {
+				s := fixture(at)
+				s.Source = tc.source
+				s.AirportReport = &flight.AirportReport{Source: "Swedavia", Match: "matched", Airport: "ARN", Direction: "arrivals", Date: "2026-12-21"}
+				m := newModel(s, 30*time.Second)
+				m = apply(m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+				m = apply(m, snapshotMsg(s))
+				width := trackContentWidth(size.width)
+				footer := strings.TrimSpace(ansi.Strip(m.footerLine(width)))
+				want := tc.wants[width]
+				if footer != want {
+					t.Fatalf("airport footer = %q, want %q", footer, want)
+				}
+				if strings.Contains(footer, "…") || ansi.StringWidth(footer) > width {
+					t.Fatalf("airport footer overflowed or ellipsized: %q", footer)
+				}
+				if strings.Count(strings.ToLower(footer), tc.domain) != 1 {
+					t.Fatalf("airport footer duplicated provider attribution: %q", footer)
+				}
+				if width >= 58 {
+					for _, wantPart := range []string{"fetched 0s ago", "poll 30s"} {
+						if !strings.Contains(footer, wantPart) {
+							t.Fatalf("airport footer missing %q: %q", wantPart, footer)
+						}
+					}
+				}
+				if width == 78 && !strings.Contains(footer, "https://www.swedavia.se") {
+					t.Fatalf("airport footer lost mandatory Swedavia URL: %q", footer)
+				}
+				if width == 36 && strings.Contains(footer, "https://") {
+					t.Fatalf("38-column airport footer emitted URLs: %q", footer)
+				}
+				view := ansi.Strip(m.View().Content)
+				assertViewFits(t, view, size.width, size.height)
+				if !containsTrimmedLine(trimmedViewLines(view), footer) {
+					t.Fatalf("rendered view missing airport footer %q:\n%s", footer, view)
+				}
+			})
 		}
 	}
 }
