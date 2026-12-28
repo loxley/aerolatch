@@ -3690,6 +3690,15 @@ func TestTrackFooterStatusFallbacksAndTruncation(t *testing.T) {
 			t.Fatalf("active request finished footer = %q", got)
 		}
 	})
+	t.Run("status-only fallback when attribution does not fit", func(t *testing.T) {
+		p := newPaletteFor(Theme{id: "nord"})
+		line := renderTrackStatusFooter(p, 20, []string{"https://very-long.example"}, "STOPPED", []keyHint{
+			{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 100},
+		})
+		if got := strings.TrimSpace(ansi.Strip(line)); got != "STOPPED   [q] Quit" {
+			t.Fatalf("status-only fallback footer = %q", got)
+		}
+	})
 	t.Run("scroll range metadata hidden when content fits", func(t *testing.T) {
 		m := newModel(fixture(at), 30*time.Second)
 		for _, tc := range []struct{ total, available int }{{5, 5}, {4, 5}} {
@@ -3701,4 +3710,70 @@ func TestTrackFooterStatusFallbacksAndTruncation(t *testing.T) {
 			t.Fatalf("scrolled scrollRangeMeta = %+v", meta)
 		}
 	})
+}
+
+func TestTrackNarrowStatusFooterPreservesAttribution(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name  string
+		want  string
+		build func() model
+	}{
+		{
+			name: "waiting for provider",
+			want: "ADSB.fi · Waiting for provider: 5s",
+			build: func() model {
+				s := fixture(at)
+				s.Inspection = &flight.InspectionInfo{
+					UpdatedAt: at, RouteStatus: "available", SwedaviaStatus: "waiting_for_route",
+					RequestState: "waiting", WaitUntil: ptr(at.Add(5 * time.Second)),
+				}
+				m := newModel(s, 30*time.Second)
+				return apply(m, snapshotMsg(s))
+			},
+		},
+		{
+			name: "stopped",
+			want: "https://adsb.fi · TRACKING STOPPED",
+			build: func() model {
+				m := newModel(fixture(at), 30*time.Second)
+				m = apply(m, snapshotMsg(fixture(at)))
+				return apply(m, doneMsg{})
+			},
+		},
+		{
+			name: "replay stopped",
+			want: "https://adsb.fi · TRACKING STOPPED",
+			build: func() model {
+				m := newModel(fixture(at), 30*time.Second)
+				m = apply(m, snapshotMsg(fixture(at)))
+				m.replay = true
+				return apply(m, doneMsg{})
+			},
+		},
+	}
+	for _, width := range []int{38, 45} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, width), func(t *testing.T) {
+				m := tc.build()
+				m = apply(m, tea.WindowSizeMsg{Width: width, Height: 12})
+				plain := ansi.Strip(m.View().Content)
+				assertViewFits(t, plain, width, 12)
+				for _, line := range strings.Split(plain, "\n") {
+					if ansi.StringWidth(line) > width-1 {
+						t.Fatalf("row overflowed one-cell margins: %q", line)
+					}
+				}
+				if footer := strings.TrimSpace(ansi.Strip(m.footerLine(viewportWidth(width)))); footer != tc.want {
+					t.Fatalf("narrow footer = %q, want %q", footer, tc.want)
+				}
+				if !strings.Contains(plain, tc.want) {
+					t.Fatalf("rendered view lost attribution %q:\n%s", tc.want, plain)
+				}
+				if tc.name == "replay stopped" && !strings.Contains(plain, "REPLAY · STOPPED") {
+					t.Fatalf("replay stopped view lost status badge:\n%s", plain)
+				}
+			})
+		}
+	}
 }

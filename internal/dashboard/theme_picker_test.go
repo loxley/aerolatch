@@ -1032,3 +1032,57 @@ func TestPickerErrorActionFallbacksAndKeyLineWrappers(t *testing.T) {
 		t.Fatalf("non-empty picker keys wrapper = %q, want %q", got, wide[0])
 	}
 }
+
+func TestThemePickerSaveFailureAtMinimumTrackSizeKeepsRetryActions(t *testing.T) {
+	at := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	longRoot := "/tmp/" + strings.Repeat("long-config-directory-segment-", 8)
+	longPath := longRoot + "/config.json"
+
+	normal := newModelWithTheme(fixture(at), 30*time.Second, Theme{id: "nord"}, BuiltInThemeCatalog(), &fakeThemePersister{})
+	normal = apply(normal, tea.WindowSizeMsg{Width: 38, Height: 12})
+	normal = apply(normal, snapshotMsg(fixture(at)))
+	normal = apply(normal, pickerKeyT())
+	normalView := ansi.Strip(normal.View().Content)
+	assertViewFits(t, normalView, 38, 12)
+	for _, want := range []string{"Themes ", "[↑↓] Preview", "[Enter] Save", "[Esc] Cancel", "[q] Quit"} {
+		if !strings.Contains(normalView, want) {
+			t.Fatalf("normal 38x12 picker missing %q:\n%s", want, normalView)
+		}
+	}
+
+	persister := &fakeThemePersister{err: &os.PathError{Op: "open", Path: longPath, Err: os.ErrPermission}}
+	m := newModelWithTheme(fixture(at), 30*time.Second, Theme{id: "nord"}, BuiltInThemeCatalog(), persister)
+	m = apply(m, tea.WindowSizeMsg{Width: 38, Height: 12})
+	m = apply(m, snapshotMsg(fixture(at)))
+	m = apply(m, pickerKeyT())
+	m = apply(m, pickerKeyRune('j'))
+	previewLabel := pickerEntryLabel(m.themeState.cursorEntry())
+	m = apply(m, pickerKeyEnter())
+	if !m.themeState.picker.open || m.themeState.applied.Name() != "nord" {
+		t.Fatalf("failure state: open=%v applied=%q", m.themeState.picker.open, m.themeState.applied.Name())
+	}
+	view := ansi.Strip(m.View().Content)
+	assertViewFits(t, view, 38, 12)
+	for _, want := range []string{
+		"permission denied",
+		"Applied: Nord",
+		"Preview: " + previewLabel,
+		"[Enter] Retry",
+		"[Esc] Cancel",
+		"[q] Quit",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("38x12 save failure missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "long-config-directory-segment-") || strings.Contains(view, longPath) {
+		t.Fatalf("38x12 save failure leaked long path:\n%s", view)
+	}
+	if strings.Contains(view, "Themes ") {
+		t.Fatalf("38x12 failure retained optional range row instead of actions:\n%s", view)
+	}
+	lines := strings.Split(view, "\n")
+	if !strings.Contains(lines[len(lines)-1], "[q] Quit") {
+		t.Fatalf("38x12 failure footer not anchored:\n%s", view)
+	}
+}

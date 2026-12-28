@@ -419,10 +419,9 @@ func renderThemePicker(state *themeState, width, bodyHeight int) []string {
 	errorLines := pickerErrorLines(state, previewPalette, width)
 
 	includeTitle := len(statusLines)+len(errorLines)+3 <= bodyHeight
-	for !includeTitle && len(statusLines)+len(errorLines)+2 > bodyHeight && (len(errorLines) > 1 || len(statusLines) > 1) {
-		if len(errorLines) > 1 {
-			errorLines = errorLines[:1]
-			continue
+	for !includeTitle && len(statusLines) > 1 && len(statusLines)+len(errorLines)+2 > bodyHeight {
+		if len(errorLines) > 0 && len(statusLines)+len(errorLines) <= bodyHeight {
+			break
 		}
 		applied := pickerEntryLabel(appliedEntry)
 		preview := pickerEntryLabel(entry)
@@ -434,6 +433,9 @@ func renderThemePicker(state *themeState, width, bodyHeight int) []string {
 	}
 	top = append(top, statusLines...)
 	top = append(top, errorLines...)
+	if len(errorLines) > 0 && len(top) >= bodyHeight {
+		return top[:min(len(top), bodyHeight)]
+	}
 
 	availableRows := bodyHeight - len(top) - 1 // reserve range line
 	if availableRows < 1 {

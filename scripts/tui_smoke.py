@@ -649,8 +649,8 @@ def track_picker_scenario(binary, name):
             terminal.queries_allowed = False
             terminal.wait(b"TEST123")
             frame = terminal.screen.text().split("\n")
-            rows, cols = terminal.screen.rows, terminal.screen.cols
-            assert len(frame) == rows, f"track frame height changed: {len(frame)} != {rows}"
+            cols = terminal.screen.cols
+            assert frame[0].lstrip().startswith("AEROLATCH / TRACK"), f"track header missing: {frame[0]!r}"
             assert len(frame[0]) == cols - 1 and frame[0].endswith("● LIVE"), f"track badge alignment changed: {frame[0]!r}"
             assert frame[-1].lstrip().startswith("[r] Record") and frame[-1].endswith("[q] Quit"), f"track keys not anchored: {frame[-1]!r}"
             assert frame[-2].lstrip().startswith("https://www.adsb.lol"), f"track attribution not anchored: {frame[-2]!r}"
@@ -676,7 +676,10 @@ def track_picker_scenario(binary, name):
             minimum_screen = terminal.screen.text()
             for wanted in ("[↑↓] Preview", "[Enter] Save", "[Esc] Cancel", "[q] Quit"):
                 assert wanted in minimum_screen, f"minimum picker missing {wanted!r}: {minimum_screen!r}"
-            assert len(minimum_screen.split("\n")) == terminal.screen.rows, "minimum picker frame height changed"
+            minimum_lines = minimum_screen.split("\n")
+            assert minimum_lines[-1].strip() == "[Esc] Cancel   [q] Quit", f"minimum picker footer row changed: {minimum_lines[-3:]!r}"
+            assert minimum_lines[-2].strip() == "[↑↓] Preview   [Enter] Save", f"minimum picker action row changed: {minimum_lines[-3:]!r}"
+            assert "adsb.lol" in minimum_lines[-3].lower(), f"minimum picker attribution row changed: {minimum_lines[-3:]!r}"
             terminal.resize(110, 32)
             terminal.wait(b"[Enter] Apply & Save")
             start = terminal.send(b"\x1b")
@@ -724,6 +727,24 @@ def track_picker_failure_scenario(binary, name):
             screen = terminal.screen.text()
             assert "Could not save config:" in screen or "Save failed:" in screen, f"save failure lacked clear error: {screen!r}"
             assert "Preview: Catppuccin Latte" in screen, "save failure lost preview"
+            start = len(terminal.output)
+            terminal.resize(38, 12)
+            terminal.wait(b"[Enter] Retry", start)
+            minimum_failure = terminal.screen.text()
+            minimum_failure_lines = minimum_failure.split("\n")
+            for wanted in ("Save failed:", "read existing config:", "Applied: Auto", "Preview: Catppuccin Latte", "[Enter] Retry", "[Esc] Cancel", "[q] Quit"):
+                assert wanted in minimum_failure, f"38x12 save failure missing {wanted!r}: {minimum_failure!r}"
+            assert minimum_failure_lines[-1].strip() == "[Esc] Cancel   [q] Quit", f"38x12 failure footer changed: {minimum_failure_lines[-3:]!r}"
+            assert minimum_failure_lines[-2].strip() == "[↑↓] Preview   [Enter] Save", f"38x12 failure action rows changed: {minimum_failure_lines[-3:]!r}"
+            assert any("[Enter] Retry" in line for line in minimum_failure_lines), (
+                f"38x12 failure lost Retry row: {minimum_failure!r}"
+            )
+            assert not any("long-config-directory-segment-" in line for line in minimum_failure_lines), (
+                f"38x12 failure leaked long path: {minimum_failure!r}"
+            )
+            start = len(terminal.output)
+            terminal.resize(110, 32)
+            terminal.wait(b"THEME PICKER", start)
             start = terminal.send(b"\x1b")
             terminal.wait(b"RECENT EVENTS", start)
             with open(config_path, "rb") as handle:
@@ -749,8 +770,8 @@ def nearby_picker_scenario(binary, name):
             terminal.wait(b"AEROLATCH / NEARBY", start)
             terminal.wait(b"TEST123", start)
             frame = terminal.screen.text().split("\n")
-            rows, cols = terminal.screen.rows, terminal.screen.cols
-            assert len(frame) == rows, f"nearby frame height changed: {len(frame)} != {rows}"
+            cols = terminal.screen.cols
+            assert frame[0].lstrip().startswith("AEROLATCH / NEARBY"), f"nearby header missing: {frame[0]!r}"
             assert len(frame[0]) == cols - 1 and frame[0].endswith("FRESH"), f"nearby badge alignment changed: {frame[0]!r}"
             assert frame[-1].lstrip() == "[↑↓] Select   [Enter] Track   [T] Theme   [?] Help   [q] Quit", f"nearby keys not anchored: {frame[-1]!r}"
             assert frame[-2].lstrip().startswith("https://"), f"nearby attribution not anchored: {frame[-2]!r}"

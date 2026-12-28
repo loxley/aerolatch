@@ -66,9 +66,6 @@ func composeViewport(header, body, footer []string, viewport, bodyWidth, height 
 	for _, line := range footer {
 		rows = append(rows, frameComposedRow(line, viewport))
 	}
-	for len(rows) < height {
-		rows = append(rows, frameComposedRow("", viewport))
-	}
 	return rows[:height]
 }
 

@@ -1421,12 +1421,10 @@ func renderTrackStatusFooter(p palette, width int, attributions []string, status
 		spans := []inlineSpan{{text: prefix, tone: toneSubtle}}
 		if len(hints) > 0 {
 			remaining := width - ansiWidth(prefix) - 3
-			hintSpans := keyHintSpans(remaining, hints)
-			if len(hintSpans) == 0 {
-				continue
+			if hintSpans := keyHintSpans(remaining, hints); len(hintSpans) > 0 {
+				spans = append(spans, inlineSpan{text: "   ", tone: toneSubtle})
+				spans = append(spans, hintSpans...)
 			}
-			spans = append(spans, inlineSpan{text: "   ", tone: toneSubtle})
-			spans = append(spans, hintSpans...)
 		}
 		return renderInlineSpans(p, width, spans...)
 	}
