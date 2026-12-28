@@ -104,7 +104,7 @@ func (m model) navigationDetails(n *flight.NavigationIntegrity, retained bool) [
 }
 
 func (m model) help(width int) string {
-	lines := []string{"q / Ctrl+C  Quit and cancel tracking"}
+	lines := []string{"q / Ctrl+C  Quit and cancel tracking", "T            Choose, preview, and save TUI theme"}
 	if m.recorder != nil {
 		recordingHelp := "r            Start/stop recording"
 		if m.recording.Active {
@@ -290,20 +290,31 @@ func (m model) View() tea.View {
 	headerLines := m.headerLines(width)
 	available := max(1, m.height-len(headerLines)-2)
 	var bodyLines []string
-	if m.showHelp {
-		bodyLines = strings.Split(m.help(width), "\n")
+	keys := ""
+	if m.themeState.picker.open {
+		bodyLines = renderThemePicker(&m.themeState, width, available)
+		for len(bodyLines) < available {
+			bodyLines = append(bodyLines, strings.Repeat(" ", width))
+		}
+		keys = pickerKeysLine(width, m.styles)
 	} else {
-		bodyLines = m.trackBodyLines(width, available)
+		var allLines []string
+		if m.showHelp {
+			allLines = strings.Split(m.help(width), "\n")
+		} else {
+			allLines = m.trackBodyLines(width, available)
+		}
+		offset := min(m.bodyOffset, max(0, len(allLines)-available))
+		bodyLines = append([]string(nil), allLines[offset:min(len(allLines), offset+available)]...)
+		for len(bodyLines) < available {
+			bodyLines = append(bodyLines, strings.Repeat(" ", width))
+		}
+		keys = m.keysLine(width, len(allLines) > available, offset, len(allLines))
 	}
-	offset := min(m.bodyOffset, max(0, len(bodyLines)-available))
-	visible := append([]string(nil), bodyLines[offset:min(len(bodyLines), offset+available)]...)
-	for len(visible) < available {
-		visible = append(visible, strings.Repeat(" ", width))
-	}
-	rows := make([]string, 0, len(headerLines)+len(visible)+2)
+	rows := make([]string, 0, len(headerLines)+len(bodyLines)+2)
 	rows = append(rows, headerLines...)
-	rows = append(rows, visible...)
-	rows = append(rows, m.footerLine(width), m.keysLine(width, len(bodyLines) > available, offset, len(bodyLines)))
+	rows = append(rows, bodyLines...)
+	rows = append(rows, m.footerLine(width), keys)
 	for i := range rows {
 		rows[i] = " " + fit(rows[i], width)
 	}

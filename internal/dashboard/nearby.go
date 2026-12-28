@@ -24,6 +24,7 @@ type nearbyModel struct {
 	selectionLost            bool
 	detailDisabled           bool
 	styles                   palette
+	themeState               themeState
 }
 
 func newNearbyModel(s flight.NearbySnapshot, interval time.Duration) nearbyModel {
@@ -32,7 +33,19 @@ func newNearbyModel(s flight.NearbySnapshot, interval time.Duration) nearbyModel
 
 func newNearbyWithPalette(s flight.NearbySnapshot, interval time.Duration, styles palette) nearbyModel {
 	return nearbyModel{snapshot: s, interval: interval, now: time.Now().UTC(), width: 80, height: 24,
-		styles: styles}
+		styles: styles, themeState: newThemeState(styles.theme, nil, nil)}
+}
+
+func newNearbyWithThemeState(s flight.NearbySnapshot, interval time.Duration, state themeState, styles palette) nearbyModel {
+	state.picker = themePickerState{}
+	m := newNearbyWithPalette(s, interval, styles)
+	m.themeState = state
+	return m
+}
+
+func newNearbyWithTheme(s flight.NearbySnapshot, interval time.Duration, theme Theme, catalog *ThemeCatalog, persister ThemePersister) nearbyModel {
+	state := newThemeState(theme, catalog, persister)
+	return newNearbyWithThemeState(s, interval, state, newPaletteForCatalog(state.applied, state.catalog))
 }
 
 func (m nearbyModel) Init() tea.Cmd { return tick() }
@@ -85,9 +98,21 @@ func (m nearbyModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.snapshot.Error = msg.err.Error()
 		}
 	case tea.KeyPressMsg:
+		if m.themeState.picker.open {
+			key := msg.String()
+			if key != "q" && key != "ctrl+c" {
+				m.themeState.handlePickerKey(key)
+				m.styles = m.themeState.palette()
+				return m, nil
+			}
+		}
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
+		case "T":
+			m.help = false
+			m.themeState.openPicker()
+			m.styles = m.themeState.palette()
 		case "?":
 			m.help = !m.help
 		case "esc":
