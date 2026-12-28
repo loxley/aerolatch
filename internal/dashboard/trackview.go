@@ -28,11 +28,13 @@ type arrivalDetails struct {
 }
 
 type routePresentation struct {
-	label        string
-	origin       string
-	destination  string
-	sourceDetail string
-	fallback     string
+	label              string
+	origin             string
+	destination        string
+	sourceDetail       string
+	fallback           string
+	originAirport      flight.Airport
+	destinationAirport flight.Airport
 }
 
 type measuredValues struct {
@@ -371,9 +373,11 @@ func (m model) routeState() routePresentation {
 	s := m.snapshot
 	if info, ok := m.matchedSwedaviaAirport(); ok {
 		rp := routePresentation{
-			label:       "AIRPORT ROUTE · SWEDAVIA",
-			origin:      airport(info.flight.Origin),
-			destination: airport(info.flight.Destination),
+			label:              "AIRPORT ROUTE · SWEDAVIA",
+			origin:             airport(info.flight.Origin),
+			destination:        airport(info.flight.Destination),
+			originAirport:      info.flight.Origin,
+			destinationAirport: info.flight.Destination,
 		}
 		if s.Route != nil && (s.Route.Origin.IATA != info.flight.Origin.IATA || s.Route.Destination.IATA != info.flight.Destination.IATA) {
 			rp.sourceDetail = "ref " + airport(s.Route.Origin) + "→" + airport(s.Route.Destination)
@@ -390,6 +394,7 @@ func (m model) routeState() routePresentation {
 		}
 		rp.origin = airport(s.Route.Origin)
 		rp.destination = airport(s.Route.Destination)
+		rp.originAirport, rp.destinationAirport = s.Route.Origin, s.Route.Destination
 		if s.Destination != nil {
 			label := "adsbdb reference"
 			if s.Destination.Source == "user_override" {
@@ -448,12 +453,45 @@ func (m model) routeLine(width int, rp routePresentation) string {
 	if rp.origin == "" || rp.destination == "" {
 		return renderInlineSpans(p, width, inlineSpan{text: rp.fallback, tone: toneMuted})
 	}
+	const (
+		maxTrackCells         = 12
+		minProgressTrackCells = 3
+	)
 	originWidth, destWidth := ansiWidth(rp.origin), ansiWidth(rp.destination)
 	suffix := ""
 	if rp.sourceDetail != "" {
 		suffix = "  ·  " + rp.sourceDetail
 	}
 	suffixWidth := ansiWidth(suffix)
+	fraction, hasProgress := m.routeProgress(rp)
+	pctText := ""
+	progressWidth := 0
+	if hasProgress {
+		pctText = fmt.Sprintf("~%d%%", routeProgressDisplayPercent(fraction))
+		progressWidth = ansiWidth(pctText)
+		maxTrack := width - (originWidth + destWidth + 3) - suffixWidth - progressWidth
+		if maxTrack < minProgressTrackCells && suffix != "" {
+			suffix = ""
+			suffixWidth = 0
+			maxTrack = width - (originWidth + destWidth + 3) - progressWidth
+		}
+		if maxTrack >= minProgressTrackCells {
+			trackCells := min(maxTrackCells, maxTrack)
+			spans := []inlineSpan{
+				{text: rp.origin, tone: toneNeutral, bold: true},
+				{text: " ", tone: toneMuted},
+			}
+			spans = append(spans, routeProgressTrackSpans(fraction, trackCells)...)
+			spans = append(spans,
+				inlineSpan{text: " " + rp.destination, tone: toneNeutral, bold: true},
+				inlineSpan{text: " " + pctText, tone: toneAccent},
+			)
+			if suffix != "" {
+				spans = append(spans, inlineSpan{text: suffix, tone: toneSubtle})
+			}
+			return renderInlineSpans(p, width, spans...)
+		}
+	}
 	maxArrow := width - (originWidth + destWidth + 3) - suffixWidth
 	if maxArrow < 3 && suffix != "" {
 		suffix = ""

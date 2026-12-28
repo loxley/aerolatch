@@ -124,7 +124,9 @@ func (m model) help(width int) string {
 			"Sharing the URL or token grants live access while this session runs; leave or quit to end it.",
 			"No external requests are made until optional OpenFreeMap basemap opt-in.")
 	}
-	lines = append(lines, formatKeyHint("↑ / k", "Older events"), formatKeyHint("↓ / j", "Newer events"), formatKeyHint("PgUp/PgDn", "Scroll panels in short/narrow terminals"), formatKeyHint("Home / g", "Return to the top and newest events"), formatKeyHint("? / Esc", "Toggle / close this help"), "", "Colors: green = live/surface evidence; amber = stale or possible landing.", "Possible landing: airborne-to-surface transition, or approach + coverage loss.", "Likely landed: distinct fresh surface reports with a 3-second debounce.", "Charts show distinct fixes, not evenly spaced time samples; · marks gaps.", "Screen updates do not make API requests. Trend/event history is session-only.", "", "CURRENT DETAILS", "Route: "+m.routeSummary())
+	lines = append(lines, formatKeyHint("↑ / k", "Older events"), formatKeyHint("↓ / j", "Newer events"), formatKeyHint("PgUp/PgDn", "Scroll panels in short/narrow terminals"), formatKeyHint("Home / g", "Return to the top and newest events"), formatKeyHint("? / Esc", "Toggle / close this help"), "", "Colors: green = live/surface evidence; amber = stale or possible landing.", "Possible landing: airborne-to-surface transition, or approach + coverage loss.", "Likely landed: distinct fresh surface reports with a 3-second debounce.", "Charts show distinct fixes, not evenly spaced time samples; · marks gaps.", "Screen updates do not make API requests. Trend/event history is session-only.", "", "CURRENT DETAILS", "Route: "+m.routeSummary(),
+		"Route progress: approximate reduction in straight-line distance from the route origin to the destination using the latest valid position; routes at least 1 NM apart are eligible and shorter routes are omitted.",
+		"Not actual flight-path completion, not time-based, capped at ~99%, and not landing confirmation.")
 	if a, retained := m.aircraft(); a != nil {
 		aircraft := clean(a.Registration)
 		if a.Type != "" {

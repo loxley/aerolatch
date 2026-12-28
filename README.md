@@ -461,6 +461,23 @@ metric cards, cyan/green accents, and a deduplicated event timeline:
  [r] Record   [w] Web   [T] Theme   [?] Help   [q] Quit
 ```
 
+When valid origin/destination airport coordinates and a valid selected-aircraft
+position are available, the route line adds an estimated progress track and a
+rounded `~NN%` indicator (for example
+`HEL ━━━━━━●───── ARN ~56%  ·  adsbdb reference`). The progress track has no
+trailing arrowhead; completed cells and the marker precede remaining cells. The
+percentage is an approximate reduction in straight-line distance from the route
+origin to the destination using the latest valid position, capped at `~99%`; it
+is not actual flight-path completion, not a time-based estimate, and not landing
+confirmation. Routes whose endpoint great-circle distance is at least 1 NM are
+eligible (1 NM is inclusive; shorter, equal, or degenerate routes are omitted).
+It never extrapolates between fixes, so the same snapshot gives the same value
+across ticks. Missing/invalid coordinates, routes under 1 NM, or insufficient
+width fall back to the static arrow (`origin ─...→ destination`); source-detail
+text drops before airport codes or the progress indicator are truncated.
+Retained or stale positions keep the existing freshness labels. This indicator
+is TUI-only and is not added to JSON, snapshots, or recordings.
+
 When the current airport report is a matched Swedavia flight, the header uses
 the matched identity (`SAS409 · SK409  A20N · SE-ROO`),
 `AIRPORT ROUTE · SWEDAVIA`, and up to three consecutive board-direction lines
