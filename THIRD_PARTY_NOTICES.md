@@ -19,6 +19,7 @@ The following components are distributed under the MIT License:
 - `github.com/clipperhouse/displaywidth` v0.11.0 — Copyright (c) 2025 Matt Sherman
 - `github.com/clipperhouse/uax29/v2` v2.7.0 — Copyright (c) 2020 Matt Sherman
 - `github.com/lucasb-eyer/go-colorful` v1.5.0 — Copyright (c) 2013 Lucas Beyer
+- `github.com/lucasb-eyer/go-colorful` v1.5.0 Okhsl/Okhsv port (`okhsl.go`) — Copyright (c) 2021 Björn Ottosson
 - `github.com/mattn/go-runewidth` v0.0.34 — Copyright (c) 2016 Yasuhiro Matsumoto
 - `github.com/muesli/cancelreader` v0.2.2 — Copyright (c) 2022 Erik Geiser and Christian Muehlhaeuser
 - `github.com/rivo/uniseg` v0.4.7 — Copyright (c) 2019 Oliver Kuederle
