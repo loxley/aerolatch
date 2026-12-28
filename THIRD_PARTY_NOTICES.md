@@ -12,14 +12,14 @@ The following components are distributed under the MIT License:
 - `charm.land/lipgloss/v2` v2.1.1 — Copyright (c) 2021-2026 Charmbracelet, Inc.
 - `github.com/charmbracelet/colorprofile` v0.4.3 — Copyright (c) 2020-2024 Charmbracelet, Inc
 - `github.com/charmbracelet/ultraviolet` v0.0.0-20261204153200-39a299002c94 — Copyright (c) 2025 Charmbracelet, Inc
-- `github.com/charmbracelet/x/ansi` v0.12.1 — Copyright (c) 2023 Charmbracelet, Inc.
+- `github.com/charmbracelet/x/ansi` v0.12.2 — Copyright (c) 2023 Charmbracelet, Inc.
 - `github.com/charmbracelet/x/term` v0.2.2 — Copyright (c) 2023 Charmbracelet, Inc.
 - `github.com/charmbracelet/x/termios` v0.1.1 — Copyright (c) 2023 Charmbracelet, Inc.
 - `github.com/charmbracelet/x/windows` v0.2.2 — Copyright (c) 2023 Charmbracelet, Inc.
 - `github.com/clipperhouse/displaywidth` v0.11.0 — Copyright (c) 2025 Matt Sherman
 - `github.com/clipperhouse/uax29/v2` v2.7.0 — Copyright (c) 2020 Matt Sherman
-- `github.com/lucasb-eyer/go-colorful` v1.4.1 — Copyright (c) 2013 Lucas Beyer
-- `github.com/mattn/go-runewidth` v0.0.30 — Copyright (c) 2016 Yasuhiro Matsumoto
+- `github.com/lucasb-eyer/go-colorful` v1.5.0 — Copyright (c) 2013 Lucas Beyer
+- `github.com/mattn/go-runewidth` v0.0.34 — Copyright (c) 2016 Yasuhiro Matsumoto
 - `github.com/muesli/cancelreader` v0.2.2 — Copyright (c) 2022 Erik Geiser and Christian Muehlhaeuser
 - `github.com/rivo/uniseg` v0.4.7 — Copyright (c) 2019 Oliver Kuederle
 - `github.com/xo/terminfo` v1.0.0 — Copyright (c) 2016 Anmol Sethi
@@ -75,7 +75,7 @@ with or endorsed by these projects.
 
 The following components are distributed under the BSD 3-Clause License:
 
-- `github.com/bits-and-blooms/bitset` v1.24.6 — Copyright (c) 2014 the bitset authors. All rights reserved.
+- `github.com/bits-and-blooms/bitset` v1.30.1 — Copyright (c) 2014 the bitset authors. All rights reserved.
 - `golang.org/x/sync` v0.25.0 — Copyright 2009 The Go Authors.
 - `golang.org/x/sys` v0.51.0 — Copyright 2009 The Go Authors.
 - Go standard library and runtime — Copyright 2009 The Go Authors.
