@@ -168,7 +168,8 @@ preserve the upstream hue family through lightness adjustment:
 - `surfaceSelected`: upstream `highlightMed` `#DFDAD9` contrast-adjusted to
   `#DDD7D6` for at least 1.18:1 against surface.
 - `rule`: upstream `highlightHigh` `#CECACD` unchanged.
-- `ink`: upstream `text` `#464261` unchanged.
+- `ink`: upstream `text` `#464261` from the published palette page and
+  `palette.json` unchanged (not `source/index.ts`).
 - `muted`: upstream `subtle` `#797593` contrast-adjusted to `#6A6783` for at
   least 4.5:1 against canvas and surface.
 - `subtle`: upstream `muted` `#9893A5` contrast-adjusted to `#8A8498` for at
@@ -186,11 +187,13 @@ preserve the upstream hue family through lightness adjustment:
 
 Upstream attribution: [Rosé Pine palette](https://rosepinetheme.com/palette/)
 and [rose-pine/palette](https://github.com/rose-pine/palette), commit
-`92af52b465ab6e47437aca223c9b8d3009a2023b` (`palette.json` and
-`source/index.ts`, including `highlightLow`, `highlightMed`, and
-`highlightHigh`), MIT License, Copyright (c) mvllow. These are example
-custom-theme palette values only; Aerolatch is not affiliated with or endorsed
-by Rosé Pine.
+`92af52b465ab6e47437aca223c9b8d3009a2023b`. `palette.json` supplies the
+published palette values; `source/index.ts` at that revision supplies the
+`highlightLow`, `highlightMed`, and `highlightHigh` roles and contains a
+differing Dawn `text` value (`#575279`), while the example uses `#464261` from
+the published palette page and `palette.json`. MIT License, Copyright (c)
+mvllow. These are example custom-theme palette values only; Aerolatch is not
+affiliated with or endorsed by Rosé Pine.
 
 ## Runtime theme picker
 
