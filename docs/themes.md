@@ -2,7 +2,7 @@
 
 `aerolatch track --tui`, `aerolatch nearby --tui`, and `aerolatch replay --tui`
 share one theme system. The default `auto` theme preserves the existing
-terminal-adaptive dashboard appearance. Explicit themes use fixed palettes and
+adaptive dashboard appearance. Explicit themes use fixed palettes and
 paint a full-viewport dashboard canvas.
 
 ## Theme names
@@ -12,7 +12,7 @@ display names are labels, not additional CLI aliases.
 
 | Theme ID | Display name | Classification |
 | --- | --- | --- |
-| `auto` | Auto | Terminal-adaptive |
+| `auto` | Auto | Adaptive |
 | `catppuccin-latte` | Catppuccin Latte | Light |
 | `catppuccin-frappe` | Catppuccin Frappé | Dark |
 | `catppuccin-macchiato` | Catppuccin Macchiato | Dark |
@@ -34,17 +34,20 @@ have fixed light or dark classifications.
 `--theme <name>` is available on `track`, `nearby`, and `replay` when `--tui` is
 active. `AEROLATCH_THEME` supplies the same value when the flag is omitted.
 
-Selection precedence is **CLI flag > `AEROLATCH_THEME` > `auto`**:
+Selection precedence is **CLI flag > `AEROLATCH_THEME` > saved configuration > `auto`**:
 
 - Names are trimmed and matched case-insensitively (`  NoRd  ` selects `nord`).
-- A blank or whitespace-only `AEROLATCH_THEME` means `auto`.
+- A blank or whitespace-only `AEROLATCH_THEME` is treated as unset and falls
+  through to the saved theme; with no saved preference it resolves to `auto`.
 - An explicitly supplied blank `--theme` is rejected.
 - `--theme` without `--tui` is rejected on all three commands.
 - `AEROLATCH_THEME` is ignored entirely on non-TUI paths, including validation
   errors for an invalid environment value.
-- Unknown names fail with an error listing the available themes.
+- Unknown CLI/environment names fail with an error listing the available themes.
 - Validation happens before network requests, geocoding, file open, or other
   external work.
+- Configuration is read only on TUI paths; non-TUI commands do not read the
+  configuration file.
 
 ```sh
 ./aerolatch track NSZ4366 --provider adsb.fi --tui --theme catppuccin-mocha
@@ -52,8 +55,96 @@ AEROLATCH_THEME=tokyo-night ./aerolatch nearby --city Stockholm --country SE --t
 ./aerolatch replay stockholm.ndjson --tui --theme solarized-light
 ```
 
-Theme selection is startup-only. There is no runtime theme switch and no theme
-setting in a configuration file.
+When omitted, the flag and environment fall back to the saved theme and then to
+`auto`. Explicit CLI or environment overrides retain precedence on later launches
+even after saving a different theme in the runtime picker; remove the override or
+set `--theme auto` (or `AEROLATCH_THEME=auto`) to use the saved value directly.
+
+## Configuration and persistence
+
+Aerolatch stores the preferred TUI theme in `config.json` under the per-user
+application config root derived from `os.UserConfigDir()` plus `aerolatch`:
+
+| Platform | App root | Config path |
+| --- | --- | --- |
+| Linux / other Unix | `$XDG_CONFIG_HOME/aerolatch` (or `$HOME/.config/aerolatch` when `XDG_CONFIG_HOME` is unset) | `<root>/config.json` |
+| macOS | `$HOME/Library/Application Support/aerolatch` | `<root>/config.json` |
+| Windows | `%AppData%\aerolatch` | `<root>\config.json` |
+
+The top-level JSON object currently supports `"theme": "<canonical ID>"`.
+Unknown top-level settings are preserved when saving a valid config object.
+
+At startup, a missing, unreadable, malformed, non-object, non-string-theme, or
+unknown-value theme configuration is treated as no saved preference and falls
+back to `auto` without blocking startup. Saving is stricter: Aerolatch never
+silently overwrites a malformed, unreadable, non-object, or non-string-theme
+existing configuration file; it returns a clear error and leaves the original
+file untouched. A missing file is created. A valid object is updated with the
+new theme while preserving unknown settings.
+
+Saving is best-effort atomic: the app directory uses mode `0700` and the
+config/temporary file uses mode `0600` where supported by the platform; JSON is
+encoded, `Sync`ed, closed, and `os.Rename`d over `config.json`; a best-effort
+parent directory `Sync` is attempted where supported, and the temporary file is
+removed on any failure. On Unix, `os.Rename` replacement is atomic. Go documents
+non-Unix rename as non-atomic; Windows relies on replace semantics, and an
+interrupted or crashed write may leave a hidden temporary file. Where
+restrictive permissions are not supported, platform defaults or limitations may
+apply.
+
+Only a successful Enter in the runtime picker writes configuration; opening or
+navigating the picker does not write. `auto` and all 11 built-in IDs are
+supported. Custom theme loading is not implemented yet; no `themes/` directory
+is read or created by this version (a future custom-theme feature may use
+`<root>/themes/` without changing this config schema).
+
+## Runtime theme picker
+
+Uppercase `T` opens a shared compact picker in Track, the Nearby list, Nearby
+aircraft detail, Track replay, and Nearby replay. If help is open, `T` closes
+it first. The place picker starts with the resolved startup theme but has no `T`
+picker. The picker replaces the dashboard body, keeps the live header and
+attribution footer, and uses picker-specific key hints.
+
+- **↑ / ↓ or k / j:** move the preview cursor and immediately preview that
+  candidate palette across the whole TUI.
+- **Enter:** apply and persist the canonical theme ID, then close on success.
+  This also persists from replay.
+- **Esc:** restore the theme active when the picker opened, write nothing, and
+  close.
+- **q / Ctrl+C:** retain existing quit and cleanup behavior.
+- Other keys are ignored while open, including `r`, `w`, `?`, Enter aircraft
+  selection, `T`, and Nearby detail `Esc` return.
+- Picker-specific key hints use the wider `Enter apply & save` wording where it
+  fits and compact `Enter save` wording where space is constrained.
+
+Applied state and preview state are distinct and never communicated by color
+alone: the applied theme has an applied marker and label (for example `◆` and
+`applied`) while the preview cursor row has its own marker and label (for
+example `▸` and `preview`). A status line shows `Applied: X · Preview: Y` (or
+`(same)` when both are the same), adapting at narrow widths. Candidate rows show
+a four-cell swatch of the candidate's accent, brand, good, and warn colors where
+space permits (shorter at narrow widths), the display label, and
+`Adaptive`/`Light`/`Dark` classification.
+
+Where space permits the picker shows a clearly marked sample metric preview
+using the previewed palette with representative surface styling, altitude and
+ground-speed sparklines (`GOOD`-tone altitude and accent-tone ground speed),
+neutral `32,000 ft` and `412 kt` values, and semantic `GOOD`/`WARN`/`BAD`
+labels. It appears beside the list on wide layouts, in a compact stacked form
+at medium sizes, and is omitted when too narrow or short. Short heights scroll
+the list around the selection with a `Themes X–Y/N` range. Picker state survives
+resizing, and the normal minimum-size resize prompt still takes precedence.
+`NO_COLOR` and limited-color terminals degrade swatches to plain blocks while
+labels and markers keep meaning.
+
+A failed save keeps the picker open, retains the preview and applied state, and
+shows a sanitized inline error with the actionable reason while omitting long
+config or temporary paths, such as `Could not save config: <reason>` or compact
+`Save failed: <reason>`, followed by `Enter retry · Esc cancel` (wrapped onto a
+second line when needed); Enter retries and Esc cancels/restores. Tracking,
+polling, recording, playback, live web launch, and aircraft selection are
+unchanged while the picker is open.
 
 ## Rendering behavior
 

@@ -98,7 +98,7 @@ Alternatively, run directly with `go run . track D85373` or install with
 ./aerolatch track NSZ4366 --provider adsb.fi --tui
 ./aerolatch track --callsign RYR9UJ --destination ALC --provider adsb.fi --tui
 
-# Optional TUI themes; --theme overrides AEROLATCH_THEME and requires --tui.
+# Optional TUI themes; --theme > AEROLATCH_THEME > saved config > auto; requires --tui.
 ./aerolatch track NSZ4366 --provider adsb.fi --tui --theme catppuccin-mocha
 AEROLATCH_THEME=tokyo-night ./aerolatch nearby --city Stockholm --country SE --tui
 ./aerolatch replay stockholm.ndjson --tui --theme solarized-light
@@ -192,9 +192,11 @@ and keep the error reason plus **NOT CURRENT** non-selectable evidence. The list
 shows its visible `rows X–Y/N` range when scrolling or paging. **GROUND** and
 **unavailable** are shown honestly, and terminals smaller than 38×14 show a
 resize prompt. Nearby, including the place picker, detail view, and help, shares
-[`--theme` / `AEROLATCH_THEME` TUI themes](docs/themes.md) with Track; layouts and
-content are unchanged, and color capability, `NO_COLOR`, and terminal
-restoration behavior follow the same rules.
+[`--theme` / `AEROLATCH_THEME` TUI themes](docs/themes.md) with Track; **T** opens
+the live-preview theme picker in the nearby list and detail (not the place
+picker), with Enter saving and Esc restoring. Layouts and content are unchanged,
+and color capability, `NO_COLOR`, and terminal restoration behavior follow the
+same rules.
 Use **↑↓ / j k** to select an aircraft, **Enter** to track it by hex, and **Esc** to
 return to a freshly polled nearby list. In the selected-aircraft detail view,
 **`r`** starts/stops an independent `<hex>.ndjson` track recording in the current
@@ -456,7 +458,7 @@ metric cards, cyan/green accents, and a deduplicated event timeline:
  21:09:31  • Feed: live
 
  ADSB.fi · https://adsb.fi · 21:09:31 UTC · fetched 0s ago · poll 30s
- [r] Record   [w] Web   [?] Help   [q] Quit
+ [r] Record   [w] Web   [T] Theme   [?] Help   [q] Quit
 ```
 
 When the current airport report is a matched Swedavia flight, the header uses
@@ -549,6 +551,7 @@ The example is illustrative. The actual view adapts to terminal dimensions:
 | `q`, Ctrl+C | Quit and cancel the tracker/request; close active recording cleanly |
 | `r` | Start/stop interactive recording to `<query>.ndjson` (omitted when `--record` or replay owns/limits recording) |
 | `w` | Open the loopback live browser view for this session (omitted in replay and without a web launcher) |
+| `T` | Open the shared runtime theme picker to preview, apply, and save the TUI theme (not available in the place picker) |
 | ↑ / `k`, ↓ / `j` | Scroll older/newer events |
 | Page Up / Page Down | Scroll dashboard panels |
 | Home / `g` | Return to the top and newest events |
@@ -567,12 +570,46 @@ restore the terminal's normal screen, cursor, and input settings.
 ### TUI themes
 
 `track`, `nearby`, and `replay` accept `--theme <name>` with `--tui`.
-`AEROLATCH_THEME` supplies the default when the flag is omitted, with precedence
-**CLI flag > environment > `auto`**. Names are trimmed and case-insensitive; a
-blank environment value means `auto`, an explicit blank `--theme` is rejected,
-and `--theme` without `--tui` is rejected. Non-TUI commands ignore
-`AEROLATCH_THEME`, and validation occurs before network, geocoding, or file
-work. Selection is startup-only: there is no runtime switch or config file.
+`AEROLATCH_THEME` supplies the next default and the saved TUI configuration
+supplies the fallback, with precedence **CLI flag > environment > saved config
+> `auto`**. Names are trimmed and case-insensitive; a blank environment value is
+treated as unset and falls through to the saved theme (or `auto` without one),
+an explicit blank `--theme` is rejected, and `--theme` without `--tui` is
+rejected. Non-TUI commands ignore `AEROLATCH_THEME` and do not read the config
+file, and validation occurs before network, geocoding, or file work. Explicit
+CLI/environment overrides retain precedence on later launches even after saving
+a different theme in the picker.
+
+Uppercase **`T`** opens the shared runtime theme picker in Track, Nearby list,
+Nearby detail, Track replay, and Nearby replay (the place picker starts with the
+resolved startup theme but has no `T` picker). The picker replaces the dashboard
+body while keeping the live header and attribution footer. **↑ / ↓** or **k /
+j** moves and immediately previews the candidate palette across the whole TUI;
+**Enter** applies and persists the canonical theme ID and closes on success;
+**Esc** restores the theme active when opened, writes nothing, and closes; a
+save failure stays open with a sanitized inline error, Enter retries, and Esc
+cancels. **q / Ctrl+C** still quit/clean up, and other keys are ignored while
+open. Applied and preview themes are distinguished by symbols, labels, and an
+`Applied: X · Preview: Y` status line, with candidate swatches and a sample
+metric preview with altitude and ground-speed sparklines where space permits.
+The picker adapts across widths/heights, scrolls with a theme range, survives
+resize, and degrades under `NO_COLOR` and limited-color terminals. Tracking,
+polling, recording, playback, web launch, and aircraft selection are unchanged.
+
+The saved theme lives at `<app config root>/config.json` (top-level
+`"theme": "<canonical ID>"`, preserving unknown top-level settings): on
+Linux/other Unix `$XDG_CONFIG_HOME/aerolatch/config.json` or
+`$HOME/.config/aerolatch/config.json`; on macOS
+`$HOME/Library/Application Support/aerolatch/config.json`; on Windows
+`%AppData%\aerolatch\config.json`. Missing, unreadable, malformed, non-object,
+non-string-theme, or unknown-value config falls back to `auto` without blocking
+startup. Save never overwrites malformed/unreadable existing config, is
+best-effort atomic (directory `0700` and config/temp files `0600` where
+supported, Sync, rename, best-effort dir Sync, temp cleanup), and follows
+platform rename limitations (Unix atomic replace; non-Unix non-atomic per Go;
+Windows replace semantics may leave a hidden temp file after interruption).
+Where restrictive permissions are not supported, platform defaults or
+limitations may apply.
 
 `auto` preserves the existing `COLORFGBG` light/dark adaptive palette and leaves
 the terminal default background untouched. Explicit themes are
@@ -584,7 +621,8 @@ picker, help, resize prompts, and replay, and keep layouts and content unchanged
 Bubble Tea color capability conversion, `NO_COLOR`, and limited-color behavior
 are preserved; themes do not permanently modify terminal settings or issue
 OSC 11 queries, and the terminal is restored on normal exit, cancellation, and
-resizing. See [TUI themes, contrast policy, provenance, and gallery](docs/themes.md).
+resizing. See [TUI themes, configuration, picker, contrast policy, provenance,
+and gallery](docs/themes.md).
 
 ### Live browser view
 
