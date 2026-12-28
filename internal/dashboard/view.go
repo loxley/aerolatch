@@ -104,24 +104,27 @@ func (m model) navigationDetails(n *flight.NavigationIntegrity, retained bool) [
 }
 
 func (m model) help(width int) string {
-	lines := []string{"q / Ctrl+C  Quit and cancel tracking", "T            Choose, preview, and save TUI theme"}
+	lines := []string{
+		formatKeyHint("q / Ctrl+C", "Quit and cancel tracking"),
+		formatKeyHint("T", "Choose, preview, and save TUI theme"),
+	}
 	if m.recorder != nil {
-		recordingHelp := "r            Start/stop recording"
+		recordingHelp := formatKeyHint("r", "Start/stop recording")
 		if m.recording.Active {
-			recordingHelp = "r            Stop recording and close " + clean(m.recording.Filename)
+			recordingHelp = formatKeyHint("r", "Stop recording and close "+clean(m.recording.Filename))
 		} else if m.recording.Filename != "" {
-			recordingHelp = "r            Start/stop recording (" + clean(m.recording.Filename) + ")"
+			recordingHelp = formatKeyHint("r", "Start/stop recording ("+clean(m.recording.Filename)+")")
 		}
 		lines = append(lines, recordingHelp,
 			"Recording writes displayed snapshots only; no API request is made.",
 			"Mid-session start seeds the current displayed snapshot; initial placeholders are not recorded.")
 	}
 	if m.webEnabled() {
-		lines = append(lines, "w            Open live browser view (loopback capability URL)",
+		lines = append(lines, formatKeyHint("w", "Open live browser view (loopback capability URL)"),
 			"Sharing the URL or token grants live access while this session runs; leave or quit to end it.",
 			"No external requests are made until optional OpenFreeMap basemap opt-in.")
 	}
-	lines = append(lines, "↑ / k        Older events", "↓ / j        Newer events", "PgUp/PgDn    Scroll panels in short/narrow terminals", "Home / g     Return to the top and newest events", "? / Esc      Toggle / close this help", "", "Colors: green = live/surface evidence; amber = stale or possible landing.", "Possible landing: airborne-to-surface transition, or approach + coverage loss.", "Likely landed: distinct fresh surface reports with a 3-second debounce.", "Charts show distinct fixes, not evenly spaced time samples; · marks gaps.", "Screen updates do not make API requests. Trend/event history is session-only.", "", "CURRENT DETAILS", "Route: "+m.routeSummary())
+	lines = append(lines, formatKeyHint("↑ / k", "Older events"), formatKeyHint("↓ / j", "Newer events"), formatKeyHint("PgUp/PgDn", "Scroll panels in short/narrow terminals"), formatKeyHint("Home / g", "Return to the top and newest events"), formatKeyHint("? / Esc", "Toggle / close this help"), "", "Colors: green = live/surface evidence; amber = stale or possible landing.", "Possible landing: airborne-to-surface transition, or approach + coverage loss.", "Likely landed: distinct fresh surface reports with a 3-second debounce.", "Charts show distinct fixes, not evenly spaced time samples; · marks gaps.", "Screen updates do not make API requests. Trend/event history is session-only.", "", "CURRENT DETAILS", "Route: "+m.routeSummary())
 	if a, retained := m.aircraft(); a != nil {
 		aircraft := clean(a.Registration)
 		if a.Type != "" {
@@ -162,7 +165,7 @@ func (m model) help(width int) string {
 		lines = append(lines, "Arrival evidence: "+arrival.assessment.text, arrival.phase+" · "+arrival.distance+" · "+arrival.eta, arrival.evidence+" · "+arrival.surface)
 	}
 	if m.canReturn {
-		lines = append([]string{"Esc          Return to nearby list (close help first)", "Aircraft selected by hex. Callsign routes are reference data, not dated legs."}, lines...)
+		lines = append([]string{formatKeyHint("Esc", "Return to nearby list (close help first)"), "Aircraft selected by hex. Callsign routes are reference data, not dated legs."}, lines...)
 	}
 	if info := m.snapshot.Inspection; info != nil {
 		lines = append(lines, "INSPECTION / IDENTITY AND REQUESTS", "Last-known callsign: "+clean(info.LastKnownCallsign),
@@ -286,38 +289,28 @@ func (m model) View() tea.View {
 	if m.width < 38 || m.height < 12 {
 		return m.styles.themedView(bounded("AEROLATCH / TRACK\nResize terminal to at least 38×12.\nq / Ctrl+C to quit", m.width, m.height), m.width, m.height)
 	}
-	width := trackContentWidth(m.width)
-	headerLines := m.headerLines(width)
-	available := max(1, m.height-len(headerLines)-2)
+	viewport := viewportWidth(m.width)
+	bodyWidth := trackContentWidth(m.width)
+	headerLines := m.headerLines(viewport)
+	available := m.viewAvailableBody()
 	var bodyLines []string
-	keys := ""
+	var footerLines []string
 	if m.themeState.picker.open {
-		bodyLines = renderThemePicker(&m.themeState, width, available)
-		for len(bodyLines) < available {
-			bodyLines = append(bodyLines, strings.Repeat(" ", width))
-		}
-		keys = pickerKeysLine(width, m.styles)
-	} else {
-		var allLines []string
-		if m.showHelp {
-			allLines = strings.Split(m.help(width), "\n")
-		} else {
-			allLines = m.trackBodyLines(width, available)
-		}
+		bodyLines = renderThemePicker(&m.themeState, bodyWidth, available)
+		footerLines = []string{m.footerLine(viewport)}
+		footerLines = append(footerLines, pickerKeyLines(viewport, m.styles)...)
+	} else if m.showHelp {
+		allLines := strings.Split(m.help(bodyWidth), "\n")
 		offset := min(m.bodyOffset, max(0, len(allLines)-available))
 		bodyLines = append([]string(nil), allLines[offset:min(len(allLines), offset+available)]...)
-		for len(bodyLines) < available {
-			bodyLines = append(bodyLines, strings.Repeat(" ", width))
-		}
-		keys = m.keysLine(width, len(allLines) > available, offset, len(allLines))
+		footerLines = []string{m.footerLine(viewport), m.helpKeysLine(viewport, len(allLines) > available, offset, len(allLines))}
+	} else {
+		allLines := m.trackBodyLines(bodyWidth, available)
+		offset := min(m.bodyOffset, max(0, len(allLines)-available))
+		bodyLines = append([]string(nil), allLines[offset:min(len(allLines), offset+available)]...)
+		footerLines = []string{m.footerLine(viewport), m.keysLine(viewport, len(allLines) > available, offset, len(allLines))}
 	}
-	rows := make([]string, 0, len(headerLines)+len(bodyLines)+2)
-	rows = append(rows, headerLines...)
-	rows = append(rows, bodyLines...)
-	rows = append(rows, m.footerLine(width), keys)
-	for i := range rows {
-		rows[i] = " " + fit(rows[i], width)
-	}
+	rows := composeViewport(headerLines, bodyLines, footerLines, viewport, bodyWidth, m.height)
 	return m.styles.themedView(strings.Join(rows, "\n"), m.width, m.height)
 }
 

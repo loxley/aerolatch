@@ -453,7 +453,7 @@ def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
                 terminal.wait(b"https://www.swedavia.se", start)
                 assert not terminal.ever_displayed(b"Arrival actual:"), "legacy primary airport line exposed"
             elif mode == "nearby-cli-swedavia-slow":
-                terminal.wait(b"AIRPORT_REQUEST_PENDING", start)
+                terminal.wait(b"Swedavia: checking", start)
                 terminal.wait(b"NOT VISIBLE", start)
             elif mode == "nearby-cli-swedavia-off":
                 terminal.wait(b"Swedavia: off", start)
@@ -648,21 +648,40 @@ def track_picker_scenario(binary, name):
             terminal.wait(b"AEROLATCH / TRACK")
             terminal.queries_allowed = False
             terminal.wait(b"TEST123")
+            frame = terminal.screen.text().split("\n")
+            cols = terminal.screen.cols
+            assert frame[0].lstrip().startswith("AEROLATCH / TRACK"), f"track header missing: {frame[0]!r}"
+            assert len(frame[0]) == cols - 1 and frame[0].endswith("● LIVE"), f"track badge alignment changed: {frame[0]!r}"
+            assert frame[-1].lstrip().startswith("[r] Record") and frame[-1].endswith("[q] Quit"), f"track keys not anchored: {frame[-1]!r}"
+            assert frame[-2].lstrip().startswith("https://www.adsb.lol"), f"track attribution not anchored: {frame[-2]!r}"
             start = terminal.send(b"T")
             terminal.wait(b"THEME PICKER", start)
             terminal.wait(b"Applied: Nord", start)
             terminal.wait(b"Preview: Nord (same)", start)
+            terminal.wait(b"[Enter] Apply & Save", start)
             start = terminal.send(b"k")
             terminal.wait(b"Preview: Tokyo Night", start)
             screen = terminal.screen.text()
             assert "▁" in screen and "▂" in screen, f"theme picker preview lacks sparklines: {screen!r}"
             assert all(line.strip() != "preview" for line in screen.splitlines()), "repeated preview metric caption"
+            start = len(terminal.output)
             terminal.resize(60, 18)
-            terminal.wait(b"Enter save")
+            terminal.wait(b"[Enter] Save", start)
             compact_screen = terminal.screen.text()
-            assert "Enter apply" not in compact_screen, f"compact picker key hint kept apply wording: {compact_screen!r}"
+            assert "Apply & Save" not in compact_screen, f"compact picker key hint kept wide wording: {compact_screen!r}"
+            assert "[Esc] Cancel" in compact_screen and "[q] Quit" in compact_screen, f"compact picker missing actions: {compact_screen!r}"
+            start = len(terminal.output)
+            terminal.resize(38, 12)
+            terminal.wait(b"[Enter] Save", start)
+            minimum_screen = terminal.screen.text()
+            for wanted in ("[↑↓] Preview", "[Enter] Save", "[Esc] Cancel", "[q] Quit"):
+                assert wanted in minimum_screen, f"minimum picker missing {wanted!r}: {minimum_screen!r}"
+            minimum_lines = minimum_screen.split("\n")
+            assert minimum_lines[-1].strip() == "[Esc] Cancel   [q] Quit", f"minimum picker footer row changed: {minimum_lines[-3:]!r}"
+            assert minimum_lines[-2].strip() == "[↑↓] Preview   [Enter] Save", f"minimum picker action row changed: {minimum_lines[-3:]!r}"
+            assert "adsb.lol" in minimum_lines[-3].lower(), f"minimum picker attribution row changed: {minimum_lines[-3:]!r}"
             terminal.resize(110, 32)
-            terminal.wait(b"Enter apply & save")
+            terminal.wait(b"[Enter] Apply & Save")
             start = terminal.send(b"\x1b")
             terminal.wait(b"RECENT EVENTS", start)
             with open(config_path, encoding="utf-8") as handle:
@@ -703,10 +722,29 @@ def track_picker_failure_scenario(binary, name):
             start = terminal.send(b"\r")
             terminal.wait(b"read existing config:", start)
             terminal.wait(b"invalid JSON", start)
-            terminal.wait(b"Enter retry \xc2\xb7 Esc cancel", start)
+            terminal.wait(b"[Enter] Retry", start)
+            terminal.wait(b"[Esc] Cancel", start)
             screen = terminal.screen.text()
             assert "Could not save config:" in screen or "Save failed:" in screen, f"save failure lacked clear error: {screen!r}"
             assert "Preview: Catppuccin Latte" in screen, "save failure lost preview"
+            start = len(terminal.output)
+            terminal.resize(38, 12)
+            terminal.wait(b"[Enter] Retry", start)
+            minimum_failure = terminal.screen.text()
+            minimum_failure_lines = minimum_failure.split("\n")
+            for wanted in ("Save failed:", "read existing config:", "Applied: Auto", "Preview: Catppuccin Latte", "[Enter] Retry", "[Esc] Cancel", "[q] Quit"):
+                assert wanted in minimum_failure, f"38x12 save failure missing {wanted!r}: {minimum_failure!r}"
+            assert minimum_failure_lines[-1].strip() == "[Esc] Cancel   [q] Quit", f"38x12 failure footer changed: {minimum_failure_lines[-3:]!r}"
+            assert minimum_failure_lines[-2].strip() == "[↑↓] Preview   [Enter] Save", f"38x12 failure action rows changed: {minimum_failure_lines[-3:]!r}"
+            assert any("[Enter] Retry" in line for line in minimum_failure_lines), (
+                f"38x12 failure lost Retry row: {minimum_failure!r}"
+            )
+            assert not any("long-config-directory-segment-" in line for line in minimum_failure_lines), (
+                f"38x12 failure leaked long path: {minimum_failure!r}"
+            )
+            start = len(terminal.output)
+            terminal.resize(110, 32)
+            terminal.wait(b"THEME PICKER", start)
             start = terminal.send(b"\x1b")
             terminal.wait(b"RECENT EVENTS", start)
             with open(config_path, "rb") as handle:
@@ -731,6 +769,12 @@ def nearby_picker_scenario(binary, name):
             start = terminal.send(b"j\r")
             terminal.wait(b"AEROLATCH / NEARBY", start)
             terminal.wait(b"TEST123", start)
+            frame = terminal.screen.text().split("\n")
+            cols = terminal.screen.cols
+            assert frame[0].lstrip().startswith("AEROLATCH / NEARBY"), f"nearby header missing: {frame[0]!r}"
+            assert len(frame[0]) == cols - 1 and frame[0].endswith("FRESH"), f"nearby badge alignment changed: {frame[0]!r}"
+            assert frame[-1].lstrip() == "[↑↓] Select   [Enter] Track   [T] Theme   [?] Help   [q] Quit", f"nearby keys not anchored: {frame[-1]!r}"
+            assert frame[-2].lstrip().startswith("https://"), f"nearby attribution not anchored: {frame[-2]!r}"
             start = terminal.send(b"T")
             terminal.wait(b"THEME PICKER", start)
             terminal.wait(b"Applied: Nord", start)

@@ -247,7 +247,7 @@ func TestNearbyGNSSMonitorStatusEvidenceAndExpiry(t *testing.T) {
 	}
 	m := updateNearby(newNearbyModel(s, 10*time.Second), nearbyMsg(s))
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Possible GNSS interference (experimental) · 3/4") ||
-		!strings.Contains(view, "Ctrl+C quit") {
+		!strings.Contains(view, "[q] Quit") {
 		t.Fatalf("missing summary or controls: %s", view)
 	}
 	m = updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"})
@@ -264,7 +264,7 @@ func TestNearbyGNSSMonitorStatusEvidenceAndExpiry(t *testing.T) {
 	for _, help := range []bool{true, false} {
 		m.help = help
 		view = ansi.Strip(m.View().Content)
-		if !strings.Contains(view, "GNSS? (exp) · 3/4") || !strings.Contains(view, "q quit") {
+		if !strings.Contains(view, "GNSS? (exp) · 3/4") || !strings.Contains(view, "Quit") {
 			t.Fatalf("narrow display lost status or quit control: %s", view)
 		}
 		if help && !strings.Contains(view, "abc001 · nac_p 11→8") {

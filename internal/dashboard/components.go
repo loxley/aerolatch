@@ -1,11 +1,161 @@
 package dashboard
 
 import (
+	"sort"
 	"strings"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
+
+// keyHint is a bracketed shortcut chip. Priority orders inclusion under width
+// pressure (higher first); equal priorities retain display order.
+type keyHint struct {
+	Key      string
+	Label    string
+	Tone     componentTone
+	Priority int
+}
+
+// keyHintMeta is secondary bracketed metadata, such as a scroll range.
+type keyHintMeta struct {
+	Text     string
+	Priority int
+}
+
+func formatKeyHint(key, label string) string {
+	return "[" + clean(key) + "] " + clean(label)
+}
+
+func keyHintTone(tone componentTone) componentTone {
+	if tone == toneSubtle {
+		return toneSubtle
+	}
+	return toneMuted
+}
+
+func keyHintsWidth(hints []keyHint) int {
+	if len(hints) == 0 {
+		return 0
+	}
+	total := 0
+	for i, hint := range hints {
+		if i > 0 {
+			total += 3
+		}
+		total += ansiWidth(formatKeyHint(hint.Key, hint.Label))
+	}
+	return total
+}
+
+func keyHintSpans(width int, hints []keyHint, metadata ...keyHintMeta) []inlineSpan {
+	if width <= 0 || (len(hints) == 0 && len(metadata) == 0) {
+		return nil
+	}
+	type item struct {
+		hintIndex int
+		metaIndex int
+		width     int
+		priority  int
+		order     int
+	}
+	items := make([]item, 0, len(hints)+len(metadata))
+	order := 0
+	for i, hint := range hints {
+		items = append(items, item{hintIndex: i, metaIndex: -1, width: ansiWidth(formatKeyHint(hint.Key, hint.Label)), priority: hint.Priority, order: order})
+		order++
+	}
+	for i, meta := range metadata {
+		items = append(items, item{hintIndex: -1, metaIndex: i, width: ansiWidth(clean(meta.Text)), priority: meta.Priority, order: order})
+		order++
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].priority != items[j].priority {
+			return items[i].priority > items[j].priority
+		}
+		return items[i].order < items[j].order
+	})
+	selectedHints := make([]bool, len(hints))
+	selectedMeta := make([]bool, len(metadata))
+	used, count := 0, 0
+	for _, candidate := range items {
+		needed := candidate.width
+		if count > 0 {
+			needed += 3
+		}
+		if used+needed > width {
+			continue
+		}
+		used += needed
+		count++
+		if candidate.hintIndex >= 0 {
+			selectedHints[candidate.hintIndex] = true
+		} else {
+			selectedMeta[candidate.metaIndex] = true
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	spans := make([]inlineSpan, 0, count*2)
+	appendChip := func(text string, tone componentTone) {
+		if len(spans) > 0 {
+			spans = append(spans, inlineSpan{text: "   ", tone: toneSubtle})
+		}
+		spans = append(spans, inlineSpan{text: text, tone: tone})
+	}
+	for i, hint := range hints {
+		if selectedHints[i] {
+			appendChip(formatKeyHint(hint.Key, hint.Label), keyHintTone(hint.Tone))
+		}
+	}
+	for i, meta := range metadata {
+		if selectedMeta[i] {
+			appendChip(clean(meta.Text), toneSubtle)
+		}
+	}
+	return spans
+}
+
+// renderKeyHints renders a single bracketed key-hint row using prioritized
+// width fallback without splitting chips. Secondary metadata uses toneSubtle.
+func renderKeyHints(p palette, width int, hints []keyHint, metadata ...keyHintMeta) string {
+	spans := keyHintSpans(width, hints, metadata...)
+	if len(spans) == 0 {
+		return ""
+	}
+	return renderInlineSpans(p, width, spans...)
+}
+
+func wrapKeyHints(width int, hints []keyHint) [][]keyHint {
+	if width <= 0 || len(hints) == 0 {
+		return nil
+	}
+	var rows [][]keyHint
+	var row []keyHint
+	used := 0
+	for _, hint := range hints {
+		chipWidth := ansiWidth(formatKeyHint(hint.Key, hint.Label))
+		needed := chipWidth
+		if len(row) > 0 {
+			needed += 3
+		}
+		if len(row) > 0 && used+needed > width {
+			rows = append(rows, row)
+			row = nil
+			used = 0
+			needed = chipWidth
+		}
+		if chipWidth <= width {
+			row = append(row, hint)
+			used += needed
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	return rows
+}
 
 type inlineSpan struct {
 	text string

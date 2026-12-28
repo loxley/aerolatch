@@ -337,7 +337,6 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 				t.Error("incorrect selected-aircraft airport request")
 			}
 			if mode == "nearby-cli-swedavia-slow" {
-				t.Log("AIRPORT_REQUEST_PENDING")
 				<-r.Context().Done()
 				return nil, r.Context().Err()
 			}

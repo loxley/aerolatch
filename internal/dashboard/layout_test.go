@@ -141,3 +141,143 @@ func TestTrackContentWidthCapsCompactColumn(t *testing.T) {
 		}
 	}
 }
+
+func TestViewportWidthAndContentCaps(t *testing.T) {
+	widths := []struct {
+		terminal, viewport, track, nearby int
+	}{
+		{0, 0, 0, 0},
+		{-5, 0, 0, 0},
+		{1, 0, 0, 0},
+		{2, 0, 0, 0},
+		{3, 1, 1, 1},
+		{20, 18, 18, 18},
+		{38, 36, 36, 36},
+		{80, 78, 78, 78},
+		{81, 79, 78, 79},
+		{100, 98, 78, 98},
+		{118, 116, 78, 116},
+		{120, 118, 78, 116},
+		{140, 138, 78, 116},
+	}
+	for _, tc := range widths {
+		t.Run(fmt.Sprintf("terminal-%d", tc.terminal), func(t *testing.T) {
+			if got := viewportWidth(tc.terminal); got != tc.viewport {
+				t.Fatalf("viewportWidth(%d) = %d, want %d", tc.terminal, got, tc.viewport)
+			}
+			if got := trackContentWidth(tc.terminal); got != tc.track {
+				t.Fatalf("trackContentWidth(%d) = %d, want %d", tc.terminal, got, tc.track)
+			}
+			if got := nearbyContentWidth(tc.terminal); got != tc.nearby {
+				t.Fatalf("nearbyContentWidth(%d) = %d, want %d", tc.terminal, got, tc.nearby)
+			}
+		})
+	}
+}
+
+func TestComposeViewportAnchorsFooterAndPreservesHeight(t *testing.T) {
+	viewport, bodyWidth := 118, 78
+	header := []string{"h1", "h2"}
+	body := []string{"b1"}
+	footer := []string{"f1", "f2"}
+	rows := composeViewport(header, body, footer, viewport, bodyWidth, 8)
+	if len(rows) != 8 {
+		t.Fatalf("composed rows = %d, want 8", len(rows))
+	}
+	for i, row := range rows {
+		plain := ansi.Strip(row)
+		switch {
+		case i < len(header) || i >= 8-len(footer):
+			if got := ansi.StringWidth(plain); got != viewport+1 {
+				t.Fatalf("header/footer row %d width = %d, want %d: %q", i, got, viewport+1, plain)
+			}
+		default:
+			if got := ansi.StringWidth(plain); got != bodyWidth+1 {
+				t.Fatalf("body row %d width = %d, want %d: %q", i, got, bodyWidth+1, plain)
+			}
+		}
+	}
+	if !strings.HasPrefix(strings.TrimSpace(ansi.Strip(rows[2])), "b1") {
+		t.Fatalf("body row not preserved: %q", ansi.Strip(rows[2]))
+	}
+	if got := strings.TrimSpace(ansi.Strip(rows[6])); got != "f1" {
+		t.Fatalf("first footer row = %q", got)
+	}
+	if got := strings.TrimSpace(ansi.Strip(rows[7])); got != "f2" {
+		t.Fatalf("second footer row = %q", got)
+	}
+
+	longBody := []string{"b1", "b2", "b3", "b4", "b5"}
+	truncated := composeViewport([]string{"h"}, longBody, []string{"f"}, 40, 30, 4)
+	if len(truncated) != 4 {
+		t.Fatalf("truncated rows = %d, want 4", len(truncated))
+	}
+	got := []string{
+		strings.TrimSpace(ansi.Strip(truncated[0])),
+		strings.TrimSpace(ansi.Strip(truncated[1])),
+		strings.TrimSpace(ansi.Strip(truncated[2])),
+		strings.TrimSpace(ansi.Strip(truncated[3])),
+	}
+	if got[0] != "h" || got[1] != "b1" || got[2] != "b2" || got[3] != "f" {
+		t.Fatalf("truncated composition = %v", got)
+	}
+
+	if rows := composeViewport(header, body, footer, viewport, bodyWidth, 0); rows != nil {
+		t.Fatalf("zero-height composition = %v", rows)
+	}
+	safe := composeViewport([]string{"h"}, nil, []string{"f"}, 0, 0, 3)
+	if len(safe) != 3 {
+		t.Fatalf("zero-width rows = %d, want 3", len(safe))
+	}
+	for _, row := range safe {
+		if ansi.StringWidth(row) != 0 {
+			t.Fatalf("zero-width row = %q", row)
+		}
+	}
+
+	// Footer remains anchored even when the requested height is smaller than
+	// header plus footer; body is discarded first.
+	squeezed := composeViewport([]string{"h1", "h2", "h3"}, []string{"b1"}, []string{"f1", "f2"}, 20, 10, 3)
+	if len(squeezed) != 3 {
+		t.Fatalf("squeezed rows = %d", len(squeezed))
+	}
+	if !strings.Contains(ansi.Strip(squeezed[1]), "f1") || !strings.Contains(ansi.Strip(squeezed[2]), "f2") {
+		t.Fatalf("footer not anchored under squeeze: %q", squeezed)
+	}
+}
+
+func TestComposeViewportHandlesLongFooterAndPadsBodyToHeight(t *testing.T) {
+	longFooter := composeViewport([]string{"header"}, []string{"body"}, []string{"f1", "f2", "f3"}, 12, 8, 2)
+	if len(longFooter) != 2 {
+		t.Fatalf("long-footer rows = %d, want 2", len(longFooter))
+	}
+	for i, want := range []string{"f1", "f2"} {
+		row := strings.TrimSpace(ansi.Strip(longFooter[i]))
+		if row != want {
+			t.Fatalf("long-footer row %d = %q, want %q", i, row, want)
+		}
+		if got := ansi.StringWidth(ansi.Strip(longFooter[i])); got != 13 {
+			t.Fatalf("long-footer row %d width = %d, want 13", i, got)
+		}
+	}
+
+	padded := composeViewport([]string{"header"}, nil, []string{"footer"}, 12, 8, 4)
+	if len(padded) != 4 {
+		t.Fatalf("padded rows = %d, want 4", len(padded))
+	}
+	for _, index := range []int{1, 2} {
+		row := ansi.Strip(padded[index])
+		if strings.TrimSpace(row) != "" {
+			t.Fatalf("padded body row %d = %q, want blank", index, row)
+		}
+		if got := ansi.StringWidth(row); got != 9 {
+			t.Fatalf("padded body row %d width = %d, want 9", index, got)
+		}
+	}
+	if got := ansi.StringWidth(ansi.Strip(padded[0])); got != 13 {
+		t.Fatalf("padded header width = %d, want 13", got)
+	}
+	if got := ansi.StringWidth(ansi.Strip(padded[3])); got != 13 {
+		t.Fatalf("padded footer width = %d, want 13", got)
+	}
+}

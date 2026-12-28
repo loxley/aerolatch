@@ -212,8 +212,13 @@ attribution footer, and uses picker-specific key hints.
 - **q / Ctrl+C:** retain existing quit and cleanup behavior.
 - Other keys are ignored while open, including `r`, `w`, `?`, Enter aircraft
   selection, `T`, and Nearby detail `Esc` return.
-- Picker-specific key hints use the wider `Enter apply & save` wording where it
-  fits and compact `Enter save` wording where space is constrained.
+- Picker key hints use
+  `[↑↓] Preview   [Enter] Apply & Save   [Esc] Cancel   [q] Quit` on wide
+  layouts and compact
+  `[↑↓] Preview   [Enter] Save   [Esc] Cancel   [q] Quit` where space is
+  constrained. At the minimum supported width the compact Save, Cancel, and
+  Quit hints wrap across a reserved two-line footer without splitting any key
+  chip.
 
 Applied state and preview state are distinct and never communicated by color
 alone: the applied theme has an applied marker and label (for example `◆` and
@@ -238,10 +243,10 @@ labels and markers keep meaning.
 A failed save keeps the picker open, retains the preview and applied state, and
 shows a sanitized inline error with the actionable reason while omitting long
 config or temporary paths, such as `Could not save config: <reason>` or compact
-`Save failed: <reason>`, followed by `Enter retry · Esc cancel` (wrapped onto a
-second line when needed); Enter retries and Esc cancels/restores. Tracking,
-polling, recording, playback, live web launch, and aircraft selection are
-unchanged while the picker is open.
+`Save failed: <reason>`, followed by the shared bracketed actions
+`[Enter] Retry   [Esc] Cancel` (wrapped onto a separate line when needed); Enter
+retries and Esc cancels/restores. Tracking, polling, recording, playback, live
+web launch, and aircraft selection are unchanged while the picker is open.
 
 ## Rendering behavior
 

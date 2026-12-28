@@ -1396,6 +1396,51 @@ func (m model) eventsSection(width, count int) []string {
 	return lines
 }
 
+func trackFooterAttributions(legacyAttribution, legacySource, sourceName, providerURL string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, value := range []string{legacyAttribution, legacySource, sourceName, providerURL} {
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
+}
+
+func renderTrackStatusFooter(p palette, width int, attributions []string, status string, hints []keyHint) string {
+	for _, attribution := range attributions {
+		prefix := status
+		if attribution != "" {
+			prefix = attribution + " · " + status
+		}
+		if ansiWidth(prefix) > width {
+			continue
+		}
+		spans := []inlineSpan{{text: prefix, tone: toneSubtle}}
+		if len(hints) > 0 {
+			remaining := width - ansiWidth(prefix) - 3
+			if hintSpans := keyHintSpans(remaining, hints); len(hintSpans) > 0 {
+				spans = append(spans, inlineSpan{text: "   ", tone: toneSubtle})
+				spans = append(spans, hintSpans...)
+			}
+		}
+		return renderInlineSpans(p, width, spans...)
+	}
+	if ansiWidth(status) > width {
+		status = ansiTruncate(status, width)
+	}
+	spans := []inlineSpan{{text: status, tone: toneSubtle}}
+	if len(hints) > 0 {
+		if hintSpans := keyHintSpans(width-ansiWidth(status)-3, hints); len(hintSpans) > 0 {
+			spans = append(spans, inlineSpan{text: "   ", tone: toneSubtle})
+			spans = append(spans, hintSpans...)
+		}
+	}
+	return renderInlineSpans(p, width, spans...)
+}
+
 func (m model) footerLine(width int) string {
 	sourceName := clean(m.snapshot.Source)
 	providerURL := sourceName
@@ -1434,48 +1479,48 @@ func (m model) footerLine(width int) string {
 	renderFooter := func(text string) string {
 		return renderInlineSpans(m.styles, width, inlineSpan{text: text, tone: toneSubtle})
 	}
-	if m.snapshot.RetryAt != nil {
-		footer := legacyAttribution + " · retry " + m.snapshot.RetryAt.UTC().Format("15:04:05Z")
+	statusAttributions := trackFooterAttributions(legacyAttribution, legacySource, sourceName, providerURL)
+	waitingHints := []keyHint{
+		{Key: "Esc", Label: "Nearby", Tone: toneMuted, Priority: 80},
+		{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 100},
+	}
+	quitHints := []keyHint{{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 100}}
+	requestStatus := func() (string, []keyHint) {
 		if info := m.snapshot.Inspection; info != nil && info.RequestState != "" {
 			if info.WaitUntil != nil && info.WaitUntil.After(m.now) {
-				footer = fmt.Sprintf("%s · Waiting for provider: %s · Esc nearby · q quit", legacyAttribution, info.WaitUntil.Sub(m.now).Round(time.Second))
-			} else {
-				started := info.RequestStartedAt
-				if info.WaitUntil != nil {
-					started = info.WaitUntil
-				}
-				footer = legacyAttribution + " · Fetching aircraft…"
-				if started != nil {
-					footer += " " + max(0, m.now.Sub(*started)).Round(time.Second).String()
-				}
+				return fmt.Sprintf("Waiting for provider: %s", info.WaitUntil.Sub(m.now).Round(time.Second)), waitingHints
 			}
-		}
-		if m.finished {
-			footer = legacyAttribution + " · TRACKING STOPPED · q to exit"
-		}
-		return renderFooter(footer)
-	}
-	if info := m.snapshot.Inspection; info != nil && info.RequestState != "" {
-		footer := ""
-		if info.WaitUntil != nil && info.WaitUntil.After(m.now) {
-			footer = fmt.Sprintf("%s · Waiting for provider: %s · Esc nearby · q quit", legacyAttribution, info.WaitUntil.Sub(m.now).Round(time.Second))
-		} else {
 			started := info.RequestStartedAt
 			if info.WaitUntil != nil {
 				started = info.WaitUntil
 			}
-			footer = legacyAttribution + " · Fetching aircraft…"
+			status := "Fetching aircraft…"
 			if started != nil {
-				footer += " " + max(0, m.now.Sub(*started)).Round(time.Second).String()
+				status += " " + max(0, m.now.Sub(*started)).Round(time.Second).String()
 			}
+			return status, nil
+		}
+		return "", nil
+	}
+	if m.snapshot.RetryAt != nil {
+		status := "retry " + m.snapshot.RetryAt.UTC().Format("15:04:05Z")
+		var hints []keyHint
+		if request, requestHints := requestStatus(); request != "" {
+			status, hints = request, requestHints
 		}
 		if m.finished {
-			footer = legacyAttribution + " · TRACKING STOPPED · q to exit"
+			status, hints = "TRACKING STOPPED", quitHints
 		}
-		return renderFooter(footer)
+		return renderTrackStatusFooter(m.styles, width, statusAttributions, status, hints)
+	}
+	if status, hints := requestStatus(); status != "" {
+		if m.finished {
+			status, hints = "TRACKING STOPPED", quitHints
+		}
+		return renderTrackStatusFooter(m.styles, width, statusAttributions, status, hints)
 	}
 	if m.finished {
-		return renderFooter(legacyAttribution + " · TRACKING STOPPED · q to exit")
+		return renderTrackStatusFooter(m.styles, width, statusAttributions, "TRACKING STOPPED", quitHints)
 	}
 
 	var attributions []string
@@ -1538,97 +1583,63 @@ func (m model) footerLine(width int) string {
 	return renderFooter(legacyAttribution)
 }
 
-func (m model) keysLine(width int, scrolled bool, offset, total int) string {
-	type keyHint struct {
-		key, label string
+func (m model) scrollRangeMeta(offset, total int, available int) []keyHintMeta {
+	if total <= available {
+		return nil
 	}
+	return []keyHintMeta{{
+		Text:     fmt.Sprintf("[%d–%d/%d]", offset+1, min(total, offset+max(1, available)), total),
+		Priority: 90,
+	}}
+}
+
+func (m model) keysLine(width int, scrolled bool, offset, total int) string {
 	hints := make([]keyHint, 0, 6)
-	canReturnIdx, recorderIdx, webIdx, themeIdx := -1, -1, -1, -1
 	if m.canReturn {
-		canReturnIdx = len(hints)
-		hints = append(hints, keyHint{"Esc", "Nearby"})
+		hints = append(hints, keyHint{Key: "Esc", Label: "Nearby", Tone: toneMuted, Priority: 95})
 	}
 	if m.recorder != nil {
-		recorderIdx = len(hints)
+		label := "Record"
 		if m.recording.Active {
-			hints = append(hints, keyHint{"r", "Stop rec"})
-		} else {
-			hints = append(hints, keyHint{"r", "Record"})
+			label = "Stop Recording"
 		}
+		hints = append(hints, keyHint{Key: "r", Label: label, Tone: toneMuted, Priority: 70})
 	}
 	if m.webEnabled() {
-		webIdx = len(hints)
-		hints = append(hints, keyHint{"w", "Web"})
+		hints = append(hints, keyHint{Key: "w", Label: "Web", Tone: toneMuted, Priority: 60})
 	}
-	themeIdx = len(hints)
-	hints = append(hints, keyHint{"T", "Theme"})
-	helpIdx := len(hints)
-	hints = append(hints, keyHint{"?", "Help"})
-	quitIdx := len(hints)
-	hints = append(hints, keyHint{"q", "Quit"})
-
-	entryWidth := func(hint keyHint) int {
-		return ansiWidth("[" + hint.key + "] " + hint.label)
-	}
-	selected := make([]bool, len(hints))
-	selectedWidth := 0
-	selectedCount := 0
-	include := func(index int) bool {
-		if index < 0 || selected[index] {
-			return false
-		}
-		needed := entryWidth(hints[index])
-		if selectedCount > 0 {
-			needed += 3
-		}
-		if selectedWidth+needed > width {
-			return false
-		}
-		selected[index] = true
-		selectedWidth += needed
-		selectedCount++
-		return true
-	}
-	selected[helpIdx] = true
-	selected[quitIdx] = true
-	selectedCount = 2
-	selectedWidth = entryWidth(hints[helpIdx]) + 3 + entryWidth(hints[quitIdx])
-
-	rangeText := ""
-	rangeSelected := false
+	hints = append(hints,
+		keyHint{Key: "T", Label: "Theme", Tone: toneMuted, Priority: 50},
+		keyHint{Key: "?", Label: "Help", Tone: toneMuted, Priority: 100},
+		keyHint{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 100},
+	)
+	var metadata []keyHintMeta
 	if scrolled {
-		rangeText = fmt.Sprintf("[%d–%d/%d]", offset+1, min(total, offset+max(1, m.viewAvailableBody())), total)
-		if selectedWidth+3+ansiWidth(rangeText) <= width {
-			rangeSelected = true
-			selectedWidth += 3 + ansiWidth(rangeText)
-		}
+		metadata = m.scrollRangeMeta(offset, total, m.viewAvailableBody())
 	}
-	for _, index := range []int{canReturnIdx, recorderIdx, webIdx, themeIdx} {
-		include(index)
-	}
+	return renderKeyHints(m.styles, width, hints, metadata...)
+}
 
-	spans := make([]inlineSpan, 0, selectedCount*2+4)
-	for i, hint := range hints {
-		if !selected[i] {
-			continue
-		}
-		if len(spans) > 0 {
-			spans = append(spans, inlineSpan{text: "   "})
-		}
-		spans = append(spans,
-			inlineSpan{text: "[" + hint.key + "]", tone: toneMuted},
-			inlineSpan{text: " " + hint.label, tone: toneMuted},
-		)
+func (m model) helpKeysLine(width int, scrolled bool, offset, total int) string {
+	hints := []keyHint{
+		{Key: "?", Label: "Close Help", Tone: toneMuted, Priority: 100},
+		{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 100},
 	}
-	if rangeSelected {
-		spans = append(spans, inlineSpan{text: "   " + rangeText, tone: toneSubtle})
+	var metadata []keyHintMeta
+	if scrolled {
+		metadata = m.scrollRangeMeta(offset, total, m.viewAvailableBody())
 	}
-	return renderInlineSpans(m.styles, width, spans...)
+	return renderKeyHints(m.styles, width, hints, metadata...)
 }
 
 func (m model) viewAvailableBody() int {
-	width := trackContentWidth(m.width)
-	return max(1, m.height-len(m.headerLines(width))-2)
+	viewport := viewportWidth(m.width)
+	header := m.headerLines(viewport)
+	footerRows := 2
+	if m.themeState.picker.open {
+		footerRows = 1 + len(pickerKeyLines(viewport, m.styles))
+	}
+	return bodyHeightFor(m.height, len(header), footerRows)
 }
 
 func (m model) trackBodyLines(width, available int) []string {

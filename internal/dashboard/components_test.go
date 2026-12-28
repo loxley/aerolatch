@@ -280,3 +280,92 @@ func TestMetricCardsKeepSymmetricalPaddingAndEqualHeight(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyHintRendererFormattingPrioritiesAndTones(t *testing.T) {
+	p := newPaletteFor(Theme{id: "nord"})
+	hints := []keyHint{
+		{Key: "Esc", Label: "Nearby", Tone: toneMuted, Priority: 80},
+		{Key: "r", Label: "Stop Recording", Tone: toneMuted, Priority: 70},
+		{Key: "T", Label: "Theme", Tone: toneMuted, Priority: 50},
+		{Key: "?", Label: "Help", Tone: toneMuted, Priority: 100},
+		{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 100},
+	}
+	wide := ansi.Strip(renderKeyHints(p, 78, hints))
+	wantWide := "[Esc] Nearby   [r] Stop Recording   [T] Theme   [?] Help   [q] Quit"
+	if got := strings.TrimSpace(wide); got != wantWide {
+		t.Fatalf("wide key hints = %q, want %q", got, wantWide)
+	}
+	if got := ansi.StringWidth(wide); got != 78 {
+		t.Fatalf("wide key hint width = %d, want 78", got)
+	}
+	// Prioritized fallback keeps Help/Quit and adds Esc before lower-priority
+	// optional controls, without splitting any chip.
+	narrow := strings.TrimSpace(ansi.Strip(renderKeyHints(p, 34, hints)))
+	if narrow != "[Esc] Nearby   [?] Help   [q] Quit" {
+		t.Fatalf("narrow key hints = %q", narrow)
+	}
+	if strings.Contains(narrow, "…") || strings.Contains(narrow, "·") {
+		t.Fatalf("narrow key hints split/separated chips: %q", narrow)
+	}
+	if got := renderKeyHints(p, 0, hints); got != "" {
+		t.Fatalf("zero-width key hints = %q", got)
+	}
+	if got := renderKeyHints(p, 4, hints); got != "" {
+		t.Fatalf("too-narrow key hints should omit whole chips: %q", got)
+	}
+
+	all := []keyHint{
+		{Key: "Enter", Label: "Save", Tone: toneMuted, Priority: 100},
+		{Key: "Enter", Label: "Unavailable", Tone: toneSubtle, Priority: 100},
+	}
+	spans := keyHintSpans(78, all, keyHintMeta{Text: "[1–4/4]", Priority: 90})
+	if len(spans) != 5 {
+		t.Fatalf("key hint spans = %+v", spans)
+	}
+	if spans[0].tone != toneMuted || spans[2].tone != toneSubtle || spans[4].tone != toneSubtle {
+		t.Fatalf("key hint semantic tones = %+v", spans)
+	}
+	if spans[1].text != "   " || spans[3].text != "   " {
+		t.Fatalf("key hint separators = %+v", spans)
+	}
+	// Zero Tone defaults to the active muted tone, never arbitrary colors.
+	spans = keyHintSpans(78, []keyHint{{Key: "T", Label: "Theme"}})
+	if len(spans) != 1 || spans[0].tone != toneMuted || spans[0].text != "[T] Theme" {
+		t.Fatalf("default key hint tone = %+v", spans)
+	}
+}
+
+func TestWrapKeyHintsKeepsWholeChips(t *testing.T) {
+	hints := []keyHint{
+		{Key: "↑↓ / j k", Label: "Select"},
+		{Key: "PgUp/PgDn", Label: "Page"},
+		{Key: "Enter", Label: "Track"},
+		{Key: "T", Label: "Theme"},
+		{Key: "q / Ctrl+C", Label: "Quit"},
+	}
+	rows := wrapKeyHints(36, hints)
+	if len(rows) < 2 {
+		t.Fatalf("wrapped rows = %d, want multiple: %+v", len(rows), rows)
+	}
+	seen := 0
+	for _, row := range rows {
+		if got := keyHintsWidth(row); got > 36 {
+			t.Fatalf("wrapped row width = %d > 36: %+v", got, row)
+		}
+		seen += len(row)
+	}
+	if seen != len(hints) {
+		t.Fatalf("wrapped hints = %d, want %d", seen, len(hints))
+	}
+	if got := wrapKeyHints(0, hints); got != nil {
+		t.Fatalf("zero-width wrap = %+v", got)
+	}
+}
+
+func TestKeyHintsWidthEmptyInputs(t *testing.T) {
+	for _, hints := range [][]keyHint{nil, {}} {
+		if got := keyHintsWidth(hints); got != 0 {
+			t.Fatalf("keyHintsWidth(%#v) = %d, want 0", hints, got)
+		}
+	}
+}
