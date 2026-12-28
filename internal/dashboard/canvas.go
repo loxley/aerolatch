@@ -142,7 +142,7 @@ func (p palette) paintCanvasLine(line string, width int, canvasBG, canvasInk str
 	cells := make([]canvasCell, 0, width)
 	style := canvasStyle{}
 	used := 0
-	for i := 0; i < len(line) && used < width; {
+	for i := 0; i < len(line); {
 		if line[i] == 0x1b {
 			if i+1 < len(line) && line[i+1] == '[' {
 				end := i + 2

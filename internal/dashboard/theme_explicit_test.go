@@ -476,6 +476,38 @@ func TestCanvasPainterSGRAwarenessAndBounds(t *testing.T) {
 	assertPaintedViewport(t, truncatedWide, 1, 1)
 }
 
+func TestCanvasPainterPreservesTrailingCombiningMarks(t *testing.T) {
+	p := newPaletteFor(Theme{id: "dracula"})
+	canvasBG := sgrColor("48", p.tokens.canvas)
+	canvasInk := sgrColor("38", p.tokens.ink)
+	for _, tc := range []struct {
+		name  string
+		input string
+		width int
+		want  string
+	}{
+		{name: "single-cell base and combining mark", input: "e\u0301", width: 1, want: "e\u0301"},
+		{name: "multiple combining marks", input: "e\u0301\u0302\u0303", width: 1, want: "e\u0301\u0302\u0303"},
+		{name: "combining mark after SGR update", input: "e\x1b[31m\u0301", width: 1, want: "e\u0301"},
+		{name: "combining mark after SGR reset", input: "e\x1b[31m\x1b[0m\u0301", width: 1, want: "e\u0301"},
+		{name: "wide glyph with combining mark", input: "界\u0301", width: 2, want: "界\u0301"},
+		{name: "full width with combining still truncates visible rune", input: "ab\u0301c", width: 2, want: "ab\u0301"},
+		{name: "leading combining mark without previous cell", input: "\u0301a", width: 1, want: "a"},
+		{name: "final cell combining mark after full width", input: "e\u0301x", width: 1, want: "e\u0301"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := p.paintCanvasLine(tc.input, tc.width, canvasBG, canvasInk)
+			stripped := ansi.Strip(line)
+			if got := strings.TrimRight(stripped, " "); got != tc.want {
+				t.Fatalf("painted content = %q, want %q (raw %q)", got, tc.want, line)
+			}
+			if got := ansi.StringWidth(stripped); got != tc.width {
+				t.Fatalf("painted width = %d, want %d (content %q)", got, tc.width, stripped)
+			}
+		})
+	}
+}
+
 func TestNearbyHelpExplicitCanvas(t *testing.T) {
 	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
 	p := newPaletteFor(Theme{id: "nord"})
