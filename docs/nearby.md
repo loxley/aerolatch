@@ -110,7 +110,33 @@ recordings; replay, help, and version do not use it. Never commit or share the
 key. Existing backoff and `Retry-After` handling still apply; shared or free
 capacity may return HTTP 429, and `--once` does not retry.
 
-## Dashboard navigation
+## Dashboard layout and navigation
+
+The nearby dashboard (`AEROLATCH / NEARBY`) adapts to the terminal size while
+keeping the same controls and data semantics. Wide terminals (at least 100
+columns and 24 rows) use a borderless master-detail layout: nearest-first,
+two-line rows show callsign/identity and telemetry, while the selected-aircraft
+preview updates immediately with identity, type, registration, hex, distance,
+altitude/surface state, ground speed, bearing, and fix age in 2×2 metric cards;
+the preview callsign uses the accent cyan tone. The selected row is marked by
+**▸** and a distinct full-row surface, never colour alone. Medium terminals
+show the same text list inline above a condensed selected-aircraft summary
+(identity, ALT/GROUND, GS, distance, bearing, and fix age), prioritizing visible
+aircraft rows. Compact terminals keep condensed rows and a compact preview
+containing the selected identity plus altitude/GROUND, ground speed, distance,
+bearing, and fix age. The header badge shows the fresh-aircraft count; the
+provider information line keeps source, non-fresh status, and fetched age
+without repeating that count, falling back to a compact non-fresh status plus
+fetched age at the 38-column minimum. Stopped sessions apply **STOPPED**
+consistently across the badge, provider line, list status, and retained-state
+placeholders; misleading retry countdowns are suppressed after stop while the
+error reason and **NOT CURRENT** non-selectable evidence remain visible. Lists
+expose their visible `rows X–Y/N` range when scrolling or paging, updating with
+selection and page changes. Terminals
+smaller than 38×14 show a resize prompt. Missing measurements show
+**unavailable**, and on-ground reports show **GROUND**. Help, expiry/retained
+**NOT CURRENT** warnings, GNSS evidence, attribution links, and the footer
+controls remain available, with narrow fallbacks when full URLs do not fit.
 
 - **↑↓ / j k:** select an aircraft; **Page Up/Down**, **Home/End:** navigate rows.
 - **Enter:** open the existing detailed radar dashboard using the selected hex.
@@ -207,9 +233,18 @@ detail cancels and joins airport work; cancelled requests are not cached as
 failures for later selections. A changed route/flight context discards the old
 airport selection and ignores cancelled responses.
 
-The arrival panel shows **Airport: LANDED (Swedavia)** and actual/estimated times
-separately from **Inferred: POSSIBLE LANDING/LIKELY LANDED/UNKNOWN**. An airport
-arrival never fabricates a position, a surface fix, or corroborating ADS-B evidence.
+The primary view shows **Airport: LANDED (Swedavia)** and board-direction
+scheduled/estimated/reported-actual times separately from **Inferred: POSSIBLE
+LANDING/LIKELY LANDED/UNKNOWN**. A current matched Swedavia departure/arrival
+header shows Actual in preference to Estimated (when both exist), uses no `~` on
+airport times so they stay distinct from Rough Touchdown, and lists terminal and
+gate when available. An airport arrival never fabricates a position, a surface
+fix, or corroborating ADS-B evidence. The matched flight airline overrides the
+reference route airline when present. When width forces it, the compact ARRIVAL
+summary keeps inferred status, phase, and airport status visible (for example
+`ARRIVAL Airborne · Approach | Swedavia: ACTIVE`); if needed, optional wording
+is dropped and up to two width-safe lines preserve inferred status, airport
+status, and `Last` stale markers without ellipsis.
 A fresh matched airport route supplies dated destination provenance to the shared
 tracker, and reported terminal/diversion states use its existing inference rules.
 

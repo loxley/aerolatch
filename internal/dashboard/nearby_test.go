@@ -112,10 +112,13 @@ func TestNearbyAttributionNormalAndNarrow(t *testing.T) {
 			m := updateNearby(newNearbyModel(s, 10*time.Second), nearbyMsg(s))
 			m = updateNearby(m, tea.WindowSizeMsg{Width: 80, Height: 24})
 			view := ansi.Strip(m.View().Content)
-			for _, want := range []string{tc.name + " · 2 FRESH AIRCRAFT", tc.url + " · https://open-meteo.com · https://www.geonames.org"} {
+			for _, want := range []string{tc.name + " · fetched", "● 2 FRESH", tc.url + " · https://open-meteo.com · https://www.geonames.org"} {
 				if !strings.Contains(view, want) {
 					t.Errorf("normal view missing %q:\n%s", want, view)
 				}
+			}
+			if strings.Contains(view, "FRESH AIRCRAFT") {
+				t.Errorf("normal provider line retained redundant fresh count:\n%s", view)
 			}
 			if strings.Contains(view, tc.name+" "+tc.url) {
 				t.Errorf("normal view duplicated provider name and URL:\n%s", view)
@@ -123,8 +126,13 @@ func TestNearbyAttributionNormalAndNarrow(t *testing.T) {
 
 			m = updateNearby(m, tea.WindowSizeMsg{Width: 60, Height: 24})
 			mid := ansi.Strip(m.View().Content)
-			if want := tc.name + " · https://open-meteo.com · GeoNames"; !strings.Contains(mid, want) {
-				t.Errorf("60-column view missing %q:\n%s", want, mid)
+			for _, want := range []string{tc.name + " · fetched", tc.name + " · https://open-meteo.com · GeoNames", "● 2 FRESH"} {
+				if !strings.Contains(mid, want) {
+					t.Errorf("60-column view missing %q:\n%s", want, mid)
+				}
+			}
+			if strings.Contains(mid, "FRESH AIRCRAFT") {
+				t.Errorf("60-column provider line retained redundant fresh count:\n%s", mid)
 			}
 			if strings.Contains(mid, tc.url) {
 				t.Errorf("60-column fallback emitted a URL for %q:\n%s", tc.name, mid)
@@ -137,10 +145,13 @@ func TestNearbyAttributionNormalAndNarrow(t *testing.T) {
 
 			m = updateNearby(m, tea.WindowSizeMsg{Width: 38, Height: 14})
 			narrow := ansi.Strip(m.View().Content)
-			for _, want := range []string{tc.name + " · 2 FRESH AIRCRAFT", "https://open-meteo.com · GeoNames"} {
+			for _, want := range []string{tc.name + " · fetched", "● 2 FRESH", "https://open-meteo.com · GeoNames"} {
 				if !strings.Contains(narrow, want) {
 					t.Errorf("narrow view missing %q:\n%s", want, narrow)
 				}
+			}
+			if strings.Contains(narrow, "FRESH AIRCRAFT") {
+				t.Errorf("narrow provider line retained redundant fresh count:\n%s", narrow)
 			}
 			if strings.Contains(narrow, tc.url) {
 				t.Errorf("narrow fallback emitted a truncated provider URL %q:\n%s", tc.url, narrow)
@@ -316,7 +327,7 @@ func TestSelectedObservationIsVisibleWithoutInventingFreshData(t *testing.T) {
 		t.Fatal("seed timestamp was refreshed")
 	}
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"SAS123", "last known", "8400 ft", "NOT CURRENT", "CONNECTING"} {
+	for _, want := range []string{"SAS123", "last known", "8,400 ft", "NOT CURRENT", "CONNECTING"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("initial detail missing %q: %s", want, view)
 		}

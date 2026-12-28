@@ -849,21 +849,51 @@ def write_baseline_file(path: Path, baseline: Baseline) -> None:
     path.write_text(json.dumps(baseline.as_document(), indent=2) + "\n", encoding="utf-8")
 
 
+def filter_non_go_diff(diff_text: str) -> str:
+    """Drop Go sections from a normal (non-force-text) git diff."""
+    kept: list[str] = []
+    skip_section = False
+    for line in diff_text.splitlines(keepends=True):
+        if line.startswith("diff --git "):
+            new_path = diff_header_new_path(line.rstrip("\r\n"))
+            skip_section = bool(new_path and new_path.endswith(".go"))
+        if not skip_section:
+            kept.append(line)
+    return "".join(kept)
+
+
 def run_git_diff(root: Path, base: str) -> str:
-    result = subprocess.run(
-        [
-            "git", "-c", "core.quotePath=false", "diff",
-            "--text", "--no-ext-diff", "--no-textconv",
-            "--unified=0", "--no-color", "--find-renames", base, "HEAD", "--",
-        ],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise GateError(f"git diff {base}..HEAD failed: {result.stderr.strip()}")
-    return result.stdout
+    """Return a UTF-8 diff, force-texting Go paths and keeping binaries safe."""
+    common = [
+        "git", "-c", "core.quotePath=false", "diff",
+        "--no-ext-diff", "--no-textconv",
+        "--unified=0", "--no-color", "--find-renames",
+    ]
+
+    def run(force_text: bool, pathspecs: list[str] | None = None) -> bytes:
+        arguments = [*common]
+        if force_text:
+            arguments.append("--text")
+        arguments.extend([base, "HEAD", "--", *(pathspecs or [])])
+        result = subprocess.run(arguments, cwd=root, capture_output=True, check=False)
+        if result.returncode != 0:
+            stderr = result.stderr.decode("utf-8", errors="replace").strip()
+            raise GateError(f"git diff {base}..HEAD failed: {stderr}")
+        return result.stdout
+
+    # Force text only for Go paths so coverage-relevant files cannot hide behind
+    # binary attributes or NUL content. Non-UTF-8 Go diff content fails closed.
+    forced_go = run(True, ["*.go"])
+    try:
+        forced_go_text = forced_go.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise GateError(
+            f"git diff {base}..HEAD produced non-UTF-8 content for Go paths: {error}"
+        ) from error
+
+    normal = run(False)
+    normal_text = normal.decode("utf-8", errors="surrogateescape")
+    return forced_go_text + filter_non_go_diff(normal_text)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

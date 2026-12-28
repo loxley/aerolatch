@@ -80,15 +80,25 @@ from a planned/paused lookup key; waiting does not query ADS-B.
 Airport status is separate from ADS-B telemetry and inferred arrival assessments:
 
 ```text
-Airport: LANDED (Swedavia)
-Arrival actual: 05:11:54Z
-Inferred: UNKNOWN
+Airport: LANDED (Swedavia) · Inferred: UNKNOWN
 ```
 
-Here the airport reported arrival, while no ADS-B landing sequence was observed.
-It does not fabricate a surface report or position. Actual/estimated structured
+The primary header also shows board-direction airport-reported `Scheduled` and
+`Arrived` (or `Departed`) times, or `Estimated HH:MM UTC` when Actual is absent,
+plus terminal/gate details for a current matched Swedavia flight. Actual takes
+precedence when both exist. Airport times use no `~` and stay outside the rough
+touchdown estimate. Here the airport reported arrival, while no ADS-B landing
+sequence was observed. It does not fabricate a surface report or position.
+`?` retains all scheduled, estimated, and reported-actual evidence. Structured
 times are displayed in UTC; human status text can contain local times and is not
-parsed for timestamps.
+parsed for timestamps. On narrow terminals where the full ARRIVAL summary would
+overflow, a compact form such as
+`ARRIVAL Airborne · Approach | Swedavia: ACTIVE` keeps inferred status, phase,
+and airport-scoped status visible without ellipsis. If that compact form still
+overflows, the optional `ARRIVAL` prefix and phase wording are shortened or
+dropped before critical statuses, and up to two width-safe compact lines are
+used at minimum width. Stale airport, inferred, phase, and displayed airport time wording retains
+its `Last` marker and is never displayed as current.
 
 - `CAN` is cancelled, `LAN` landed, and `DEL` deleted (not cancelled).
 - Terminal airport states hold unacquired flight-number/callsign sessions rather

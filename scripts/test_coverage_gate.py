@@ -25,6 +25,36 @@ def write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def write_binary(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n\xff\xfe\x00\x00\x00\rIHDR" + bytes(range(32))
+
+
+def init_git_repo(root: Path) -> None:
+    for args in (
+        ["git", "init", "-q"],
+        ["git", "config", "user.email", "qa@example.com"],
+        ["git", "config", "user.name", "QA"],
+    ):
+        result = subprocess.run(args, cwd=root, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            raise AssertionError(result.stderr)
+
+
+def commit_git(root: Path, message: str) -> str:
+    for args in (["git", "add", "-A"], ["git", "commit", "-qm", message]):
+        result = subprocess.run(args, cwd=root, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            raise AssertionError(result.stderr)
+    result = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True
+    )
+    return result.stdout.strip()
+
+
 def weighted_profile(covered: int, total: int, file: str = "mod/a.go", start_line: int = 1) -> str:
     """Build a profile with exactly `covered` of `total` weighted statements."""
     lines = ["mode: atomic"]
@@ -777,23 +807,162 @@ type Handler func(
             root = Path(tmp)
             write(root / ".gitattributes", "*.go binary\n")
             write(root / "foo.go", "package p\nfunc a() {}\n")
-            for args in (
-                ["git", "init", "-q"],
-                ["git", "config", "user.email", "qa@example.com"],
-                ["git", "config", "user.name", "QA"],
-                ["git", "add", "."],
-                ["git", "commit", "-qm", "base"],
-            ):
-                result = subprocess.run(args, cwd=root, capture_output=True, text=True, check=False)
-                self.assertEqual(result.returncode, 0, result.stderr)
-            base = subprocess.run(
-                ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True
-            ).stdout.strip()
+            write_binary(root / "images/shot.png", PNG_BYTES)
+            init_git_repo(root)
+            base = commit_git(root, "base")
             write(root / "foo.go", "package p\nfunc a() { println(\"x\") }\n")
-            subprocess.run(["git", "add", "foo.go"], cwd=root, check=True)
-            subprocess.run(["git", "commit", "-qm", "change"], cwd=root, check=True)
+            write_binary(root / "images/shot.png", PNG_BYTES + b"\x00changed\xff")
+            write_binary(root / "images/added.png", PNG_BYTES + b"\x00added\xfe")
+            commit_git(root, "change")
             diff = gate.run_git_diff(root, base)
+            self.assertIn("Binary files", diff)
             self.assertEqual(gate.parse_unified_diff(diff), {"foo.go": {2}})
+
+    def test_binary_go_nul_nonutf8_and_rename_cannot_bypass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / ".gitattributes", "*.go binary\n")
+            write(root / "foo.go", "package p\nfunc a() {}\n")
+            init_git_repo(root)
+            base = commit_git(root, "base")
+            write_binary(root / "foo.go", b"package p\nfunc a() {}\nfunc b() { println(\"x\") }\x00\n")
+            commit_git(root, "nul change")
+            diff = gate.run_git_diff(root, base)
+            changed = gate.parse_unified_diff(diff)
+            self.assertEqual(changed, {"foo.go": {3}})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / ".gitattributes", "*.go binary\n")
+            write(root / "old.go", "package p\nfunc old() {}\n")
+            init_git_repo(root)
+            base = commit_git(root, "old head")
+            (root / "old.go").rename(root / "new.go")
+            write(root / "new.go", "package p\nfunc old() {}\nfunc renamed() { println(\"x\") }\n")
+            commit_git(root, "rename")
+            diff = gate.run_git_diff(root, base)
+            changed = gate.parse_unified_diff(diff)
+            self.assertIn("new.go", changed, diff)
+            self.assertIn(3, changed["new.go"], diff)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "bad.go", "package p\nfunc bad() {}\n")
+            init_git_repo(root)
+            base = commit_git(root, "bad head")
+            write_binary(root / "bad.go", b"package p\nfunc bad() {}\n// \xff\n")
+            commit_git(root, "bad utf8")
+            with self.assertRaises(gate.GateError) as raised:
+                gate.run_git_diff(root, base)
+            self.assertNotIsInstance(raised.exception, UnicodeDecodeError)
+            self.assertIn("non-UTF-8", str(raised.exception))
+
+    def test_git_diff_binary_png_with_go_and_text_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "go.mod", "module example.com/binpkg\n\ngo 1.24.2\n")
+            write(root / "a.go", "package binpkg\nfunc a() {}\n")
+            write(root / "README.md", "base\n")
+            write_binary(root / "screens/image.png", PNG_BYTES)
+            init_git_repo(root)
+            base = commit_git(root, "base")
+
+            write(root / "a.go", "package binpkg\nfunc a() {}\nfunc b() { println(\"x\") }\n")
+            write(root / "README.md", "changed\n")
+            write_binary(root / "screens/image.png", PNG_BYTES + b"\x00modified\xff")
+            write_binary(root / "screens/added.png", PNG_BYTES + b"\x00added\xfe")
+            commit_git(root, "change")
+
+            diff = gate.run_git_diff(root, base)
+            self.assertIn("Binary files", diff)
+            changed = gate.parse_unified_diff(diff)
+            self.assertEqual(changed, {"a.go": {3}})
+            self.assertNotIn("screens/image.png", changed)
+            self.assertNotIn("screens/added.png", changed)
+            blocks = gate.parse_profile_from_text(
+                "mode: atomic\nexample.com/binpkg/a.go:3.1,3.5 1 0\n", "example.com/binpkg"
+            )
+            stats = gate.changed_line_coverage(blocks, changed)
+            self.assertEqual((stats.covered, stats.total), (0, 1))
+
+    def test_git_diff_added_modified_renamed_binary_paths_with_spaces_unicode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "go.mod", "module example.com/binpaths\n\ngo 1.24.2\n")
+            write(root / "a.go", "package binpaths\nfunc a() {}\n")
+            write_binary(root / "images/old image.png", PNG_BYTES)
+            write_binary(root / "images/rename me.png", PNG_BYTES + b"\x00rename-base")
+            init_git_repo(root)
+            base = commit_git(root, "base")
+
+            write(root / "a.go", "package binpaths\nfunc a() {}\nfunc added() {}\n")
+            write_binary(root / "images/old image.png", PNG_BYTES + b"\x00modified")
+            write_binary(root / "images/new café image.png", PNG_BYTES + b"\x00added")
+            old_rename = root / "images/rename me.png"
+            new_rename = root / "images/renamed ü image.png"
+            old_rename.rename(new_rename)
+            write_binary(new_rename, PNG_BYTES + b"\x00renamed-changed")
+            commit_git(root, "binary paths")
+
+            diff = gate.run_git_diff(root, base)
+            changed = gate.parse_unified_diff(diff)
+            self.assertEqual(changed, {"a.go": {3}})
+            self.assertIn("Binary files", diff)
+
+    def test_binary_png_with_uncovered_go_changes_fails_gate(self) -> None:
+        for binary_go in (False, True):
+            with self.subTest(binary_go=binary_go), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write(root / "go.mod", "module example.com/binpkg\n\ngo 1.24.2\n")
+                if binary_go:
+                    write(root / ".gitattributes", "*.go binary\n")
+                write(root / "a.go", "package binpkg\nfunc a() {}\n")
+                write_binary(root / "shots/ui.png", PNG_BYTES)
+                init_git_repo(root)
+                base = commit_git(root, "base")
+
+                write(root / "a.go", "package binpkg\nfunc a() {}\nfunc b() { println(\"x\") }\n")
+                write_binary(root / "shots/ui.png", PNG_BYTES + b"\x00changed")
+                write_binary(root / "shots/extra.png", PNG_BYTES + b"\x00extra")
+                commit_git(root, "change")
+
+                profile = root / "coverage.out"
+                write(
+                    profile,
+                    "mode: atomic\n"
+                    "example.com/binpkg/a.go:3.1,3.10 20 0\n"
+                    "example.com/binpkg/a.go:10.1,10.10 80 1\n",
+                )
+                baseline = root / "baseline.json"
+                write(
+                    baseline,
+                    json.dumps(
+                        gate.Baseline(
+                            schema=1,
+                            measured_percent=Decimal("80.00"),
+                            overall_min_percent=Decimal("80"),
+                            ratchet_increment_percent=Decimal("0.5"),
+                            changed_line_min_percent=Decimal("80"),
+                            new_package_min_percent=Decimal("80"),
+                            target_min_percent=Decimal("85"),
+                            target_max_percent=Decimal("90"),
+                            packages=frozenset({"example.com/binpkg"}),
+                        ).as_document()
+                    )
+                    + "\n",
+                )
+                code, stdout, stderr = self._run_main(
+                    [
+                        "--profile", str(profile),
+                        "--baseline", str(baseline),
+                        "--diff-base", base,
+                        "--repo-root", str(root),
+                    ]
+                )
+                self.assertEqual(code, 1, stdout + stderr)
+                self.assertIn("changed-line coverage", stdout)
+                self.assertIn("below minimum", stdout)
+                self.assertNotIn("UnicodeDecodeError", stderr)
 
     def test_build_constrained_changed_file_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

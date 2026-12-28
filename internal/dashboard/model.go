@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -27,6 +26,7 @@ type model struct {
 	width, height                int
 	received, finished, showHelp bool
 	quitOnDone                   bool
+	replay                       bool
 	liveDotOn                    bool
 	events                       []event // Newest first; bounded for long-running sessions.
 	eventOffset, bodyOffset      int
@@ -287,7 +287,7 @@ func (m *model) accept(s flight.Snapshot) {
 }
 
 func (m model) webEnabled() bool {
-	return m.web != nil && !m.finished
+	return m.web != nil && !m.finished && !m.replay
 }
 
 func (m *model) addEvent(text string) {
@@ -375,21 +375,4 @@ func (m model) aircraft() (*flight.Aircraft, bool) {
 
 func human(value string) string {
 	return strings.ReplaceAll(value, "_", " ")
-}
-
-func measurement(value *float64, unit string) string {
-	if value == nil {
-		return "unavailable"
-	}
-	return fmt.Sprintf("%.0f %s", *value, unit)
-}
-
-func fallbackMeasurement(reported *float64, calculated *flight.CalculatedMeasurement, unit string) string {
-	if reported != nil {
-		return measurement(reported, unit)
-	}
-	if calculated != nil {
-		return "~" + measurement(&calculated.Value, unit)
-	}
-	return "unavailable"
 }

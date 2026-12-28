@@ -170,7 +170,23 @@ The lookup happens once at startup. Ambiguous searches show an interactive locat
 picker; JSON and nonterminal commands instead list IDs to select with `--place-id`.
 No geocoding API key is needed for non-commercial use.
 
-The dashboard shows distance, compass bearing, altitude, speed, and position age.
+The dashboard shows distance, compass bearing, altitude, ground speed, and
+position age. Wide terminals use a master-detail layout with nearest-first,
+two-line aircraft rows and a live selected-aircraft preview with 2×2 metric
+cards; the selected row is marked with **▸** and a distinct full-row surface,
+never colour alone, and the preview callsign uses the accent cyan tone. Medium
+terminals show the list inline above a condensed selected-aircraft summary
+(identity, ALT/GROUND, GS, distance, bearing, and fix age) so more aircraft rows
+stay visible, while compact terminals use condensed rows and a compact preview
+that still keep the same key facts readable. The header badge shows the fresh
+aircraft count; the provider line keeps source and fetched age without repeating
+that count, using a compact status/fetched fallback at the 38-column minimum.
+Stopped sessions show **STOPPED** consistently in the badge, provider line, list
+status, and retained-state placeholders, suppress misleading retry countdowns,
+and keep the error reason plus **NOT CURRENT** non-selectable evidence. The list
+shows its visible `rows X–Y/N` range when scrolling or paging. **GROUND** and
+**unavailable** are shown honestly, and terminals smaller than 38×14 show a
+resize prompt.
 Use **↑↓ / j k** to select an aircraft, **Enter** to track it by hex, and **Esc** to
 return to a freshly polled nearby list. In the selected-aircraft detail view,
 **`r`** starts/stops an independent `<hex>.ndjson` track recording in the current
@@ -390,9 +406,10 @@ corroboration keeps using reported evidence. The processor resets continuity on
 tracking gaps, identity changes and air/ground transitions, and rejects implausible
 jumps. No extra API calls are made.
 
-Dashboard values carry `~`, `SPD~` marks calculated speed in a chart, and `?` shows
-per-value calculation windows and methods. JSON retains raw fields and adds a
-separate `calculated` object. See [measurement rules and provenance](docs/measurements.md).
+Dashboard values carry `~`; `SPD~` in the Ground Speed label marks calculated
+speed points in the rendered sparkline, and `?` shows per-value calculation
+windows and methods. JSON retains raw fields and adds a separate `calculated`
+object. See [measurement rules and provenance](docs/measurements.md).
 
 Tracking also displays [feed navigation integrity and provenance](docs/measurements.md#feed-navigation-integrity),
 when available. Use `?` in the tracking dashboard or in a nearby aircraft’s
@@ -400,49 +417,122 @@ detail view to inspect all reported fields.
 
 ### Radar dashboard
 
-Add **`--tui`** for an interactive, full-screen single-flight dashboard with
-green/cyan accents, bordered panels, and a deduplicated event timeline:
+Add **`--tui`** for an interactive, full-screen single-flight dashboard with a
+compact left-aligned slate column on the dark terminal canvas, borderless
+metric cards, cyan/green accents, and a deduplicated event timeline:
 
 ```text
-╭─ AEROLATCH / RADAR VIEW ────────────────────────────────────────────╮
-│ NSZ4366 · ADSB.fi                                           ● LIVE │
-│ Norwegian Air Sweden AOC · SE-RTG · 4aca87                          │
-│ Reference: VCE → ARN | Using ARN (adsbdb reference)                 │
-╰───────────────────────────────────────────────────────────────────╯
-╭─ FLIGHT DATA ─────────────────╮ ╭─ ARRIVAL / INFERRED ─────────────╮
-│ SE-RTG · B38M                 │ │ Phase: approach                 │
-│ Altitude: 300 ft              │ │ Distance: 2.7 nm (straight line)│
-│ Speed: 125 kt · Track: 10 °   │ │ Touchdown: ~21:11 UTC (rough)    │
-│ Vertical: -640 ft/min         │ │ Arrival: AIRBORNE               │
-│ Distinct fixes (· = gap)      │ │ Surface: unavailable            │
-│ ALT █▇▅▃▁                    │ │                                 │
-│ SPD ▄▄▄▅▄                    │ │                                 │
-╰──────────────────────────────╯ ╰─────────────────────────────────╯
+ AEROLATCH / TRACK                                            ● LIVE
+
+ NSZ4366  B38M · SE-RTG
+ Norwegian Air Sweden AOC
+
+ REFERENCE ROUTE
+ VCE ────────────→ ARN   ·   adsbdb reference
+
+   ALTITUDE                              GROUND SPEED
+   300 ft                                125 kt
+   ▁▂▃▄▅▆▇█                              ▁▂▃▄▅▆▇█
+
+   VERTICAL RATE                         ROUGH TOUCHDOWN
+   -640 ft/min                           ~21:11 UTC
+   ↓ Descending                          ~2 min · 2.7 nm · straight line
+
+ FIX 1s   CONTACT 1s   TRACK 10°
+ POSITION 59.60828, 17.90298 · fix 21:09:30Z · hex 4aca87
+
+ ARRIVAL Airborne · Phase: approach · Airport active
+
+ RECENT EVENTS  ─────────────────────────────────────────────────────
+ 21:09:31  • Flight phase: approach
+ 21:09:31  • Feed: live
+
+ ADSB.fi · https://adsb.fi · 21:09:31 UTC · fetched 0s ago · poll 30s
+ [r] Record   [w] Web   [?] Help   [q] Quit
 ```
+
+When the current airport report is a matched Swedavia flight, the header uses
+the matched identity (`SAS409 · SK409  A20N · SE-ROO`),
+`AIRPORT ROUTE · SWEDAVIA`, and up to three consecutive board-direction lines
+directly below the route:
+
+```text
+ AIRPORT ROUTE · SWEDAVIA
+ ARN ────────────→ CPH
+ Scheduled 15:00 UTC
+ Departed 14:59:53 UTC
+ Departure terminal T5 · Gate E5
+```
+
+Arrival boards substitute `Arrived` and `Arrival terminal`. When Actual is
+absent, the time line shows `Estimated HH:MM UTC`; Actual takes precedence when
+both exist. Missing fields and terminal/gate components are omitted without
+placeholders. Airport times use no `~` and stay separate from the rough
+touchdown estimate. Full board evidence (including scheduled, estimated,
+reported-actual times, and airline) remains under `?`. A matched flight's
+airline overrides the reference route airline when present, falling back to the
+route airline. Where the full ARRIVAL summary would overflow a narrow terminal,
+a compact form keeps inferred status, phase, and airport-scoped status visible
+(for example `ARRIVAL Airborne · Approach | Swedavia: ACTIVE`) with no ellipsis.
+If that compact form still does not fit, optional `ARRIVAL` prefix and phase
+wording are dropped before the inferred status, airport status, or stale `Last`
+markers, using up to two width-safe compact lines at the minimum supported
+width rather than truncating critical statuses.
 
 The example is illustrative. The actual view adapts to terminal dimensions:
 
-- **Flight data:** aircraft identity, altitude, ground speed/track, vertical rate,
-  and sparklines. Trends use up to 60 retained points and display the latest points
-  that fit (at most 20); a dot represents a missing value or coverage gap. Points
-  are timestamp-distinct observations, not uniformly spaced time buckets. Cached
-  and out-of-order fixes do not extend a trend. Known zero and negative barometric
-  altitude remain valid values.
-- **Arrival:** current or last observed phase, rough ETA, distance, arrival
-  assessment, and evidence summaries. An expired or stale ETA is withheld. Possible
-  and likely landings keep their different evidence levels; `?` shows full reasons
-  and the last approach timestamp.
-- **Position:** actual fix/contact ages update every second. Retained observations
-  are labeled **NOT CURRENT**, stale fixes are marked **STALE**, and multiple matches
-  are **AMBIGUOUS** rather than choosing an arbitrary aircraft. Trend and phase
-  history reset when the aircraft identity changes.
-- **Events:** acquisition, phase changes, tracking loss/recovery, feed errors, and
-  arrival transitions. The latest 100 events are kept within the current session.
-
-At 80×24 the main panels fit side by side; narrower terminals stack them. Page
-scrolling makes remaining panels accessible in short/narrow terminals. Below
-38×12, a resize prompt is displayed while tracking continues. Colors adapt to
-terminal capabilities. The selected provider and its attribution remain visible.
+- **Hierarchy and column:** the track content column is capped at a compact
+  left-aligned width (about 78 columns) on wide terminals, with the status badge
+  aligned to that content edge and consistent outer margin. Branding uses
+  `AEROLATCH / TRACK`; the callsign/query is strongest with type and registration
+  muted on the same line, airline below, and an uppercase route label above a
+  bold airport-to-airport route. Provider, hex, and exact position/fix metadata
+  move to low-contrast secondary metadata, footer attribution, and help.
+- **Metrics:** borderless slate surfaces carry uniform backgrounds and padding
+  across every row of the 2×2 Altitude, Ground Speed, Vertical Rate, and Rough
+  Touchdown cards at 60 columns and taller terminals; compact borderless rows are
+  used at 60×18 and narrow widths. Altitude and ground speed show gap-safe
+  sparklines with a shared width; compact rows use aligned fixed label/value
+  columns so both sparklines start and end together. Vertical rate shows trend
+  direction; touchdown shows `~HH:MM UTC` or an honest fallback with distance
+  and straight-line caption, adding live
+  remaining minutes (for example `~2 min · 2.7 nm · straight line`) and dropping
+  extended caption text to stay width-safe in condensed rows. Calculated
+  values retain `~` markers and help notes; when the rendered speed sparkline
+  includes calculated points, the Ground Speed label shows `SPD~ · ~ calc` in
+  cards or `GROUND SPD~` in compact rows without shrinking the sparkline.
+  Trends use up to 60 retained points and the latest points that fit the shared
+  card or row content width, with a dot marking a missing value or coverage
+  gap. Points are timestamp-distinct observations, not uniform time
+  buckets; cached and out-of-order fixes do not extend a trend. Known zero and
+  negative barometric altitude remain valid values.
+- **Freshness and arrival:** an uppercase `FIX`/`CONTACT`/`TRACK` strip updates
+  every second, with position/fix and navigation details as low-contrast
+  secondary metadata. A compact `ARRIVAL` summary stays in the primary view and
+  includes the current phase beside status when available (for example
+  `ARRIVAL Airborne · Phase: approach · Airport active`), adapting airport,
+  stale, and unknown states while omitting unavailable phase. A current matched
+  Swedavia header shows board-direction scheduled/actual times and terminal/gate
+  details; stale, unmatched, or incomplete reports do not. Stale, retained,
+  possible/likely-landed, airport-reported, and outgoing/error details remain
+  visible without competing with primary hierarchy. Retained
+  observations are labeled **NOT CURRENT**, stale fixes **STALE**, multiple
+  matches **AMBIGUOUS**, and a leading-ahead fix **CLOCK SKEW**. Provider errors
+  remain prominent; full reasons, timestamps, and evidence stay under `?`.
+- **Events:** acquisition, phase changes, tracking loss/recovery, feed errors,
+  and arrival transitions. The latest 100 events are kept within the current
+  session.
+- **Replay:** recorded `--tui` playback uses a persistent **REPLAY** indicator
+  instead of **LIVE**, keeps the final **STOPPED** frame, and never offers `w`.
+- **Whitespace and safety:** blank lines separate major sections where height
+  permits and collapse gracefully on short terminals; matched Swedavia airport
+  details use three consecutive lines at tall heights and condense to one
+  width-safe line on smaller terminals while prioritizing telemetry, freshness,
+  arrival, and errors; page scrolling reaches any remaining content. Below
+  38×12, a resize prompt appears while tracking continues. Terminal default
+  background is preserved; slate card surfaces and colors adapt to `COLORFGBG`
+  light/dark hints and terminal color capabilities.
+  Provider URLs, narrow readable-name fallbacks, and attribution remain visible.
 
 | Key | Action |
 | --- | --- |
@@ -903,7 +993,7 @@ Tests use local HTTP fixtures and a mocked CLI transport; they require no extern
 API access. Dashboard tests cover model updates, responsive layouts, timestamps,
 trend gaps, events, cancellation, and CLI validation. `TestDashboardTerminalHelper`
 is an opt-in process fixture for pseudo-terminal checks, enabled with
-`AEROLATCH_TUI_TEST=q|ctrlc|cancel|fatal|calculated` when the test binary is run in a PTY.
+`AEROLATCH_TUI_TEST=q|ctrlc|cancel|fatal|calculated|modern` when the test binary is run in a PTY.
 `TestNearbyTerminalHelper` uses `AEROLATCH_TUI_TEST=nearby|nearby-cancel` for
 nearby/detail/back navigation and cancellation checks in a PTY.
 `scripts/tui_smoke.py --binary PATH` runs the mocked `internal/cli` test binary in

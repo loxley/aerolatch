@@ -354,7 +354,7 @@ class Terminal:
 def track_record_scenario(binary, name):
     terminal = Terminal(binary, "track-record", sessions=1, test_name="TestTrackCLITerminalHelper")
     try:
-        terminal.wait(b"AEROLATCH / RADAR VIEW")
+        terminal.wait(b"AEROLATCH / TRACK")
         terminal.queries_allowed = False
         terminal.wait(b"TEST123")
         # With --record active, r must not start a second interactive recording.
@@ -368,7 +368,7 @@ def track_record_scenario(binary, name):
 def track_interactive_record_scenario(binary, name):
     terminal = Terminal(binary, "track-interactive-record", sessions=1, test_name="TestTrackCLITerminalHelper")
     try:
-        terminal.wait(b"AEROLATCH / RADAR VIEW")
+        terminal.wait(b"AEROLATCH / TRACK")
         terminal.queries_allowed = False
         terminal.wait(b"TEST123")
         start = terminal.send(b"r")
@@ -386,7 +386,7 @@ def track_interactive_record_scenario(binary, name):
 def track_web_scenario(binary, name):
     terminal = Terminal(binary, "track-web", sessions=1, test_name="TestTrackCLITerminalHelper")
     try:
-        terminal.wait(b"AEROLATCH / RADAR VIEW")
+        terminal.wait(b"AEROLATCH / TRACK")
         terminal.queries_allowed = False
         terminal.wait(b"TEST123")
         start = terminal.send(b"w")
@@ -400,12 +400,14 @@ def track_web_scenario(binary, name):
 def track_replay_scenario(binary, name):
     terminal = Terminal(binary, "track-replay", sessions=1, test_name="TestTrackCLITerminalHelper")
     try:
-        terminal.wait(b"AEROLATCH / RADAR VIEW")
+        terminal.wait(b"AEROLATCH / TRACK")
         terminal.queries_allowed = False
         terminal.finish_auto()
-        final = terminal.screen.text()
-        assert "REPLAYFINAL" in final, "final TUI snapshot was not rendered before exit"
-        assert "SE-FINAL" in final, "final TUI registration was not rendered before exit"
+        final_frames = [
+            frame for frame in terminal.displayed_screens
+            if "REPLAYFINAL" in frame and "SE-FINAL" in frame and "STOPPED" in frame
+        ]
+        assert final_frames, "final TUI snapshot and STOPPED frame were not rendered before exit"
         assert not terminal.ever_displayed(b"CLOCK SKEW"), "compressed playback produced a false clock-skew state"
         print(f"PASS foreground PTY: {name}")
     finally:
@@ -418,12 +420,12 @@ def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
         terminal.wait(b"CHOOSE LOCATION")
         terminal.queries_allowed = False
         start = terminal.send(b"j\r")
-        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"AEROLATCH / NEARBY", start)
         identity = b"SAS1021" if mode.startswith("nearby-cli-swedavia") else b"TEST123"
         terminal.wait(identity, start)
         for _ in range(cycles):
             start = terminal.send(b"\r")
-            terminal.wait(b"RADAR VIEW", start)
+            terminal.wait(b"AEROLATCH / TRACK", start)
             terminal.wait(identity, start)  # selected identity appears immediately
             if mode == "nearby-cli-slow":
                 terminal.wait(b"Fetching aircraft", start)
@@ -431,10 +433,13 @@ def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
             elif mode == "nearby-cli-cooldown":
                 terminal.wait(b"rate limit reached", start)
             elif mode == "nearby-cli-swedavia":
+                terminal.wait(b"AIRPORT ROUTE", start)
+                terminal.wait(b"Scheduled ", start)
+                terminal.wait(b"Arrived ", start)
                 terminal.wait(b"Airport: LANDED", start)
-                terminal.wait(b"Arrival actual:", start)
                 terminal.wait(b"NOT VISIBLE", start)
                 terminal.wait(b"https://www.swedavia.se", start)
+                assert not terminal.ever_displayed(b"Arrival actual:"), "legacy primary airport line exposed"
             elif mode == "nearby-cli-swedavia-slow":
                 terminal.wait(b"AIRPORT_REQUEST_PENDING", start)
                 terminal.wait(b"NOT VISIBLE", start)
@@ -444,14 +449,14 @@ def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
             else:
                 terminal.wait(b"ARN", start)
                 terminal.wait(b"LHR", start)
-                terminal.wait(b"Phase: descent", start)
-                terminal.wait(b"Touchdown: ~", start)
-                terminal.wait(b"Arrival: AIRBORNE", start)
-                terminal.wait(b"Surface: not observed", start)
+                terminal.wait(b"ROUGH TOUCHDOWN", start)
+                terminal.wait(b"straight line", start)
+                terminal.wait(b"ARRIVAL", start)
+                terminal.wait(b"Airborne", start)
             if returns:
                 started = time.monotonic()
                 start = terminal.send(b"\x1b")
-                terminal.wait(b"NEARBY AIRCRAFT", start)
+                terminal.wait(b"AEROLATCH / NEARBY", start)
                 assert time.monotonic() - started < 1, "Esc waited on network/route lookup"
                 if mode != "nearby-cli-cooldown":
                     terminal.wait(identity, start)
@@ -467,19 +472,19 @@ def nearby_web_scenario(binary, name):
         terminal.wait(b"CHOOSE LOCATION")
         terminal.queries_allowed = False
         start = terminal.send(b"j\r")
-        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"AEROLATCH / NEARBY", start)
         terminal.wait(b"TEST123", start)
         start = terminal.send(b"\r")
-        terminal.wait(b"RADAR VIEW", start)
+        terminal.wait(b"AEROLATCH / TRACK", start)
         terminal.wait(b"TEST123", start)
         terminal.wait(b"ARN", start)
         start = terminal.send(b"w")
         terminal.wait(b"Web view: http://127.0.0.1", start)
         start = terminal.send(b"\x1b")
-        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"AEROLATCH / NEARBY", start)
         terminal.wait(b"TEST123", start)
         start = terminal.send(b"\r")
-        terminal.wait(b"RADAR VIEW", start)
+        terminal.wait(b"AEROLATCH / TRACK", start)
         terminal.wait(b"TEST123", start)
         terminal.wait(b"ARN", start)
         start = terminal.send(b"w")
@@ -496,19 +501,19 @@ def nearby_record_scenario(binary, name):
         terminal.wait(b"CHOOSE LOCATION")
         terminal.queries_allowed = False
         start = terminal.send(b"j\r")
-        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"AEROLATCH / NEARBY", start)
         terminal.wait(b"TEST123", start)
         # List r must not start recording; only nearby detail owns a track controller.
         terminal.send(b"r")
         start = terminal.send(b"\r")
-        terminal.wait(b"RADAR VIEW", start)
+        terminal.wait(b"AEROLATCH / TRACK", start)
         terminal.wait(b"TEST123", start)
         terminal.wait(b"ARN", start)
-        terminal.wait(b"Phase: descent", start)
+        terminal.wait(b"ROUGH TOUCHDOWN", start)
         start = terminal.send(b"r")
         terminal.wait(b"REC abc001.ndjson", start)
         start = terminal.send(b"\x1b")
-        terminal.wait(b"NEARBY AIRCRAFT", start)
+        terminal.wait(b"AEROLATCH / NEARBY", start)
         terminal.wait(b"TEST123", start)
         terminal.finish(marker=b"CLI_NEARBY_RECORD_OK")
         print(f"PASS foreground PTY: {name}")
@@ -519,7 +524,7 @@ def nearby_record_scenario(binary, name):
 def replay_scenario(binary, name):
     terminal = Terminal(binary, "nearby-replay", sessions=1)
     try:
-        terminal.wait(b"NEARBY AIRCRAFT")
+        terminal.wait(b"AEROLATCH / NEARBY")
         terminal.queries_allowed = False
         terminal.wait(b"REPLAY1")
         terminal.wait(b"REPLAY2")

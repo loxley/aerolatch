@@ -64,10 +64,12 @@ Ground track: ~90 ° (calculated, 30s)
 Vertical rate: ~-1000 ft/min (calculated, 1m0s)
 ```
 
-The compact dashboard uses `~144 kt`, with a `~ calc` legend. `SPD~` indicates that
-the displayed speed chart includes calculated points. Missing values and coverage
-gaps remain dots, not interpolated or zero-filled measurements. `?` lists sources,
-observation windows, counts, methods, ages, and reasons for unavailable fallbacks.
+The dashboard uses `~144 kt`. When the rendered speed sparkline includes
+calculated points, the Ground Speed label shows `SPD~ · ~ calc` in card mode or
+`GROUND SPD~` in compact rows; the detail-row sparkline remains full-width.
+Missing values and coverage gaps remain dots, not interpolated or zero-filled
+measurements. `?` lists sources, observation windows, counts, methods, ages, and
+reasons for unavailable fallbacks.
 
 ETA and approach-only arrival assessment can use calculated speed/track/vertical
 trend and expose `calculated_inputs` in their results. An approach records whether

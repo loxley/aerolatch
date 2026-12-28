@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -133,14 +132,6 @@ func nearbyCallsign(a flight.Aircraft) string {
 	return "unknown"
 }
 
-func (m nearbyModel) pageSize() int {
-	height := m.height - 12
-	if m.snapshot.Interference != nil {
-		height--
-	}
-	return max(1, height)
-}
-
 func (m nearbyModel) interferenceStatus(width int) (string, []string) {
 	a := m.snapshot.Interference
 	state, reason := a.State, a.Reason
@@ -200,163 +191,4 @@ func (m nearbyModel) interferenceStatus(width int) (string, []string) {
 		shown++
 	}
 	return summary, append(details, reason)
-}
-
-func (m nearbyModel) View() tea.View {
-	if m.width < 38 || m.height < 14 {
-		return altScreenView(bounded("AEROLATCH / NEARBY\nResize terminal to at least 38×14.\nq / Ctrl+C to quit", m.width, m.height))
-	}
-	width := min(m.width-2, 160)
-	panel := model{styles: m.styles}.panel
-	s := m.snapshot
-	state := "CONNECTING"
-	rows := m.rows()
-	if m.received {
-		state = fmt.Sprintf("%d FRESH AIRCRAFT", len(rows))
-	}
-	if s.Error != "" {
-		state = "RETRYING / NOT CURRENT"
-	}
-	if m.finished {
-		state = "STOPPED"
-	}
-	reference := "Supplied coordinate reference point"
-	if s.Location.Source == "city" {
-		reference = "City reference point — not your exact position"
-	}
-	fetched := "waiting"
-	if m.received {
-		fetched = age(&s.CheckedAt, m.now)
-	}
-	headerLines := []string{
-		clean(s.Location.Label()) + fmt.Sprintf(" · Radius: %d nm", s.RadiusNM),
-		fmt.Sprintf("%.5f, %.5f · %s", s.Location.Latitude, s.Location.Longitude, reference),
-		clean(s.Source) + " · " + state + " · fetched " + fetched,
-	}
-	var gnssDetails []string
-	if s.Interference != nil {
-		var summary string
-		summary, gnssDetails = m.interferenceStatus(width - 4)
-		headerLines = append(headerLines, summary)
-	}
-	header := panel("AEROLATCH / NEARBY AIRCRAFT", headerLines, width)
-	if m.help {
-		controls := "↑↓ / j k select · PgUp/PgDn page · Enter track · q quit"
-		if m.detailDisabled {
-			controls = "↑↓ / j k select · PgUp/PgDn page · Enter unavailable in replay · q quit"
-		}
-		help := []string{
-			controls,
-			"Esc in detail returns here; close detail help first.",
-			"Sorted by horizontal distance from the fixed search centre.",
-			"Bearing is from the centre, clockwise from true north.",
-			"Not device geolocation, slant range, or visibility prediction.",
-			"Only valid ICAO hex and fixes ≤90s old (≤5s ahead) are listed.",
-			"Retained results after errors are NOT CURRENT or selectable.",
-			"Selected aircraft is followed by hex, not its changing callsign.",
-			"Reference routes resolve in the background; not confirmed dated flights.",
-		}
-		// The bordered panel removes padding and borders from available content width.
-		if ansi.StringWidth("https://open-meteo.com · https://www.geonames.org") <= width-4 {
-			help = append(help, "https://open-meteo.com · https://www.geonames.org")
-		} else {
-			help = append(help, "https://open-meteo.com", "https://www.geonames.org")
-		}
-		if ansi.StringWidth("https://adsb.fi · https://www.adsb.lol") <= width-4 {
-			help = append(help, "https://adsb.fi · https://www.adsb.lol")
-		} else {
-			help = append(help, "https://adsb.fi", "https://www.adsb.lol")
-		}
-		if len(gnssDetails) > 0 {
-			help = slices.Insert(help, 1, gnssDetails...)
-			help = help[:min(len(help), m.height-len(headerLines)-5)]
-		}
-		body := panel("NEARBY HELP", help, width)
-		return altScreenView(bounded(header+"\n"+body+"\n? / Esc close help · q quit", m.width, m.height))
-	}
-	columns := "  CALLSIGN  TYPE    DISTANCE  BEARING    ALTITUDE    SPEED  FIX AGE"
-	if width < 72 {
-		columns = "  CALLSIGN DISTANCE BEARING ALTITUDE"
-	}
-	lines := []string{m.styles.dim.Render(columns)}
-	count := m.pageSize()
-	index := m.index(rows)
-	offset := max(0, index-count+1)
-	for i := offset; i < min(len(rows), offset+count); i++ {
-		r := rows[i]
-		marker := "  "
-		if i == index {
-			marker = "▸ "
-		}
-		altitude := measurement(r.AltitudeFeet, "ft")
-		if r.OnGround != nil && *r.OnGround {
-			altitude = "GROUND"
-		}
-		bearing := fmt.Sprintf("%s %03.0f°", r.Direction, r.BearingDegrees)
-		line := fmt.Sprintf("%s%s %s %7.1f nm %-8s %10s %8s %7s", marker, fit(nearbyCallsign(r.Aircraft), 9), fit(clean(r.Type), 5), r.DistanceNM, bearing,
-			altitude, measurement(r.GroundSpeed, "kt"), strings.TrimSuffix(age(r.PositionUpdated, m.now), " ago"))
-		if width < 72 {
-			line = fmt.Sprintf("%s%s %5.1fnm %-7s %s", marker, fit(nearbyCallsign(r.Aircraft), 8), r.DistanceNM, bearing, altitude)
-		}
-		if i == index {
-			line = m.styles.accent.Render(line)
-		}
-		lines = append(lines, line)
-	}
-	for len(lines) < count+1 {
-		line := ""
-		if len(lines) == 1 {
-			line = "Waiting for aircraft…"
-			if m.received {
-				line = "No fresh positions in radius; coverage may be incomplete."
-			}
-		}
-		lines = append(lines, line)
-	}
-	detail := "Select a row to inspect an aircraft"
-	if index >= 0 {
-		r := rows[index]
-		detail = fmt.Sprintf("Hex %s · %s · fix %s", r.Hex, clean(r.Registration), age(r.PositionUpdated, m.now))
-	}
-	status := fmt.Sprintf("%d excluded fixes · poll %s · rows %d–%d/%d", s.Excluded, m.interval, min(offset+1, len(rows)), min(offset+count, len(rows)), len(rows))
-	if m.selectionLost {
-		status = "Selected aircraft left the fresh list; use arrows to select again"
-	}
-	if s.Error != "" {
-		status = "NOT CURRENT: " + clean(s.Error)
-		if s.RetryAt != nil {
-			status += " · retry " + s.RetryAt.Format("15:04:05Z")
-		}
-	}
-	lines = append(lines, m.styles.dim.Render(detail), m.styles.warn.Render(status))
-	body := panel("AIRCRAFT / NEAREST FIRST", lines, width)
-	liveURL := clean(s.Source)
-	switch s.Source {
-	case "ADSB.fi":
-		liveURL = "https://adsb.fi"
-	case "ADSB.lol":
-		liveURL = "https://www.adsb.lol"
-	}
-	attribution := liveURL
-	if s.Location.Source == "city" {
-		attribution += " · https://open-meteo.com · https://www.geonames.org"
-		// Footer is outside the bordered panel; use its actual content width.
-		if ansi.StringWidth(attribution) > width {
-			compact := clean(s.Source) + " · https://open-meteo.com · GeoNames"
-			if ansi.StringWidth(compact) <= width {
-				attribution = compact
-			} else {
-				// Keep the mandatory Open-Meteo link complete at narrow widths.
-				attribution = "https://open-meteo.com · GeoNames"
-			}
-		}
-	}
-	keys := "↑↓ select · Enter track · ? help · q / Ctrl+C quit"
-	if m.detailDisabled {
-		keys = "↑↓ select · Enter unavailable · ? help · q / Ctrl+C quit"
-	}
-	if s.Interference != nil && ansi.StringWidth(keys) > width {
-		keys = "↑↓ select · Enter · ? help · q quit"
-	}
-	return altScreenView(bounded(header+"\n"+body+"\n"+fit(attribution, width)+"\n"+fit(keys, width), m.width, m.height))
 }
