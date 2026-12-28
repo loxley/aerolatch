@@ -39,6 +39,10 @@ type BrowseOptions struct {
 	NewDetailWeb DetailWebLauncherFactory
 	// Theme selects the TUI palette; zero means auto.
 	Theme Theme
+	// Catalog optionally injects an alternate theme catalog; nil uses built-ins.
+	Catalog *ThemeCatalog
+	// ThemePersister persists a theme chosen in the runtime picker; nil is in-memory only.
+	ThemePersister ThemePersister
 }
 
 // Browse owns one terminal/input reader for the entire navigation session.
@@ -66,7 +70,7 @@ func browse(ctx context.Context, input io.Reader, output io.Writer, initial flig
 	defer cancel()
 	requests := make(chan browserRequest, 1)
 	webCloser := newWebCloseTracker()
-	m := browserModel{nearby: newNearbyWithPalette(initial, interval, newPaletteFor(options.Theme)), initial: initial, interval: interval, generation: 1,
+	m := browserModel{nearby: newNearbyWithTheme(initial, interval, options.Theme, options.Catalog, options.ThemePersister), initial: initial, interval: interval, generation: 1,
 		newDetailRecorder: options.NewDetailRecorder, newDetailWeb: options.NewDetailWeb, webCloser: webCloser}
 	m.nearby.detailDisabled = track == nil
 	m.transition = func(req browserRequest) tea.Cmd {
@@ -285,7 +289,7 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			selected := m.nearby.selected
 			width, height := m.nearby.width, m.nearby.height
 			disabled := m.nearby.detailDisabled
-			m.nearby = newNearbyWithPalette(m.initial, m.interval, m.nearby.styles)
+			m.nearby = newNearbyWithThemeState(m.initial, m.interval, m.detail.themeState, m.detail.styles)
 			m.nearby.selected, m.nearby.width, m.nearby.height = selected, width, height
 			m.nearby.detailDisabled = disabled
 			m.detailMode = false
@@ -313,7 +317,7 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.newDetailWeb != nil {
 			web = m.newDetailWeb(selection)
 		}
-		m.detail = newModelWithPalette(nearby.InitialInspection(selection, m.initial.Source), m.interval, m.nearby.styles)
+		m.detail = newModelWithThemeState(nearby.InitialInspection(selection, m.initial.Source), m.interval, m.nearby.themeState, m.nearby.styles)
 		m.detail.canReturn = true
 		m.attachDetailWeb(web)
 		m.detail.recorder = recorder

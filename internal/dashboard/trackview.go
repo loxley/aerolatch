@@ -1542,8 +1542,8 @@ func (m model) keysLine(width int, scrolled bool, offset, total int) string {
 	type keyHint struct {
 		key, label string
 	}
-	hints := make([]keyHint, 0, 5)
-	canReturnIdx, recorderIdx, webIdx := -1, -1, -1
+	hints := make([]keyHint, 0, 6)
+	canReturnIdx, recorderIdx, webIdx, themeIdx := -1, -1, -1, -1
 	if m.canReturn {
 		canReturnIdx = len(hints)
 		hints = append(hints, keyHint{"Esc", "Nearby"})
@@ -1560,6 +1560,8 @@ func (m model) keysLine(width int, scrolled bool, offset, total int) string {
 		webIdx = len(hints)
 		hints = append(hints, keyHint{"w", "Web"})
 	}
+	themeIdx = len(hints)
+	hints = append(hints, keyHint{"T", "Theme"})
 	helpIdx := len(hints)
 	hints = append(hints, keyHint{"?", "Help"})
 	quitIdx := len(hints)
@@ -1601,7 +1603,7 @@ func (m model) keysLine(width int, scrolled bool, offset, total int) string {
 			selectedWidth += 3 + ansiWidth(rangeText)
 		}
 	}
-	for _, index := range []int{canReturnIdx, recorderIdx, webIdx} {
+	for _, index := range []int{canReturnIdx, recorderIdx, webIdx, themeIdx} {
 		include(index)
 	}
 

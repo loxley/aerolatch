@@ -21,28 +21,144 @@ func (t Theme) Name() string {
 	return t.id
 }
 
-var themeOrder = []string{
-	"auto",
-	"catppuccin-latte", "catppuccin-frappe", "catppuccin-macchiato", "catppuccin-mocha",
-	"tokyo-night", "nord", "gruvbox-dark", "gruvbox-light",
-	"solarized-dark", "solarized-light", "dracula",
+// ThemeClass describes whether a theme adapts to the terminal or is fixed.
+type ThemeClass string
+
+const (
+	ThemeClassAdaptive ThemeClass = "Adaptive"
+	ThemeClassLight    ThemeClass = "Light"
+	ThemeClassDark     ThemeClass = "Dark"
+)
+
+// ThemeSource identifies where a catalog entry came from.
+type ThemeSource string
+
+const ThemeSourceBuiltIn ThemeSource = "built-in"
+
+// ThemeEntry is immutable catalog metadata for one selectable theme.
+type ThemeEntry struct {
+	ID             string
+	Label          string
+	Classification ThemeClass
+	Palette        ThemePalette
+	Source         ThemeSource
 }
 
-// ThemeNames returns the canonical selection order, starting with auto.
-func ThemeNames() []string { return append([]string(nil), themeOrder...) }
+// ThemeCatalog is an immutable ordered theme registry. Its zero value is not
+// used directly; callers pass nil or BuiltInThemeCatalog() for the fallback.
+type ThemeCatalog struct {
+	entries []ThemeEntry
+	index   map[string]int
+}
 
-// ResolveTheme resolves a trimmed, case-insensitive theme name.
-func ResolveTheme(name string) (Theme, error) {
+func buildCatalog(entries []ThemeEntry) (*ThemeCatalog, error) {
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("theme catalog must contain at least one entry")
+	}
+	copied := make([]ThemeEntry, len(entries))
+	index := make(map[string]int, len(entries))
+	for i, entry := range entries {
+		if strings.TrimSpace(entry.ID) == "" {
+			return nil, fmt.Errorf("theme catalog entry %d has an empty ID", i)
+		}
+		if _, exists := index[entry.ID]; exists {
+			return nil, fmt.Errorf("theme catalog has duplicate ID %q", entry.ID)
+		}
+		copied[i] = entry
+		index[entry.ID] = i
+	}
+	return &ThemeCatalog{entries: copied, index: index}, nil
+}
+
+var builtInThemeCatalog = mustBuiltInThemeCatalog()
+
+func mustBuiltInThemeCatalog() *ThemeCatalog {
+	entries := []ThemeEntry{
+		{ID: "auto", Label: "Auto", Classification: ThemeClassAdaptive, Source: ThemeSourceBuiltIn},
+		{ID: "catppuccin-latte", Label: "Catppuccin Latte", Classification: ThemeClassLight, Palette: paletteDefinitions["catppuccin-latte"], Source: ThemeSourceBuiltIn},
+		{ID: "catppuccin-frappe", Label: "Catppuccin Frappé", Classification: ThemeClassDark, Palette: paletteDefinitions["catppuccin-frappe"], Source: ThemeSourceBuiltIn},
+		{ID: "catppuccin-macchiato", Label: "Catppuccin Macchiato", Classification: ThemeClassDark, Palette: paletteDefinitions["catppuccin-macchiato"], Source: ThemeSourceBuiltIn},
+		{ID: "catppuccin-mocha", Label: "Catppuccin Mocha", Classification: ThemeClassDark, Palette: paletteDefinitions["catppuccin-mocha"], Source: ThemeSourceBuiltIn},
+		{ID: "tokyo-night", Label: "Tokyo Night", Classification: ThemeClassDark, Palette: paletteDefinitions["tokyo-night"], Source: ThemeSourceBuiltIn},
+		{ID: "nord", Label: "Nord", Classification: ThemeClassDark, Palette: paletteDefinitions["nord"], Source: ThemeSourceBuiltIn},
+		{ID: "gruvbox-dark", Label: "Gruvbox Dark", Classification: ThemeClassDark, Palette: paletteDefinitions["gruvbox-dark"], Source: ThemeSourceBuiltIn},
+		{ID: "gruvbox-light", Label: "Gruvbox Light", Classification: ThemeClassLight, Palette: paletteDefinitions["gruvbox-light"], Source: ThemeSourceBuiltIn},
+		{ID: "solarized-dark", Label: "Solarized Dark", Classification: ThemeClassDark, Palette: paletteDefinitions["solarized-dark"], Source: ThemeSourceBuiltIn},
+		{ID: "solarized-light", Label: "Solarized Light", Classification: ThemeClassLight, Palette: paletteDefinitions["solarized-light"], Source: ThemeSourceBuiltIn},
+		{ID: "dracula", Label: "Dracula", Classification: ThemeClassDark, Palette: paletteDefinitions["dracula"], Source: ThemeSourceBuiltIn},
+	}
+	catalog, err := buildCatalog(entries)
+	if err != nil {
+		panic(err)
+	}
+	return catalog
+}
+
+// BuiltInThemeCatalog returns the immutable built-in theme catalog.
+func BuiltInThemeCatalog() *ThemeCatalog { return builtInThemeCatalog }
+
+// NewThemeCatalog validates and builds an optional injectable catalog.
+func NewThemeCatalog(entries []ThemeEntry) (*ThemeCatalog, error) {
+	return buildCatalog(entries)
+}
+
+func catalogOrBuiltIn(catalog *ThemeCatalog) *ThemeCatalog {
+	if catalog == nil || len(catalog.entries) == 0 {
+		return builtInThemeCatalog
+	}
+	return catalog
+}
+
+// Entries returns a defensive copy of the catalog in display order.
+func (c *ThemeCatalog) Entries() []ThemeEntry {
+	c = catalogOrBuiltIn(c)
+	return append([]ThemeEntry(nil), c.entries...)
+}
+
+// Lookup finds a catalog entry by canonical ID.
+func (c *ThemeCatalog) Lookup(id string) (ThemeEntry, bool) {
+	c = catalogOrBuiltIn(c)
+	i, ok := c.index[id]
+	if !ok {
+		return ThemeEntry{}, false
+	}
+	return c.entries[i], true
+}
+
+// Names returns canonical IDs in catalog order.
+func (c *ThemeCatalog) Names() []string {
+	c = catalogOrBuiltIn(c)
+	names := make([]string, len(c.entries))
+	for i, entry := range c.entries {
+		names[i] = entry.ID
+	}
+	return names
+}
+
+// ResolveTheme resolves a trimmed, case-insensitive name against this catalog.
+func (c *ThemeCatalog) ResolveTheme(name string) (Theme, error) {
+	c = catalogOrBuiltIn(c)
 	normalized := strings.ToLower(strings.TrimSpace(name))
 	if normalized == "" || normalized == "auto" {
-		return Theme{}, nil
-	}
-	for _, candidate := range themeOrder[1:] {
-		if candidate == normalized {
-			return Theme{id: candidate}, nil
+		if _, ok := c.Lookup("auto"); ok {
+			return Theme{}, nil
 		}
 	}
-	return Theme{}, fmt.Errorf("unknown theme %q; available themes: %s", strings.TrimSpace(name), strings.Join(themeOrder, ", "))
+	if entry, ok := c.Lookup(normalized); ok {
+		if entry.ID == "auto" {
+			return Theme{}, nil
+		}
+		return Theme{id: entry.ID}, nil
+	}
+	return Theme{}, fmt.Errorf("unknown theme %q; available themes: %s", strings.TrimSpace(name), strings.Join(c.Names(), ", "))
+}
+
+// ThemeNames returns the canonical built-in selection order, starting with auto.
+func ThemeNames() []string { return builtInThemeCatalog.Names() }
+
+// ResolveTheme resolves a trimmed, case-insensitive built-in theme name.
+func ResolveTheme(name string) (Theme, error) {
+	return builtInThemeCatalog.ResolveTheme(name)
 }
 
 // componentTone is a semantic presentation color rather than a raw palette
@@ -82,6 +198,7 @@ type palette struct {
 	border, title, accent, good, warn, bad, dim lipgloss.Style
 	brand, ink, muted, subtle, rule             lipgloss.Style
 	tokens                                      themeTokens
+	theme                                       Theme
 }
 
 func newPalette() palette {
@@ -120,28 +237,21 @@ func newPalette() palette {
 	}
 }
 
-func newPaletteFor(theme Theme) palette {
-	if theme.Name() == "auto" {
-		return newPalette()
-	}
-	def, ok := paletteDefinitions[theme.Name()]
-	if !ok {
-		return newPalette()
-	}
+func paletteFromDefinition(def ThemePalette, theme Theme) palette {
 	col := func(value string) color.Color { return lipgloss.Color(value) }
 	tokens := themeTokens{
-		canvas:          col(def.canvas),
-		surface:         col(def.surface),
-		surfaceSelected: col(def.surfaceSelected),
-		rule:            col(def.rule),
-		ink:             col(def.ink),
-		muted:           col(def.muted),
-		subtle:          col(def.subtle),
-		accent:          col(def.accent),
-		brand:           col(def.brand),
-		good:            col(def.good),
-		warn:            col(def.warn),
-		bad:             col(def.bad),
+		canvas:          col(def.Canvas),
+		surface:         col(def.Surface),
+		surfaceSelected: col(def.SurfaceSelected),
+		rule:            col(def.Rule),
+		ink:             col(def.Ink),
+		muted:           col(def.Muted),
+		subtle:          col(def.Subtle),
+		accent:          col(def.Accent),
+		brand:           col(def.Brand),
+		good:            col(def.Good),
+		warn:            col(def.Warn),
+		bad:             col(def.Bad),
 	}
 	// Explicit palettes derive structural styles from semantic tokens:
 	// border=rule, title=accent bold, dim=muted; auto styles stay unchanged.
@@ -159,7 +269,28 @@ func newPaletteFor(theme Theme) palette {
 		subtle: lipgloss.NewStyle().Foreground(tokens.subtle),
 		rule:   lipgloss.NewStyle().Foreground(tokens.rule),
 		tokens: tokens,
+		theme:  theme,
 	}
+}
+
+func newPaletteForCatalog(theme Theme, catalog *ThemeCatalog) palette {
+	c := catalogOrBuiltIn(catalog)
+	entry, ok := c.Lookup(theme.Name())
+	if !ok || entry.Classification == ThemeClassAdaptive {
+		return newPalette()
+	}
+	return paletteFromDefinition(entry.Palette, Theme{id: entry.ID})
+}
+
+func newPaletteFor(theme Theme) palette {
+	return newPaletteForCatalog(theme, nil)
+}
+
+func paletteForEntry(entry ThemeEntry) palette {
+	if entry.Classification == ThemeClassAdaptive {
+		return newPalette()
+	}
+	return paletteFromDefinition(entry.Palette, Theme{id: entry.ID})
 }
 
 func darkBackground(hint string) bool {

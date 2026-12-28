@@ -20,7 +20,8 @@ import (
 // without network access.
 func TestTrackCLITerminalHelper(t *testing.T) {
 	mode := os.Getenv("AEROLATCH_TUI_TEST")
-	if mode == "track-record" || mode == "track-interactive-record" || mode == "track-web" || mode == "track-theme" {
+	useTestThemeConfigRoot(t)
+	if mode == "track-record" || mode == "track-interactive-record" || mode == "track-web" || mode == "track-theme" || mode == "track-picker" {
 		dir := t.TempDir()
 		old, err := os.Getwd()
 		if err != nil {
@@ -71,6 +72,13 @@ func TestTrackCLITerminalHelper(t *testing.T) {
 				t.Fatal(err)
 			}
 			fmt.Fprintln(os.Stdout, "CLI_TRACK_THEME_OK")
+			return
+		}
+		if mode == "track-picker" {
+			if err := Run(context.Background(), []string{"track", "--hex", "abc001", "--tui"}, os.Stdout, os.Stderr); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintln(os.Stdout, "CLI_TRACK_PICKER_OK")
 			return
 		}
 		if mode == "track-record" {

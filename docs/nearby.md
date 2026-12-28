@@ -140,6 +140,9 @@ controls remain available, with narrow fallbacks when full URLs do not fit.
 
 - **↑↓ / j k:** select an aircraft; **Page Up/Down**, **Home/End:** navigate rows.
 - **Enter:** open the existing detailed radar dashboard using the selected hex.
+- **T:** open the shared theme picker to preview candidates live; Enter applies
+  and saves, Esc restores the theme active when opened (not available in the
+  place picker, which starts with the resolved startup theme).
 - **Esc in detail:** return to the nearby list; if help is open, close it first.
 - **? / Esc:** open/close nearby help.
 - **q / Ctrl+C:** quit from either screen and restore the terminal.
@@ -201,7 +204,16 @@ During requests the footer shows **Fetching aircraft** or a **Waiting for provid
 countdown. Reference resolution has its own status in the header/help. Esc/q/Ctrl+C
 cancel work without waiting for HTTP timeouts or cooldowns. Rendering uses a
 shared palette and never reads terminal input for colour detection: `COLORFGBG`
-provides a light/dark hint when available, with dark as the fallback.
+provides a light/dark hint when available, with dark as the fallback. Theme
+precedence is CLI `--theme` > `AEROLATCH_THEME` > saved configuration > `auto`;
+the saved preference is read only on TUI paths, and explicit CLI/environment
+overrides continue to win on later launches even after saving another theme in
+the picker. The picker shows applied and preview state separately (markers,
+labels, status line), immediate live preview, candidate swatches, and a sample
+metric preview with altitude and ground-speed sparklines where space permits;
+failed saves keep the picker open with a sanitized reason and Enter retry/Esc
+cancel. See [TUI themes](themes.md) for the config path table, persistence
+safety, and picker details.
 
 ## Swedavia airport information
 

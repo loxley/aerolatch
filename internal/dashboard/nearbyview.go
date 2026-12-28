@@ -238,19 +238,26 @@ func (m nearbyModel) nearbyAttribution(width int) string {
 }
 
 func (m nearbyModel) nearbyKeys(width int) string {
-	keys := "↑↓ select · Enter track · ? help · q / Ctrl+C quit"
+	keys := "↑↓ select · Enter track · T theme · ? help · q / Ctrl+C quit"
 	if m.detailDisabled {
-		keys = "↑↓ select · Enter unavailable · ? help · q / Ctrl+C quit"
+		keys = "↑↓ select · Enter unavailable · T theme · ? help · q / Ctrl+C quit"
 	}
 	if ansiWidth(keys) > width {
 		if m.detailDisabled {
-			keys = "↑↓ select · replay · ? help · q quit"
+			keys = "↑↓ select · replay · T theme · ? help · q quit"
 		} else {
-			keys = "↑↓ select · ? help · q quit"
+			keys = "↑↓ select · T theme · ? help · q quit"
 		}
 	}
 	if ansiWidth(keys) > width {
-		keys = "↑↓ · ? · q quit"
+		if m.detailDisabled {
+			keys = "↑↓ replay · T theme · q quit"
+		} else {
+			keys = "↑↓ · T theme · ? · q quit"
+		}
+	}
+	if ansiWidth(keys) > width {
+		keys = "↑↓ · T · ? · q"
 	}
 	return keys
 }
@@ -801,19 +808,22 @@ func (m nearbyModel) helpFooterLines(width int) []string {
 }
 
 func (m nearbyModel) helpControlsLine(width int) string {
-	full := "↑↓ / j k select · PgUp/PgDn page · Enter track · q quit"
+	full := "↑↓ / j k select · PgUp/PgDn page · Enter track · T theme · q quit"
 	candidates := []string{
-		"↑↓ select · Enter track · ? help · q quit",
-		"↑↓ select · ? help · q quit",
-		"↑↓/jk PgUp/PgDn Enter ? q quit",
-		"↑↓ select · ? help",
+		"↑↓ select · Enter track · T theme · ? help · q quit",
+		"↑↓ select · T theme · ? help · q quit",
+		"↑↓/jk PgUp/PgDn Enter T ? q quit",
+		"↑↓ select · T theme · ? help",
+		"↑↓ · T · ? · q",
 	}
 	if m.detailDisabled {
-		full = "↑↓ / j k select · PgUp/PgDn page · Enter unavailable in replay · q quit"
+		full = "↑↓ / j k select · PgUp/PgDn page · Enter unavailable in replay · T theme · q quit"
 		candidates = []string{
-			"↑↓ select · Enter unavailable in replay · q quit",
-			"Enter unavailable in replay · q quit",
+			"↑↓ select · Enter unavailable in replay · T theme · q quit",
+			"Enter unavailable in replay · T theme · q quit",
+			"Enter unavailable in replay · T theme",
 			"Enter unavailable in replay",
+			"T theme · q quit",
 		}
 	}
 	if ansiWidth(full) <= width {
@@ -844,6 +854,7 @@ func nearbyHelpDescriptions() []string {
 		"Retained results after errors are NOT CURRENT or selectable.",
 		"Selected aircraft is followed by hex, not its changing callsign.",
 		"Reference routes resolve in the background; not confirmed dated flights.",
+		"T opens the theme picker; Enter applies and saves, Esc restores.",
 	}
 }
 
@@ -965,14 +976,24 @@ func (m nearbyModel) View() tea.View {
 		index = -1
 	}
 	var lines []string
-	if m.help {
+	switch {
+	case m.themeState.picker.open:
+		lines = append(lines, header...)
+		body := renderThemePicker(&m.themeState, width, bodyHeight)
+		for len(body) < bodyHeight {
+			body = append(body, strings.Repeat(" ", width))
+		}
+		lines = append(lines, body...)
+		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: m.nearbyAttribution(width), tone: toneSubtle}))
+		lines = append(lines, pickerKeysLine(width, m.styles))
+	case m.help:
 		helpHeader := m.helpHeaderLines(width)
 		helpFooter := m.helpFooterLines(width)
 		helpBodyHeight := max(1, m.height-len(helpHeader)-len(helpFooter))
 		lines = append(lines, helpHeader...)
 		lines = append(lines, m.nearbyHelpLines(width, helpBodyHeight)...)
 		lines = append(lines, helpFooter...)
-	} else {
+	default:
 		lines = append(lines, header...)
 		lines = append(lines, m.nearbyBodyLines(width, bodyHeight, rows, index)...)
 		lines = append(lines, footer...)

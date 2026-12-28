@@ -13,7 +13,8 @@ import (
 
 // PlaceOptions controls optional place-picker presentation.
 type PlaceOptions struct {
-	Theme Theme
+	Theme   Theme
+	Catalog *ThemeCatalog
 }
 
 // ChoosePlace uses a cancellable terminal picker. JSON/nonterminal callers
@@ -24,7 +25,7 @@ func ChoosePlace(ctx context.Context, input io.Reader, output io.Writer, places 
 
 // ChoosePlaceWithOptions runs the terminal picker with optional theme selection.
 func ChoosePlaceWithOptions(ctx context.Context, input io.Reader, output io.Writer, places []flight.Location, options PlaceOptions) (*flight.Location, error) {
-	m := placeModel{places: places, width: 80, height: 24, styles: newPaletteFor(options.Theme)}
+	m := placeModel{places: places, width: 80, height: 24, styles: newPaletteForCatalog(options.Theme, options.Catalog)}
 	final, err := tea.NewProgram(m, tea.WithInput(input), tea.WithOutput(output),
 		tea.WithWindowSize(80, 24), tea.WithContext(ctx), tea.WithoutSignalHandler()).Run()
 	if ctx.Err() != nil {

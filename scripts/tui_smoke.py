@@ -5,12 +5,14 @@ import argparse
 import codecs
 import errno
 import fcntl
+import json
 import os
 import pty
 import re
 import select
 import signal
 import struct
+import tempfile
 import termios
 import time
 import unicodedata
@@ -610,6 +612,169 @@ def track_theme_scenario(binary, name):
         terminal.close()
 
 
+def write_test_config(root, theme=None, extra=None):
+    if theme is None:
+        return
+    data = {"theme": theme}
+    if extra:
+        data.update(extra)
+    with open(os.path.join(root, "config.json"), "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+
+
+def wait_config_theme(path, theme):
+    deadline = time.monotonic() + 2
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            last = data
+            if data.get("theme") == theme:
+                return data
+        except (OSError, ValueError) as error:
+            last = error
+        time.sleep(0.02)
+    raise AssertionError(f"config theme did not become {theme!r}: {last!r}")
+
+
+def track_picker_scenario(binary, name):
+    with tempfile.TemporaryDirectory(prefix="aerolatch-track-picker-") as root:
+        config_path = os.path.join(root, "config.json")
+        write_test_config(root, "nord", {"keep": "yes"})
+        terminal = Terminal(binary, "track-picker", sessions=1, test_name="TestTrackCLITerminalHelper",
+                            extra_env={"AEROLATCH_TEST_CONFIG_ROOT": root})
+        try:
+            terminal.wait(b"AEROLATCH / TRACK")
+            terminal.queries_allowed = False
+            terminal.wait(b"TEST123")
+            start = terminal.send(b"T")
+            terminal.wait(b"THEME PICKER", start)
+            terminal.wait(b"Applied: Nord", start)
+            terminal.wait(b"Preview: Nord (same)", start)
+            start = terminal.send(b"k")
+            terminal.wait(b"Preview: Tokyo Night", start)
+            screen = terminal.screen.text()
+            assert "▁" in screen and "▂" in screen, f"theme picker preview lacks sparklines: {screen!r}"
+            assert all(line.strip() != "preview" for line in screen.splitlines()), "repeated preview metric caption"
+            terminal.resize(60, 18)
+            terminal.wait(b"Enter save")
+            compact_screen = terminal.screen.text()
+            assert "Enter apply" not in compact_screen, f"compact picker key hint kept apply wording: {compact_screen!r}"
+            terminal.resize(110, 32)
+            terminal.wait(b"Enter apply & save")
+            start = terminal.send(b"\x1b")
+            terminal.wait(b"RECENT EVENTS", start)
+            with open(config_path, encoding="utf-8") as handle:
+                assert json.load(handle) == {"theme": "nord", "keep": "yes"}, "Escape wrote config"
+            start = terminal.send(b"T")
+            terminal.wait(b"THEME PICKER", start)
+            terminal.wait(b"Applied: Nord", start)
+            start = terminal.send(b"jjjjj")
+            terminal.wait(b"Preview: Dracula", start)
+            start = terminal.send(b"\r")
+            terminal.wait(b"RECENT EVENTS", start)
+            data = wait_config_theme(config_path, "dracula")
+            assert data.get("keep") == "yes", data
+            terminal.finish(marker=b"CLI_TRACK_PICKER_OK")
+            print(f"PASS foreground PTY: {name}")
+        finally:
+            terminal.close()
+
+
+def track_picker_failure_scenario(binary, name):
+    with tempfile.TemporaryDirectory(prefix="aerolatch-track-picker-fail-") as root:
+        config_path = os.path.join(root, "config.json")
+        malformed = b'{"theme":\n'
+        with open(config_path, "wb") as handle:
+            handle.write(malformed)
+        terminal = Terminal(binary, "track-picker", sessions=1, test_name="TestTrackCLITerminalHelper",
+                            extra_env={"AEROLATCH_TEST_CONFIG_ROOT": root})
+        try:
+            terminal.wait(b"AEROLATCH / TRACK")
+            terminal.queries_allowed = False
+            terminal.wait(b"TEST123")
+            start = terminal.send(b"T")
+            terminal.wait(b"THEME PICKER", start)
+            terminal.wait(b"Applied: Auto", start)
+            terminal.wait(b"Preview: Auto (same)", start)
+            start = terminal.send(b"j")
+            terminal.wait(b"Preview: Catppuccin Latte", start)
+            start = terminal.send(b"\r")
+            terminal.wait(b"read existing config:", start)
+            terminal.wait(b"invalid JSON", start)
+            terminal.wait(b"Enter retry \xc2\xb7 Esc cancel", start)
+            screen = terminal.screen.text()
+            assert "Could not save config:" in screen or "Save failed:" in screen, f"save failure lacked clear error: {screen!r}"
+            assert "Preview: Catppuccin Latte" in screen, "save failure lost preview"
+            start = terminal.send(b"\x1b")
+            terminal.wait(b"RECENT EVENTS", start)
+            with open(config_path, "rb") as handle:
+                assert handle.read() == malformed, "malformed config was overwritten"
+            assert not [name for name in os.listdir(root) if name.startswith(".config-")], "temp config leaked"
+            terminal.finish(marker=b"CLI_TRACK_PICKER_OK")
+            print(f"PASS foreground PTY: {name}")
+        finally:
+            terminal.close()
+
+
+def nearby_picker_scenario(binary, name):
+    with tempfile.TemporaryDirectory(prefix="aerolatch-nearby-picker-") as root:
+        config_path = os.path.join(root, "config.json")
+        write_test_config(root, "nord")
+        terminal = Terminal(binary, "nearby-cli-picker", cycles=1, sessions=2,
+                            extra_env={"AEROLATCH_TEST_CONFIG_ROOT": root})
+        try:
+            terminal.wait(b"CHOOSE LOCATION")
+            terminal.queries_allowed = False
+            assert re.search(rb"\x1b\[[0-9;]*48;", terminal.output), "config-resolved place picker lacked explicit canvas"
+            start = terminal.send(b"j\r")
+            terminal.wait(b"AEROLATCH / NEARBY", start)
+            terminal.wait(b"TEST123", start)
+            start = terminal.send(b"T")
+            terminal.wait(b"THEME PICKER", start)
+            terminal.wait(b"Applied: Nord", start)
+            terminal.wait(b"Preview: Nord (same)", start)
+            start = terminal.send(b"j")
+            terminal.wait(b"Preview: Gruvbox Dark", start)
+            start = terminal.send(b"\x1b")
+            terminal.wait(b"AIRCRAFT / NEAREST FIRST", start)
+            with open(config_path, encoding="utf-8") as handle:
+                assert json.load(handle) == {"theme": "nord"}, "nearby Escape wrote config"
+            start = terminal.send(b"T")
+            terminal.wait(b"THEME PICKER", start)
+            start = terminal.send(b"jjjjj")
+            terminal.wait(b"Preview: Dracula", start)
+            start = terminal.send(b"\r")
+            terminal.wait(b"AIRCRAFT / NEAREST FIRST", start)
+            wait_config_theme(config_path, "dracula")
+            terminal.finish()
+            print(f"PASS foreground PTY: {name}")
+        finally:
+            terminal.close()
+
+
+def track_picker_nocolor_scenario(binary, name):
+    with tempfile.TemporaryDirectory(prefix="aerolatch-track-picker-nocolor-") as root:
+        write_test_config(root, "nord")
+        terminal = Terminal(binary, "track-picker", sessions=1, test_name="TestTrackCLITerminalHelper",
+                            extra_env={"AEROLATCH_TEST_CONFIG_ROOT": root, "NO_COLOR": "1"})
+        try:
+            terminal.wait(b"AEROLATCH / TRACK")
+            terminal.queries_allowed = False
+            terminal.wait(b"TEST123")
+            start = terminal.send(b"T")
+            terminal.wait(b"THEME PICKER", start)
+            terminal.wait(b"Applied: Nord", start)
+            assert not re.search(rb"\x1b\[[0-9;]*(?:38|48);", terminal.output), "NO_COLOR picker leaked color SGR"
+            start = terminal.send(b"\x1b")
+            terminal.wait(b"RECENT EVENTS", start)
+            terminal.finish(marker=b"CLI_TRACK_PICKER_OK")
+            print(f"PASS foreground PTY: {name}")
+        finally:
+            terminal.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, help="compiled internal/cli test binary")
@@ -635,6 +800,10 @@ def main():
     theme_scenario(binary, "NO_COLOR explicit theme has no SGR leaks", {"AEROLATCH_THEME": "dracula", "NO_COLOR": "1"}, False)
     nearby_theme_scenario(binary, "explicit nearby CLI picker/list/detail/back canvas and resize")
     track_theme_scenario(binary, "explicit track live canvas and resize prompt")
+    track_picker_scenario(binary, "theme picker applied/preview, Escape restore, Enter persistence and config preservation")
+    track_picker_failure_scenario(binary, "theme picker save failure keeps preview/error and protects malformed config")
+    nearby_picker_scenario(binary, "nearby theme picker preview, Escape restore and Enter persistence")
+    track_picker_nocolor_scenario(binary, "NO_COLOR theme picker remains usable without color SGR")
 
 
 if __name__ == "__main__":

@@ -345,22 +345,22 @@ func TestTrackKeysFooterPrioritizesHelpAndQuitAcrossWidthsAndModes(t *testing.T)
 		expectedWide string
 	}
 	modes := []mode{
-		{name: "minimal", expectedWide: "[?] Help   [q] Quit"},
+		{name: "minimal", expectedWide: "[T] Theme   [?] Help   [q] Quit"},
 		{
 			name: "controls inactive", canReturn: true, recorder: true, web: true,
-			expectedWide: "[Esc] Nearby   [r] Record   [w] Web   [?] Help   [q] Quit",
+			expectedWide: "[Esc] Nearby   [r] Record   [w] Web   [T] Theme   [?] Help   [q] Quit",
 		},
 		{
 			name: "recording active", canReturn: true, recorder: true, active: true, web: true,
-			expectedWide: "[Esc] Nearby   [r] Stop rec   [w] Web   [?] Help   [q] Quit",
+			expectedWide: "[Esc] Nearby   [r] Stop rec   [w] Web   [T] Theme   [?] Help   [q] Quit",
 		},
 		{
 			name: "replay", canReturn: true, web: true, replay: true,
-			expectedWide: "[Esc] Nearby   [?] Help   [q] Quit",
+			expectedWide: "[Esc] Nearby   [T] Theme   [?] Help   [q] Quit",
 		},
 		{
 			name: "finished", canReturn: true, web: true, finish: true,
-			expectedWide: "[Esc] Nearby   [?] Help   [q] Quit",
+			expectedWide: "[Esc] Nearby   [T] Theme   [?] Help   [q] Quit",
 		},
 	}
 	for _, size := range []struct{ width, height int }{{38, 12}, {38, 24}, {60, 18}, {80, 24}, {120, 32}} {

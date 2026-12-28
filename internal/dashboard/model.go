@@ -42,6 +42,7 @@ type model struct {
 	web                          WebLauncher
 	webSession                   webSessionID
 	webURL                       string
+	themeState                   themeState
 }
 
 func newModel(initial flight.Snapshot, interval time.Duration) model {
@@ -50,7 +51,20 @@ func newModel(initial flight.Snapshot, interval time.Duration) model {
 
 func newModelWithPalette(initial flight.Snapshot, interval time.Duration, styles palette) model {
 	return model{snapshot: initial, interval: interval, now: time.Now().UTC(),
-		width: 80, height: 24, liveDotOn: true, styles: styles, webSession: newWebSessionID()}
+		width: 80, height: 24, liveDotOn: true, styles: styles, webSession: newWebSessionID(),
+		themeState: newThemeState(styles.theme, nil, nil)}
+}
+
+func newModelWithThemeState(initial flight.Snapshot, interval time.Duration, state themeState, styles palette) model {
+	state.picker = themePickerState{}
+	m := newModelWithPalette(initial, interval, styles)
+	m.themeState = state
+	return m
+}
+
+func newModelWithTheme(initial flight.Snapshot, interval time.Duration, theme Theme, catalog *ThemeCatalog, persister ThemePersister) model {
+	state := newThemeState(theme, catalog, persister)
+	return newModelWithThemeState(initial, interval, state, newPaletteForCatalog(state.applied, state.catalog))
 }
 
 func tick() tea.Cmd {
@@ -65,6 +79,14 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.bodyOffset = 0
 	case tea.KeyPressMsg:
+		if m.themeState.picker.open {
+			key := msg.String()
+			if key != "q" && key != "ctrl+c" {
+				m.themeState.handlePickerKey(key)
+				m.styles = m.themeState.palette()
+				return m, nil
+			}
+		}
 		switch msg.String() {
 		case "q", "ctrl+c":
 			if err := m.closeRecording(true, "Recording stopped: "); err != nil {
@@ -81,6 +103,11 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if m.webEnabled() {
 				return m, launchWebCommand(m.webSession, m.web)
 			}
+		case "T":
+			m.showHelp = false
+			m.bodyOffset = 0
+			m.themeState.openPicker()
+			m.styles = m.themeState.palette()
 		case "?":
 			m.showHelp = !m.showHelp
 			m.bodyOffset = 0
