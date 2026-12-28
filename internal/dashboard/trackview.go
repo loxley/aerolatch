@@ -333,12 +333,14 @@ func (m model) airlineLine(width int) string {
 	if s.Route != nil && strings.TrimSpace(clean(s.Route.Airline)) != "" {
 		airline = clean(s.Route.Airline)
 	}
-	if info, ok := m.matchedSwedaviaAirport(); ok {
-		if strings.TrimSpace(clean(info.flight.Airline)) != "" {
-			airline = clean(info.flight.Airline)
+	if m.state() != "STALE" {
+		if info, ok := m.matchedSwedaviaAirport(); ok {
+			if strings.TrimSpace(clean(info.flight.Airline)) != "" {
+				airline = clean(info.flight.Airline)
+			}
+		} else if r := s.AirportReport; r != nil && r.Match == "matched" && !r.Stale && r.Flight != nil && strings.TrimSpace(clean(r.Flight.Airline)) != "" {
+			airline = clean(r.Flight.Airline)
 		}
-	} else if r := s.AirportReport; r != nil && r.Match == "matched" && !r.Stale && r.Flight != nil && strings.TrimSpace(clean(r.Flight.Airline)) != "" {
-		airline = clean(r.Flight.Airline)
 	}
 	return renderInlineSpans(m.styles, width, inlineSpan{text: airline, tone: toneMuted})
 }

@@ -768,6 +768,46 @@ func TestMatchedSwedaviaAirlinePrecedence(t *testing.T) {
 	}
 }
 
+func TestStaleMatchedSwedaviaAirlineFallsBackToRoute(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*flight.Snapshot)
+		tick   bool
+	}{
+		{
+			name:   "state stale",
+			mutate: func(s *flight.Snapshot) {},
+			tick:   true,
+		},
+		{
+			name:   "report stale",
+			mutate: func(s *flight.Snapshot) { s.AirportReport.Stale = true },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := matchedSwedaviaFixture(at)
+			s.Route.Airline = "Route Air"
+			s.AirportReport.Flight.Airline = "Airport Air"
+			tc.mutate(&s)
+			m := newModel(s, 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+			m = apply(m, snapshotMsg(s))
+			if tc.tick {
+				m = apply(m, tickMsg(at.Add(100*time.Second)))
+			}
+			if got := strings.TrimSpace(ansi.Strip(m.airlineLine(78))); got != "Route Air" {
+				t.Fatalf("stale matched airline = %q, want route airline fallback", got)
+			}
+			view := ansi.Strip(m.View().Content)
+			assertViewFits(t, view, 80, 24)
+			if !containsTrimmedLine(trimmedViewLines(view), "Route Air") || strings.Contains(view, "Airport Air") {
+				t.Fatalf("stale matched view did not consistently fall back to route airline:\n%s", view)
+			}
+		})
+	}
+}
+
 func TestMatchedSwedaviaAirlineUnavailableWhenBothMissing(t *testing.T) {
 	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
 	s := matchedSwedaviaFixture(at)
@@ -1240,7 +1280,8 @@ func TestCompactSwedaviaArrivalWidthSafeFallbacks(t *testing.T) {
 	assertStateSummary := func(t *testing.T, tc arrivalState, lines []string) {
 		t.Helper()
 		inferred := tc.inferred
-		airport := "Swedavia: " + tc.airport
+		currentAirport := "Swedavia: " + tc.airport
+		airport := currentAirport
 		if tc.stale {
 			if tc.possible {
 				inferred = "Last inferred: " + tc.inferred
@@ -1270,7 +1311,7 @@ func TestCompactSwedaviaArrivalWidthSafeFallbacks(t *testing.T) {
 		}
 		if tc.stale {
 			for _, line := range lines {
-				if strings.Contains(line, "Swedavia: "+airport) && !strings.Contains(line, airport) {
+				if strings.Count(line, currentAirport) != strings.Count(line, "Last "+currentAirport) {
 					t.Fatalf("%s rendered stale airport status as current: %q", tc.name, line)
 				}
 				if strings.Contains(line, "Swedavia: ") && !strings.Contains(line, "Last Swedavia: ") {
