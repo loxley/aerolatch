@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"aerolatch/internal/flight"
 
@@ -115,6 +115,75 @@ func TestReplayPresentationStatePersistsAndSuppressesLiveWebKey(t *testing.T) {
 	checkReplayView(t, m.View().Content, true)
 }
 
+func ansiLineHasNonDefaultBackground(line string) bool {
+	style := canvasStyle{}
+	for i := 0; i < len(line); {
+		if line[i] == 0x1b {
+			if i+1 < len(line) && line[i+1] == '[' {
+				end := i + 2
+				for end < len(line) && !(line[end] >= '@' && line[end] <= '~') {
+					end++
+				}
+				if end >= len(line) {
+					break
+				}
+				switch line[end] {
+				case 'm':
+					parseCanvasSGR(line[i+2:end], &style)
+				case 'K', 'X':
+					if style.bg != "" {
+						return true
+					}
+				}
+				i = end + 1
+				continue
+			}
+			i += 2
+			continue
+		}
+		if line[i] == '\r' || (line[i] < 0x20 && line[i] != ' ') {
+			i++
+			continue
+		}
+		if style.bg != "" {
+			return true
+		}
+		_, size := utf8.DecodeRuneInString(line[i:])
+		if size == 0 {
+			size = 1
+		}
+		i += size
+	}
+	return false
+}
+
+func TestANSILineBackgroundDetection(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+		want bool
+	}{
+		{name: "foreground only", line: "\x1b[31m \x1b[0m", want: false},
+		{name: "eight color background", line: "\x1b[44m \x1b[0m", want: true},
+		{name: "bright background", line: "\x1b[104m \x1b[0m", want: true},
+		{name: "256 color background", line: "\x1b[48;5;17m \x1b[0m", want: true},
+		{name: "256 color foreground only", line: "\x1b[38;5;231m \x1b[0m", want: false},
+		{name: "truecolor background", line: "\x1b[48;2;17;18;19m \x1b[0m", want: true},
+		{name: "reset before cell", line: "\x1b[44m\x1b[0m ", want: false},
+		{name: "default background reset before cell", line: "\x1b[44m\x1b[49m ", want: false},
+		{name: "background cell before reset", line: "\x1b[44m \x1b[0m", want: true},
+		{name: "erase with background", line: "\x1b[48;5;17m\x1b[K\x1b[0m", want: true},
+		{name: "erase after reset", line: "\x1b[48;5;17m\x1b[49m\x1b[K\x1b[0m", want: false},
+		{name: "erase cells with truecolor", line: "\x1b[48;2;17;18;19m\x1b[X\x1b[0m", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ansiLineHasNonDefaultBackground(tc.line); got != tc.want {
+				t.Fatalf("ansiLineHasNonDefaultBackground(%q) = %v, want %v", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunReplayWithOptionsPaintsExplicitThemeCanvas(t *testing.T) {
 	t.Setenv("CLICOLOR_FORCE", "1")
 	at := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
@@ -148,11 +217,10 @@ func TestRunReplayWithOptionsPaintsExplicitThemeCanvas(t *testing.T) {
 	}
 	explicit := run(theme)
 	auto := run(Theme{})
-	background := regexp.MustCompile(`\x1b\[[0-9;]*(?:4[0-7]|10[0-7])m`)
 	blankBackgrounds := func(output string) int {
 		count := 0
 		for _, line := range strings.Split(output, "\n") {
-			if ansi.Strip(line) == "" && background.MatchString(line) {
+			if ansi.Strip(line) == "" && ansiLineHasNonDefaultBackground(line) {
 				count++
 			}
 		}
