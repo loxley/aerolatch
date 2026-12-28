@@ -44,6 +44,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 	tui := fs.Bool("tui", false, "interactive nearby list; Enter tracks a plane, Esc returns")
 	gnssMonitor := fs.Bool("gnss-monitor", false, "compare nearby aircraft navigation reports for possible GNSS interference (experimental)")
 	recordPath := fs.String("record", "", "write nearby snapshots to a new NDJSON recording file")
+	themeFlag := fs.String("theme", "", "TUI theme name or auto (also AEROLATCH_THEME)")
 	fs.Usage = func() {
 		fmt.Fprint(errOut, "Usage: aerolatch nearby (--city CITY [--country CODE] | --place-id ID | --lat LAT --lon LON) [options]\nDistances are measured from the selected reference point, not a detected device position.\n")
 		fs.PrintDefaults()
@@ -93,6 +94,17 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 	if *tui && (*once || *jsonOutput) {
 		return errors.New("--tui cannot be combined with --once or --json")
 	}
+	var theme dashboard.Theme
+	if set["theme"] && !*tui {
+		return errors.New("--theme requires --tui")
+	}
+	if *tui {
+		var err error
+		theme, err = resolveTUITheme(*themeFlag, set["theme"], os.Getenv("AEROLATCH_THEME"))
+		if err != nil {
+			return err
+		}
+	}
 	terminal, ok := out.(*os.File)
 	interactive := ok && term.IsTerminal(terminal.Fd()) && term.IsTerminal(os.Stdin.Fd())
 	if *tui && !interactive {
@@ -115,7 +127,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 				location = matches[0]
 			} else if interactive && !*jsonOutput {
 				var selected *flight.Location
-				selected, err = dashboard.ChoosePlace(ctx, os.Stdin, out, matches)
+				selected, err = dashboard.ChoosePlaceWithOptions(ctx, os.Stdin, out, matches, dashboard.PlaceOptions{Theme: theme})
 				if err == nil && selected == nil {
 					return nil
 				}
@@ -201,6 +213,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 			}, dashboard.BrowseOptions{
 				NewDetailRecorder: newNearbyDetailRecorderFactory(live.Name(), *interval, detailRecorders),
 				NewDetailWeb:      newNearbyDetailWebFactory(ctx, live.Name(), *interval, *timeout, detailWebs),
+				Theme:             theme,
 			})
 		return detailRecorders.finalize(runErr)
 	}

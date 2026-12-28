@@ -284,7 +284,7 @@ func (m model) help(width int) string {
 
 func (m model) View() tea.View {
 	if m.width < 38 || m.height < 12 {
-		return altScreenView(bounded("AEROLATCH / TRACK\nResize terminal to at least 38×12.\nq / Ctrl+C to quit", m.width, m.height))
+		return m.styles.themedView(bounded("AEROLATCH / TRACK\nResize terminal to at least 38×12.\nq / Ctrl+C to quit", m.width, m.height), m.width, m.height)
 	}
 	width := trackContentWidth(m.width)
 	headerLines := m.headerLines(width)
@@ -307,7 +307,7 @@ func (m model) View() tea.View {
 	for i := range rows {
 		rows[i] = " " + fit(rows[i], width)
 	}
-	return altScreenView(strings.Join(rows, "\n"))
+	return m.styles.themedView(strings.Join(rows, "\n"), m.width, m.height)
 }
 
 func age(at *time.Time, now time.Time) string {

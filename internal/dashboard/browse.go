@@ -37,6 +37,8 @@ type BrowseOptions struct {
 	NewDetailRecorder DetailRecorderFactory
 	// NewDetailWeb creates one live web launcher per detail session.
 	NewDetailWeb DetailWebLauncherFactory
+	// Theme selects the TUI palette; zero means auto.
+	Theme Theme
 }
 
 // Browse owns one terminal/input reader for the entire navigation session.
@@ -64,7 +66,7 @@ func browse(ctx context.Context, input io.Reader, output io.Writer, initial flig
 	defer cancel()
 	requests := make(chan browserRequest, 1)
 	webCloser := newWebCloseTracker()
-	m := browserModel{nearby: newNearbyModel(initial, interval), initial: initial, interval: interval, generation: 1,
+	m := browserModel{nearby: newNearbyWithPalette(initial, interval, newPaletteFor(options.Theme)), initial: initial, interval: interval, generation: 1,
 		newDetailRecorder: options.NewDetailRecorder, newDetailWeb: options.NewDetailWeb, webCloser: webCloser}
 	m.nearby.detailDisabled = track == nil
 	m.transition = func(req browserRequest) tea.Cmd {
