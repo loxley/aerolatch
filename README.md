@@ -11,7 +11,7 @@ A small Go CLI for tracking a live flight by passenger flight number, callsign,
 aircraft hex address, or registration. Uses free public APIs; live tracking
 works without an API key. An optional ADSB.lol key is sent only to ADSB.lol, and
 optional Swedavia airport schedules and reported status use a free subscription
-key. This is an independent project, not an official Flightradar24 client.
+key.
 
 ![Aerolatch terminal dashboard showing live flight tracking](aerolatch-tui.png)
 
