@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -630,6 +631,156 @@ func TestNearbyProviderLineOmitsFreshCountAndKeepsStates(t *testing.T) {
 			t.Fatalf("stopped provider/status line incorrect:\n%s", view)
 		}
 	})
+}
+
+func TestNearbyStoppedWithErrorConsistencyAcrossLayouts(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	for _, size := range []struct{ width, height int }{{120, 32}, {80, 24}, {38, 14}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			s := richNearbySnapshot(now)
+			s.Status, s.Error = "retrying", "rate limited"
+			s.RetryAt = ptr(now.Add(5 * time.Second))
+			s.LastObserved, s.Aircraft = s.Aircraft, nil
+			m := nearbyViewModel(s, size.width, size.height)
+			m = updateNearby(m, doneMsg{err: errors.New("poll stopped")})
+			if !m.finished || m.nearbyState() != "STOPPED" {
+				t.Fatalf("finished/state = %v/%q, want stopped", m.finished, m.nearbyState())
+			}
+			view := ansi.Strip(m.View().Content)
+			assertNearbyFits(t, view, size.width, size.height)
+			for _, want := range []string{
+				"■ STOPPED",
+				"ADSB.fi · STOPPED · fetched 0s ago",
+				"STOPPED · NOT CURRENT",
+				"rate limited",
+				"Retained",
+				"SAS123",
+			} {
+				if !strings.Contains(view, want) {
+					t.Errorf("stopped error view missing %q:\n%s", want, view)
+				}
+			}
+			if !strings.Contains(strings.ToLower(view), "not selectable") {
+				t.Errorf("stopped error view lost non-selectable retained wording:\n%s", view)
+			}
+			for _, forbidden := range []string{"RETRYING", "retry ", "▸"} {
+				if strings.Contains(view, forbidden) {
+					t.Errorf("stopped error view retained misleading %q:\n%s", forbidden, view)
+				}
+			}
+			entered := updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			if entered.picked != "" {
+				t.Fatal("stopped error session entered detail from retained observation")
+			}
+		})
+	}
+	t.Run("fresh snapshot then done error", func(t *testing.T) {
+		s := richNearbySnapshot(now)
+		m := nearbyViewModel(s, 80, 24)
+		m = updateNearby(m, doneMsg{err: errors.New("poll stopped")})
+		view := ansi.Strip(m.View().Content)
+		assertNearbyFits(t, view, 80, 24)
+		for _, want := range []string{"■ STOPPED", "ADSB.fi · STOPPED · fetched 0s ago", "STOPPED · NOT CURRENT", "poll stopped", "No current observations retained"} {
+			if !strings.Contains(view, want) {
+				t.Errorf("fresh-error stopped view missing %q:\n%s", want, view)
+			}
+		}
+		if strings.Contains(view, "RETRYING") || strings.Contains(view, "▸") {
+			t.Errorf("fresh-error stopped view was inconsistent:\n%s", view)
+		}
+	})
+}
+
+func TestNearbyStoppedWithoutErrorConsistencyAcrossLayouts(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	for _, size := range []struct{ width, height int }{{120, 32}, {80, 24}, {38, 14}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			s := richNearbySnapshot(now)
+			m := nearbyViewModel(s, size.width, size.height)
+			m = updateNearby(m, doneMsg{})
+			view := ansi.Strip(m.View().Content)
+			assertNearbyFits(t, view, size.width, size.height)
+			for _, want := range []string{"■ STOPPED", "ADSB.fi · STOPPED · fetched 0s ago", "STOPPED ·", "rows 1–", "/4", "▸ SAS123"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("stopped view missing %q:\n%s", want, view)
+				}
+			}
+			for _, forbidden := range []string{"RETRYING", "NOT CURRENT"} {
+				if strings.Contains(view, forbidden) {
+					t.Errorf("clean stopped view contained %q:\n%s", forbidden, view)
+				}
+			}
+			if entered := updateNearby(m, tea.KeyPressMsg{Code: tea.KeyEnter}); entered.picked != "" {
+				t.Fatal("stopped session entered detail")
+			}
+
+			empty := richNearbySnapshot(now)
+			empty.Aircraft = nil
+			m = nearbyViewModel(empty, size.width, size.height)
+			m = updateNearby(m, doneMsg{})
+			view = ansi.Strip(m.View().Content)
+			assertNearbyFits(t, view, size.width, size.height)
+			for _, want := range []string{"■ STOPPED", "ADSB.fi · STOPPED · fetched 0s ago", "STOPPED ·", "No fresh positions in radius"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("empty stopped view missing %q:\n%s", want, view)
+				}
+			}
+			if strings.Contains(view, "RETRYING") || strings.Contains(view, "Waiting for aircraft") {
+				t.Errorf("empty stopped view presented ongoing state:\n%s", view)
+			}
+		})
+	}
+}
+
+func TestNearbyNarrowProviderFallbackStatuses(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	assertProvider := func(t *testing.T, name string, m nearbyModel, wants ...string) string {
+		t.Helper()
+		source := m.nearbySourceLine(36)
+		if ansi.StringWidth(source) > 36 || strings.Contains(source, "…") {
+			t.Fatalf("%s provider line is unsafe at 36 columns: %q", name, source)
+		}
+		for _, want := range wants {
+			if !strings.Contains(source, want) {
+				t.Fatalf("%s provider line %q missing %q", name, source, want)
+			}
+		}
+		view := ansi.Strip(m.View().Content)
+		assertNearbyFits(t, view, 38, 14)
+		for _, line := range strings.Split(view, "\n") {
+			if strings.TrimSpace(line) == source {
+				if strings.Contains(line, "…") {
+					t.Fatalf("%s rendered provider line was ellipsized: %q", name, line)
+				}
+				return source
+			}
+		}
+		t.Fatalf("%s provider line %q not found in view:\n%s", name, source, view)
+		return ""
+	}
+
+	retained := richNearbySnapshot(now)
+	retained.Status, retained.Error = "retrying", "rate limited"
+	retained.RetryAt = ptr(now.Add(5 * time.Second))
+	retained.LastObserved, retained.Aircraft = retained.Aircraft, nil
+	m := nearbyViewModel(retained, 38, 14)
+	assertProvider(t, "retrying/error", m, "ADSB.fi", "NOT CURRENT", "fetched", "0s")
+	if !strings.Contains(ansi.Strip(m.View().Content), "▲ NOT CURRENT: rate limited") {
+		t.Fatalf("narrow error line lost NOT CURRENT/reason:\n%s", ansi.Strip(m.View().Content))
+	}
+	stoppedWithError := updateNearby(m, doneMsg{err: errors.New("poll stopped")})
+	assertProvider(t, "stopped error", stoppedWithError, "ADSB.fi", "STOPPED", "fetched", "0s", "ago")
+	if strings.Contains(ansi.Strip(stoppedWithError.View().Content), "RETRYING") {
+		t.Fatalf("narrow stopped error view kept RETRYING wording:\n%s", ansi.Strip(stoppedWithError.View().Content))
+	}
+
+	connecting := newNearbyModel(richNearbySnapshot(now), 10*time.Second)
+	connecting = updateNearby(connecting, tea.WindowSizeMsg{Width: 38, Height: 14})
+	assertProvider(t, "connecting", connecting, "ADSB.fi", "CONNECTING", "waiting")
+
+	stopped := nearbyViewModel(richNearbySnapshot(now), 38, 14)
+	stopped = updateNearby(stopped, doneMsg{})
+	assertProvider(t, "stopped", stopped, "ADSB.fi", "STOPPED", "fetched", "0s", "ago")
 }
 
 func TestNearbyLoadingEmptyAndRetainedStatesAcrossLayouts(t *testing.T) {

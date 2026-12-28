@@ -126,8 +126,13 @@ aircraft rows. Compact terminals keep condensed rows and a compact preview
 containing the selected identity plus altitude/GROUND, ground speed, distance,
 bearing, and fix age. The header badge shows the fresh-aircraft count; the
 provider information line keeps source, non-fresh status, and fetched age
-without repeating that count. Lists expose their visible `rows X–Y/N` range
-when scrolling or paging, updating with selection and page changes. Terminals
+without repeating that count, falling back to a compact non-fresh status plus
+fetched age at the 38-column minimum. Stopped sessions apply **STOPPED**
+consistently across the badge, provider line, list status, and retained-state
+placeholders; misleading retry countdowns are suppressed after stop while the
+error reason and **NOT CURRENT** non-selectable evidence remain visible. Lists
+expose their visible `rows X–Y/N` range when scrolling or paging, updating with
+selection and page changes. Terminals
 smaller than 38×14 show a resize prompt. Missing measurements show
 **unavailable**, and on-ground reports show **GROUND**. Help, expiry/retained
 **NOT CURRENT** warnings, GNSS evidence, attribution links, and the footer

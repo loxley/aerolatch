@@ -38,16 +38,35 @@ func (m nearbyModel) layoutKind() nearbyLayoutKind {
 }
 
 func (m nearbyModel) nearbyState() string {
-	if m.snapshot.Error != "" {
-		return "RETRYING / NOT CURRENT"
-	}
 	if m.finished {
 		return "STOPPED"
+	}
+	if m.snapshot.Error != "" {
+		return "RETRYING / NOT CURRENT"
 	}
 	if !m.received {
 		return "CONNECTING"
 	}
 	return ""
+}
+
+func compactNearbyState(state string) string {
+	if state == "RETRYING / NOT CURRENT" {
+		return "NOT CURRENT"
+	}
+	return state
+}
+
+func nearbyFitText(width int, candidates ...string) string {
+	for _, candidate := range candidates {
+		if ansiWidth(candidate) <= width {
+			return candidate
+		}
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	return ansiTruncate(candidates[len(candidates)-1], width)
 }
 
 func (m nearbyModel) nearbyBadgeSpec(rows int) statusBadgeSpec {
@@ -107,6 +126,7 @@ func (m nearbyModel) nearbySourceLine(width int) string {
 	if m.received {
 		fetched = age(&s.CheckedAt, m.now)
 	}
+	shortFetched := strings.TrimSuffix(fetched, " ago")
 	base := provider
 	if state != "" {
 		base += " · " + state
@@ -115,10 +135,22 @@ func (m nearbyModel) nearbySourceLine(width int) string {
 	if ansiWidth(full) <= width {
 		return full
 	}
-	shortFetched := strings.TrimSuffix(fetched, " ago")
 	short := base + " · " + shortFetched
 	if ansiWidth(short) <= width {
 		return short
+	}
+	if compactState := compactNearbyState(state); compactState != state {
+		compactBase := provider + " · " + compactState
+		for _, candidate := range []string{
+			compactBase + " · fetched " + fetched,
+			compactBase + " · fetched " + shortFetched,
+			compactBase + " · " + shortFetched,
+			compactBase,
+		} {
+			if ansiWidth(candidate) <= width {
+				return candidate
+			}
+		}
 	}
 	if state != "" && ansiWidth(base) <= width {
 		return base
@@ -167,9 +199,13 @@ func (m nearbyModel) nearbyHeaderLines(width int) []string {
 		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: summary, tone: toneMuted}))
 	}
 	if s.Error != "" {
-		text := "▲ NOT CURRENT: " + clean(s.Error)
-		if s.RetryAt != nil {
-			text += " · retry " + s.RetryAt.UTC().Format("15:04:05Z")
+		base := "▲ NOT CURRENT: " + clean(s.Error)
+		text := base
+		if s.RetryAt != nil && !m.finished {
+			withRetry := base + " · retry " + s.RetryAt.UTC().Format("15:04:05Z")
+			if ansiWidth(withRetry) <= width {
+				text = withRetry
+			}
 		}
 		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: text, tone: toneWarn, bold: true}))
 	}
@@ -397,31 +433,63 @@ func oneLineCapacity(areaHeight int, reserveStatus bool) int {
 }
 
 func (m nearbyModel) listStatusText(width, rowsCount, offset, capacity int) string {
+	if m.finished {
+		if m.snapshot.Error != "" {
+			return nearbyFitText(width,
+				"STOPPED · NOT CURRENT · retained observations are not selectable",
+				"STOPPED · NOT CURRENT · not selectable",
+				"STOPPED · NOT CURRENT",
+				"STOPPED",
+			)
+		}
+		if m.selectionLost {
+			return nearbyFitText(width,
+				"STOPPED · selected aircraft left the fresh list; use arrows to select again",
+				"STOPPED · selected aircraft left the list",
+				"STOPPED · selection lost",
+				"STOPPED",
+			)
+		}
+		first, last := min(offset+1, rowsCount), min(offset+capacity, rowsCount)
+		return nearbyFitText(width,
+			fmt.Sprintf("STOPPED · %d excluded fixes · rows %d–%d/%d", m.snapshot.Excluded, first, last, rowsCount),
+			fmt.Sprintf("STOPPED · rows %d–%d/%d · %d excluded", first, last, rowsCount, m.snapshot.Excluded),
+			fmt.Sprintf("STOPPED · rows %d–%d/%d", first, last, rowsCount),
+			"STOPPED",
+		)
+	}
 	if m.selectionLost {
 		return "Selected aircraft left the fresh list; use arrows to select again"
 	}
 	if m.snapshot.Error != "" {
-		return "NOT CURRENT · retained observations are not selectable"
+		return nearbyFitText(width,
+			"NOT CURRENT · retained observations are not selectable",
+			"NOT CURRENT · not selectable",
+			"NOT CURRENT",
+		)
 	}
 	first, last := min(offset+1, rowsCount), min(offset+capacity, rowsCount)
-	full := fmt.Sprintf("%d excluded fixes · poll %s · rows %d–%d/%d", m.snapshot.Excluded, m.interval, first, last, rowsCount)
-	if ansiWidth(full) <= width {
-		return full
-	}
-	short := fmt.Sprintf("rows %d–%d/%d · %d excluded · %s", first, last, rowsCount, m.snapshot.Excluded, m.interval)
-	if ansiWidth(short) <= width {
-		return short
-	}
-	return fmt.Sprintf("rows %d–%d/%d", first, last, rowsCount)
+	return nearbyFitText(width,
+		fmt.Sprintf("%d excluded fixes · poll %s · rows %d–%d/%d", m.snapshot.Excluded, m.interval, first, last, rowsCount),
+		fmt.Sprintf("rows %d–%d/%d · %d excluded · %s", first, last, rowsCount, m.snapshot.Excluded, m.interval),
+		fmt.Sprintf("rows %d–%d/%d", first, last, rowsCount),
+	)
 }
 
 func (m nearbyModel) emptyListLines(width, maxLines int) []string {
 	lines := []string{}
-	if !m.received {
-		lines = append(lines, "Waiting for aircraft…")
-	} else if m.snapshot.Error != "" {
+	switch {
+	case m.finished && m.snapshot.Error != "":
 		lines = append(lines, "No current observations retained")
-	} else {
+	case m.finished && !m.received:
+		lines = append(lines, "No observations received")
+	case m.finished:
+		lines = append(lines, "No fresh positions in radius.", "Coverage may be incomplete.")
+	case !m.received:
+		lines = append(lines, "Waiting for aircraft…")
+	case m.snapshot.Error != "":
+		lines = append(lines, "No current observations retained")
+	default:
 		lines = append(lines, "No fresh positions in radius.", "Coverage may be incomplete.")
 	}
 	if maxLines > 0 && len(lines) > maxLines {
@@ -563,6 +631,25 @@ func (m nearbyModel) previewStatsGrid(width int, r flight.NearbyAircraft, tall b
 	return lines
 }
 
+func nearbyRetainedPreviewMessages(width int, stopped, hasRows bool) []string {
+	title := "NOT CURRENT"
+	if stopped {
+		title = "STOPPED · NOT CURRENT"
+	}
+	contentWidth := surfaceContentWidth(width)
+	detail := "No current observations retained"
+	if hasRows {
+		detail = "Retained observations are not selectable"
+		if ansiWidth(detail) > contentWidth {
+			detail = "Retained rows are not selectable"
+		}
+		if ansiWidth(detail) > contentWidth {
+			detail = "Not selectable"
+		}
+	}
+	return []string{title, detail}
+}
+
 func (m nearbyModel) detailedPreviewLines(width int, rows []flight.NearbyAircraft, index int, includeRule bool) []string {
 	tall := m.detailTall()
 	lines := []string{}
@@ -570,10 +657,8 @@ func (m nearbyModel) detailedPreviewLines(width int, rows []flight.NearbyAircraf
 		lines = append(lines, renderSectionRule(m.styles, "Selected Aircraft", width))
 	}
 	if m.snapshot.Error != "" {
-		return append(lines, renderSurfaceCard(m.styles, width, tall, nearbyPlaceholderRows([]string{
-			"NOT CURRENT",
-			"Retained observations are not selectable",
-		}))...)
+		return append(lines, renderSurfaceCard(m.styles, width, tall,
+			nearbyPlaceholderRows(nearbyRetainedPreviewMessages(width, m.finished, len(rows) > 0)))...)
 	}
 	if index < 0 || index >= len(rows) {
 		messages := []string{"Select an aircraft with ↑↓ / j k"}
@@ -585,6 +670,9 @@ func (m nearbyModel) detailedPreviewLines(width int, rows []flight.NearbyAircraf
 			} else {
 				messages = []string{"No fresh positions in radius", "Coverage may be incomplete"}
 			}
+		}
+		if m.finished {
+			messages = append([]string{"STOPPED"}, messages...)
 		}
 		return append(lines, renderSurfaceCard(m.styles, width, tall, nearbyPlaceholderRows(messages))...)
 	}
@@ -612,10 +700,12 @@ func (m nearbyModel) inlinePreviewLines(width int, rows []flight.NearbyAircraft,
 
 func (m nearbyModel) compactPreviewLines(width int, rows []flight.NearbyAircraft, index int) []string {
 	if m.snapshot.Error != "" {
-		return renderSurfaceCard(m.styles, width, false, [][]inlineSpan{
-			{{text: "NOT CURRENT", tone: toneWarn, bold: true}},
-			{{text: "Retained observations are not selectable", tone: toneMuted}},
-		})
+		messages := nearbyRetainedPreviewMessages(width, m.finished, len(rows) > 0)
+		card := [][]inlineSpan{{{text: messages[0], tone: toneWarn, bold: true}}}
+		for _, message := range messages[1:] {
+			card = append(card, []inlineSpan{{text: message, tone: toneMuted}})
+		}
+		return renderSurfaceCard(m.styles, width, false, card)
 	}
 	if index < 0 || index >= len(rows) {
 		messages := []string{"Select an aircraft"}
@@ -626,6 +716,18 @@ func (m nearbyModel) compactPreviewLines(width int, rows []flight.NearbyAircraft
 				messages = []string{"Waiting for aircraft…"}
 			} else {
 				messages = []string{"No fresh positions in radius", "Coverage may be incomplete"}
+			}
+		}
+		if m.finished {
+			switch {
+			case m.selectionLost:
+				messages = []string{"STOPPED", "Selection lost"}
+			case len(rows) == 0 && !m.received:
+				messages = []string{"STOPPED", "No observations received"}
+			case len(rows) == 0:
+				messages = []string{"STOPPED", "No fresh positions in radius"}
+			default:
+				messages = []string{"STOPPED", "Select an aircraft"}
 			}
 		}
 		return renderSurfaceCard(m.styles, width, false, nearbyPlaceholderRows(messages)[:2])

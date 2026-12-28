@@ -180,9 +180,13 @@ terminals show the list inline above a condensed selected-aircraft summary
 stay visible, while compact terminals use condensed rows and a compact preview
 that still keep the same key facts readable. The header badge shows the fresh
 aircraft count; the provider line keeps source and fetched age without repeating
-that count. The list shows its visible `rows X–Y/N` range when scrolling or
-paging. **GROUND** and **unavailable** are shown honestly, and terminals smaller
-than 38×14 show a resize prompt.
+that count, using a compact status/fetched fallback at the 38-column minimum.
+Stopped sessions show **STOPPED** consistently in the badge, provider line, list
+status, and retained-state placeholders, suppress misleading retry countdowns,
+and keep the error reason plus **NOT CURRENT** non-selectable evidence. The list
+shows its visible `rows X–Y/N` range when scrolling or paging. **GROUND** and
+**unavailable** are shown honestly, and terminals smaller than 38×14 show a
+resize prompt.
 Use **↑↓ / j k** to select an aircraft, **Enter** to track it by hex, and **Esc** to
 return to a freshly polled nearby list. In the selected-aircraft detail view,
 **`r`** starts/stops an independent `<hex>.ndjson` track recording in the current
