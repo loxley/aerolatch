@@ -68,61 +68,123 @@ type liveSSEBlock struct {
 	Comments []string
 }
 
-func readLiveSSEBlock(reader *bufio.Reader, timeout time.Duration) (liveSSEBlock, error) {
-	type result struct {
-		block liveSSEBlock
-		err   error
+type liveSSEBlockResult struct {
+	block liveSSEBlock
+	err   error
+}
+
+type liveSSEStream struct {
+	reader      *bufio.Reader
+	blocks      chan liveSSEBlockResult
+	stop        chan struct{}
+	done        chan struct{}
+	closeOnce   sync.Once
+	terminalErr error
+}
+
+var errLiveSSEStreamClosed = errors.New("live SSE stream closed")
+
+func newLiveSSEStream(reader *bufio.Reader) *liveSSEStream {
+	stream := &liveSSEStream{
+		reader: reader,
+		blocks: make(chan liveSSEBlockResult, 1),
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
 	}
-	channel := make(chan result, 1)
-	go func() {
-		block := liveSSEBlock{}
-		for {
-			line, err := reader.ReadString('\n')
-			if err != nil && len(line) == 0 {
-				channel <- result{block: block, err: err}
-				return
-			}
-			line = strings.TrimRight(line, "\r\n")
-			if line == "" {
-				if block.Event != "" || block.Data != "" || block.Retry != "" || len(block.Comments) > 0 {
-					channel <- result{block: block, err: nil}
-					return
-				}
-				if err != nil {
-					channel <- result{block: block, err: err}
-					return
-				}
-				continue
-			}
-			switch {
-			case strings.HasPrefix(line, ":"):
-				block.Comments = append(block.Comments, strings.TrimSpace(strings.TrimPrefix(line, ":")))
-			case strings.HasPrefix(line, "retry:"):
-				block.Retry = strings.TrimSpace(strings.TrimPrefix(line, "retry:"))
-			case strings.HasPrefix(line, "event:"):
-				block.Event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			case strings.HasPrefix(line, "data:"):
-				value := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
-				if block.Data != "" {
-					block.Data += "\n"
-				}
-				block.Data += value
-			}
-			if err != nil {
-				channel <- result{block: block, err: err}
-				return
-			}
+	go stream.pump()
+	return stream
+}
+
+func (s *liveSSEStream) pump() {
+	defer close(s.done)
+	for {
+		select {
+		case <-s.stop:
+			s.terminalErr = errLiveSSEStreamClosed
+			return
+		default:
 		}
-	}()
+		block, err := readLiveSSEBlockSync(s.reader)
+		if err != nil {
+			s.terminalErr = err
+		}
+		select {
+		case s.blocks <- liveSSEBlockResult{block: block, err: err}:
+		case <-s.stop:
+			s.terminalErr = errLiveSSEStreamClosed
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (s *liveSSEStream) next(timeout time.Duration) (liveSSEBlock, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
-	case value := <-channel:
-		return value.block, value.err
-	case <-time.After(timeout):
+	case result := <-s.blocks:
+		return result.block, result.err
+	case <-s.done:
+		select {
+		case result := <-s.blocks:
+			return result.block, result.err
+		default:
+			return liveSSEBlock{}, s.terminalErr
+		}
+	case <-timer.C:
 		return liveSSEBlock{}, errors.New("timed out reading SSE block")
 	}
 }
 
-func openLiveSSE(t *testing.T, baseURL string) (*http.Response, *bufio.Reader, func()) {
+func (s *liveSSEStream) Close() {
+	s.closeOnce.Do(func() { close(s.stop) })
+	<-s.done
+}
+
+func readLiveSSEBlockSync(reader *bufio.Reader) (liveSSEBlock, error) {
+	block := liveSSEBlock{}
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil && len(line) == 0 {
+			return block, err
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if block.Event != "" || block.Data != "" || block.Retry != "" || len(block.Comments) > 0 {
+				return block, nil
+			}
+			if err != nil {
+				return block, err
+			}
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, ":"):
+			block.Comments = append(block.Comments, strings.TrimSpace(strings.TrimPrefix(line, ":")))
+		case strings.HasPrefix(line, "retry:"):
+			block.Retry = strings.TrimSpace(strings.TrimPrefix(line, "retry:"))
+		case strings.HasPrefix(line, "event:"):
+			block.Event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			value := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
+			if block.Data != "" {
+				block.Data += "\n"
+			}
+			block.Data += value
+		}
+		if err != nil {
+			return block, err
+		}
+	}
+}
+
+func readLiveSSEBlock(stream *liveSSEStream, timeout time.Duration) (liveSSEBlock, error) {
+	return stream.next(timeout)
+}
+
+func openLiveSSE(t *testing.T, baseURL string) (*http.Response, *liveSSEStream, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(baseURL, "/")+"/events", nil)
@@ -140,14 +202,16 @@ func openLiveSSE(t *testing.T, baseURL string) (*http.Response, *bufio.Reader, f
 		cancel()
 		t.Fatalf("SSE status = %d, want 200", response.StatusCode)
 	}
+	stream := newLiveSSEStream(bufio.NewReader(response.Body))
 	cleanup := func() {
 		cancel()
 		response.Body.Close()
+		stream.Close()
 	}
-	return response, bufio.NewReader(response.Body), cleanup
+	return response, stream, cleanup
 }
 
-func readLiveStateEvent(t *testing.T, reader *bufio.Reader) liveState {
+func readLiveStateEvent(t *testing.T, reader *liveSSEStream) liveState {
 	t.Helper()
 	block, err := readLiveSSEBlock(reader, 3*time.Second)
 	if err != nil {
@@ -163,7 +227,7 @@ func readLiveStateEvent(t *testing.T, reader *bufio.Reader) liveState {
 	return state
 }
 
-func readLiveUpdateEvent(t *testing.T, reader *bufio.Reader) liveUpdate {
+func readLiveUpdateEvent(t *testing.T, reader *liveSSEStream) liveUpdate {
 	t.Helper()
 	block, err := readLiveSSEBlock(reader, 3*time.Second)
 	if err != nil {
@@ -238,6 +302,75 @@ func serveLiveDirect(server *LiveServer, method, host, path string) *httptest.Re
 	recorder := httptest.NewRecorder()
 	server.serveHTTP(recorder, request)
 	return recorder
+}
+
+type liveSSETrackedBlockingReader struct {
+	started chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	active  int
+	max     int
+	reads   int
+}
+
+func (r *liveSSETrackedBlockingReader) Read([]byte) (int, error) {
+	r.mu.Lock()
+	r.active++
+	r.reads++
+	if r.active > r.max {
+		r.max = r.active
+	}
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.active--
+		r.mu.Unlock()
+	}()
+	select {
+	case r.started <- struct{}{}:
+	default:
+	}
+	<-r.release
+	return 0, io.EOF
+}
+
+func (r *liveSSETrackedBlockingReader) snapshot() (active, max, reads int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active, r.max, r.reads
+}
+
+func TestLiveSSEStreamTimeoutsDoNotSpawnConcurrentReadersAndCloseJoinsPump(t *testing.T) {
+	tracked := &liveSSETrackedBlockingReader{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	stream := newLiveSSEStream(bufio.NewReader(tracked))
+	select {
+	case <-tracked.started:
+	case <-time.After(time.Second):
+		t.Fatal("live SSE pump did not start reading")
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		block, err := readLiveSSEBlock(stream, 20*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("timeout %d: block = %+v, err = %v", attempt, block, err)
+		}
+	}
+	active, maxActive, reads := tracked.snapshot()
+	if maxActive != 1 || reads != 1 || active != 1 {
+		t.Fatalf("timeouts spawned concurrent readers: active=%d max=%d reads=%d", active, maxActive, reads)
+	}
+	close(tracked.release)
+	stream.Close()
+	select {
+	case <-stream.done:
+	default:
+		t.Fatal("stream pump was not joined on close")
+	}
+	if active, _, _ := tracked.snapshot(); active != 0 {
+		t.Fatalf("reader still active after close: %d", active)
+	}
 }
 
 func TestLiveServerURLTokenRoutingAssetsAndHeaders(t *testing.T) {
@@ -676,7 +809,8 @@ func TestLiveServerSSEEvictionResyncWhenClientBlocked(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("SSE handler did not exit after cancellation")
 	}
-	reader := bufio.NewReader(bytes.NewReader(writer.bytesCopy()))
+	reader := newLiveSSEStream(bufio.NewReader(bytes.NewReader(writer.bytesCopy())))
+	defer reader.Close()
 	initialBlock, err := readLiveSSEBlock(reader, time.Second)
 	if err != nil || initialBlock.Event != "state" {
 		t.Fatalf("initial block = %+v err=%v", initialBlock, err)

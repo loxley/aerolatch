@@ -11,10 +11,20 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+// PlaceOptions controls optional place-picker presentation.
+type PlaceOptions struct {
+	Theme Theme
+}
+
 // ChoosePlace uses a cancellable terminal picker. JSON/nonterminal callers
 // instead receive candidate IDs from the CLI and never consume stdin.
 func ChoosePlace(ctx context.Context, input io.Reader, output io.Writer, places []flight.Location) (*flight.Location, error) {
-	m := placeModel{places: places, width: 80, height: 24}
+	return ChoosePlaceWithOptions(ctx, input, output, places, PlaceOptions{})
+}
+
+// ChoosePlaceWithOptions runs the terminal picker with optional theme selection.
+func ChoosePlaceWithOptions(ctx context.Context, input io.Reader, output io.Writer, places []flight.Location, options PlaceOptions) (*flight.Location, error) {
+	m := placeModel{places: places, width: 80, height: 24, styles: newPaletteFor(options.Theme)}
 	final, err := tea.NewProgram(m, tea.WithInput(input), tea.WithOutput(output),
 		tea.WithWindowSize(80, 24), tea.WithContext(ctx), tea.WithoutSignalHandler()).Run()
 	if ctx.Err() != nil {
@@ -35,6 +45,7 @@ type placeModel struct {
 	index         int
 	width, height int
 	chosen        bool
+	styles        palette
 }
 
 func (m placeModel) Init() tea.Cmd { return nil }
@@ -74,5 +85,5 @@ func (m placeModel) View() tea.View {
 		lines = append(lines, fmt.Sprintf("%s%s · %.5f, %.5f · ID %d", marker, clean(p.Label()), p.Latitude, p.Longitude, p.ID))
 	}
 	lines = append(lines, "", "↑↓ / j k select · Enter choose · Esc / q quit")
-	return altScreenView(bounded(strings.Join(lines, "\n"), m.width, m.height))
+	return m.styles.themedView(bounded(strings.Join(lines, "\n"), m.width, m.height), m.width, m.height)
 }

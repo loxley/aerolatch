@@ -201,7 +201,7 @@ class Screen:
 
 
 class Terminal:
-    def __init__(self, binary, mode, cycles=1, returns=True, sessions=2, test_name="TestNearbyCLITerminalHelper"):
+    def __init__(self, binary, mode, cycles=1, returns=True, sessions=2, test_name="TestNearbyCLITerminalHelper", extra_env=None):
         self.output = bytearray()
         self.answered_query_ends = set()
         self.queries_allowed = True
@@ -225,12 +225,15 @@ class Terminal:
             if slave > 2:
                 os.close(slave)
             os.tcsetpgrp(0, os.getpgrp())
-            os.execve(binary, [binary, "-test.run=^" + test_name + "$", "-test.v"], {
+            env = {
                 "TERM": "xterm-256color",
                 "AEROLATCH_TUI_TEST": mode,
                 "AEROLATCH_TUI_CYCLES": str(cycles),
                 "AEROLATCH_TUI_RETURN": "1" if returns else "0",
-            })
+            }
+            if extra_env:
+                env.update(extra_env)
+            os.execve(binary, [binary, "-test.run=^" + test_name + "$", "-test.v"], env)
         os.close(slave)
 
     def update_screen(self):
@@ -306,6 +309,13 @@ class Terminal:
         self.screen_before_send[offset] = self.screen.text()
         os.write(self.master, keys)
         return offset
+
+    def resize(self, cols, rows):
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        os.kill(self.pid, signal.SIGWINCH)
+        self.screen = Screen(rows, cols)
+        self.screen_bytes = len(self.output)
+        self.displayed_screens = []
 
     def ever_displayed(self, token):
         needle = token.decode()
@@ -536,6 +546,70 @@ def replay_scenario(binary, name):
         terminal.close()
 
 
+def theme_scenario(binary, name, extra_env, expect_canvas, quit_key=b"q"):
+    terminal = Terminal(binary, "nearby-replay", sessions=1, extra_env=extra_env)
+    try:
+        terminal.wait(b"AEROLATCH / NEARBY")
+        terminal.queries_allowed = False
+        terminal.wait(b"REPLAY1")
+        if expect_canvas:
+            assert re.search(rb"\x1b\[[0-9;]*48;", terminal.output), "explicit theme did not emit canvas background"
+        else:
+            assert not re.search(rb"\x1b\[[0-9;]*(?:38|48);", terminal.output), "NO_COLOR output leaked color/background SGR"
+        terminal.finish(keys=quit_key)
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
+def nearby_theme_scenario(binary, name):
+    terminal = Terminal(binary, "nearby-cli-theme", cycles=1, sessions=2, extra_env={"COLORFGBG": "0;15"})
+    try:
+        terminal.wait(b"CHOOSE LOCATION")
+        terminal.queries_allowed = False
+        assert re.search(rb"\x1b\[[0-9;]*48;", terminal.output), "place picker lacked explicit canvas"
+        start = terminal.send(b"j\r")
+        terminal.wait(b"AEROLATCH / NEARBY", start)
+        terminal.wait(b"TEST123", start)
+        assert re.search(rb"\x1b\[[0-9;]*48;", terminal.output[start:]), "nearby list lacked explicit canvas"
+        start = terminal.send(b"\r")
+        terminal.wait(b"AEROLATCH / TRACK", start)
+        terminal.wait(b"TEST123", start)
+        terminal.wait(b"ARN", start)
+        assert re.search(rb"\x1b\[[0-9;]*48;", terminal.output[start:]), "detail lacked explicit canvas"
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"AEROLATCH / NEARBY", start)
+        terminal.wait(b"TEST123", start)
+        assert re.search(rb"\x1b\[[0-9;]*48;", terminal.output[start:]), "returned nearby lacked explicit canvas"
+        terminal.resize(30, 12)
+        terminal.wait(b"Resize terminal to at least 38")
+        terminal.resize(110, 32)
+        terminal.wait(b"AEROLATCH / NEARBY")
+        terminal.wait(b"TEST123")
+        terminal.finish()
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
+def track_theme_scenario(binary, name):
+    terminal = Terminal(binary, "track-theme", sessions=1, test_name="TestTrackCLITerminalHelper", extra_env={"COLORFGBG": "0;15"})
+    try:
+        terminal.wait(b"AEROLATCH / TRACK")
+        terminal.queries_allowed = False
+        terminal.wait(b"TEST123")
+        assert re.search(rb"\x1b\[[0-9;]*48;", terminal.output), "track live lacked explicit canvas"
+        terminal.resize(30, 12)
+        terminal.wait(b"Resize terminal to at least 38")
+        terminal.resize(110, 32)
+        terminal.wait(b"AEROLATCH / TRACK")
+        terminal.wait(b"TEST123")
+        terminal.finish(marker=b"CLI_TRACK_THEME_OK")
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, help="compiled internal/cli test binary")
@@ -556,6 +630,11 @@ def main():
     track_interactive_record_scenario(binary, "track TUI r records, stops, and rejects overwrite")
     track_web_scenario(binary, "track TUI w launches live web view and closes server on quit")
     track_replay_scenario(binary, "recorded track replay renders final frame and exits without network access")
+    theme_scenario(binary, "explicit dracula nearby replay canvas", {"AEROLATCH_THEME": "dracula"}, True)
+    theme_scenario(binary, "explicit nord theme Ctrl+C restores terminal", {"AEROLATCH_THEME": "nord"}, True, quit_key=b"\x03")
+    theme_scenario(binary, "NO_COLOR explicit theme has no SGR leaks", {"AEROLATCH_THEME": "dracula", "NO_COLOR": "1"}, False)
+    nearby_theme_scenario(binary, "explicit nearby CLI picker/list/detail/back canvas and resize")
+    track_theme_scenario(binary, "explicit track live canvas and resize prompt")
 
 
 if __name__ == "__main__":

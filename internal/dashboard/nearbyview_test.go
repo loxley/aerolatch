@@ -559,6 +559,10 @@ func TestNearbyRichTerminalHelper(t *testing.T) {
 	if os.Getenv("AEROLATCH_TUI_TEST") != "nearby-rich" {
 		t.Skip("PTY screenshot helper")
 	}
+	theme, err := ResolveTheme(os.Getenv("AEROLATCH_THEME"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	scan := func(ctx context.Context, emit func(flight.NearbySnapshot) error) error {
@@ -577,7 +581,7 @@ func TestNearbyRichTerminalHelper(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	if err := Browse(ctx, os.Stdin, os.Stdout, richNearbySnapshot(time.Now().UTC()), 10*time.Second, scan, track); err != nil {
+	if err := BrowseWithOptions(ctx, os.Stdin, os.Stdout, richNearbySnapshot(time.Now().UTC()), 10*time.Second, scan, track, BrowseOptions{Theme: theme}); err != nil {
 		t.Fatal(err)
 	}
 	fmt.Fprintln(os.Stdout, "NEARBY_RICH_OK")

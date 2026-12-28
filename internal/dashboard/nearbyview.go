@@ -953,7 +953,7 @@ func (m nearbyModel) nearbyBodyLines(width, bodyHeight int, rows []flight.Nearby
 
 func (m nearbyModel) View() tea.View {
 	if m.width < 38 || m.height < 14 {
-		return altScreenView(bounded("AEROLATCH / NEARBY\nResize terminal to at least 38×14.\nq / Ctrl+C quit", m.width, m.height))
+		return m.styles.themedView(bounded("AEROLATCH / NEARBY\nResize terminal to at least 38×14.\nq / Ctrl+C quit", m.width, m.height), m.width, m.height)
 	}
 	width := nearbyContentWidth(m.width)
 	header := m.nearbyHeaderLines(width)
@@ -977,5 +977,5 @@ func (m nearbyModel) View() tea.View {
 		lines = append(lines, m.nearbyBodyLines(width, bodyHeight, rows, index)...)
 		lines = append(lines, footer...)
 	}
-	return altScreenView(renderNearbyScreen(lines, width, m.height))
+	return m.styles.themedView(renderNearbyScreen(lines, width, m.height), m.width, m.height)
 }

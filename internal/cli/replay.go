@@ -32,6 +32,7 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 	basemap := fs.String("basemap", "", "optional basemap for tracked-flight HTML export: openfreemap (requires --html; default offline)")
 	gnssMonitor := fs.Bool("gnss-monitor", false, "recompute the experimental navigation-degradation monitor")
 	speed := fs.Float64("speed", 1, "TUI playback speed multiplier; 1 is real time")
+	themeFlag := fs.String("theme", "", "TUI theme name or auto (also AEROLATCH_THEME)")
 	fs.Usage = func() {
 		fmt.Fprint(errOut, "Usage: aerolatch replay FILE [--plain|--json|--tui|--summary|--html OUTPUT] [--basemap openfreemap] [--gnss-monitor] [--speed N]\nReplays a nearby or tracked-flight recording without network access.\n")
 		fs.PrintDefaults()
@@ -54,6 +55,7 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 	htmlSet := false
 	basemapSet := false
 	speedSet := false
+	themeSet := false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "html":
@@ -62,6 +64,8 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 			basemapSet = true
 		case "speed":
 			speedSet = true
+		case "theme":
+			themeSet = true
 		}
 	})
 	modes := 0
@@ -90,7 +94,16 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 	if speedSet && !*tui {
 		return errors.New("--speed is only valid with --tui")
 	}
+	if themeSet && !*tui {
+		return errors.New("--theme requires --tui")
+	}
+	var theme dashboard.Theme
 	if *tui {
+		var err error
+		theme, err = resolveTUITheme(*themeFlag, themeSet, os.Getenv("AEROLATCH_THEME"))
+		if err != nil {
+			return err
+		}
 		terminal, ok := out.(*os.File)
 		if !ok || !term.IsTerminal(terminal.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
 			return errors.New("--tui requires interactive terminal input and output")
@@ -116,7 +129,7 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 		case *summary:
 			err = replaySummary(reader, out)
 		case *tui:
-			err = replayTUI(ctx, reader, out, *speed, *gnssMonitor)
+			err = replayTUI(ctx, reader, out, *speed, *gnssMonitor, theme)
 		case *jsonOutput:
 			err = replayJSON(reader, out, *gnssMonitor)
 		default:
@@ -141,7 +154,7 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 		case *summary:
 			err = replayTrackSummary(reader, out)
 		case *tui:
-			err = replayTrackTUI(ctx, reader, out, *speed)
+			err = replayTrackTUI(ctx, reader, out, *speed, theme)
 		case *jsonOutput:
 			err = replayTrackJSON(reader, out)
 		default:
@@ -315,7 +328,7 @@ func replayTrackSummary(reader *recording.TrackReader, out io.Writer) error {
 	return nil
 }
 
-func replayTrackTUI(ctx context.Context, reader *recording.TrackReader, out io.Writer, speed float64) error {
+func replayTrackTUI(ctx context.Context, reader *recording.TrackReader, out io.Writer, speed float64, theme dashboard.Theme) error {
 	if !validSpeed(speed) {
 		return errors.New("--speed must be a finite number greater than zero")
 	}
@@ -354,10 +367,10 @@ func replayTrackTUI(ctx context.Context, reader *recording.TrackReader, out io.W
 			}
 		}
 	}
-	return dashboard.RunReplay(ctx, os.Stdin, out, initial, reader.Interval(), scan)
+	return dashboard.RunReplayWithOptions(ctx, os.Stdin, out, initial, reader.Interval(), scan, dashboard.ReplayOptions{Theme: theme})
 }
 
-func replayTUI(ctx context.Context, reader *recording.Reader, out io.Writer, speed float64, monitorEnabled bool) error {
+func replayTUI(ctx context.Context, reader *recording.Reader, out io.Writer, speed float64, monitorEnabled bool, theme dashboard.Theme) error {
 	first, err := reader.Next()
 	if err != nil {
 		return err
@@ -407,7 +420,7 @@ func replayTUI(ctx context.Context, reader *recording.Reader, out io.Writer, spe
 			}
 		}
 	}
-	return dashboard.Browse(ctx, os.Stdin, out, initial, interval, scan, nil)
+	return dashboard.BrowseWithOptions(ctx, os.Stdin, out, initial, interval, scan, nil, dashboard.BrowseOptions{Theme: theme})
 }
 
 func waitReplay(ctx context.Context, delay time.Duration) error {

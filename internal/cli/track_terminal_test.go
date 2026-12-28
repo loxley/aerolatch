@@ -20,7 +20,7 @@ import (
 // without network access.
 func TestTrackCLITerminalHelper(t *testing.T) {
 	mode := os.Getenv("AEROLATCH_TUI_TEST")
-	if mode == "track-record" || mode == "track-interactive-record" || mode == "track-web" {
+	if mode == "track-record" || mode == "track-interactive-record" || mode == "track-web" || mode == "track-theme" {
 		dir := t.TempDir()
 		old, err := os.Getwd()
 		if err != nil {
@@ -64,6 +64,13 @@ func TestTrackCLITerminalHelper(t *testing.T) {
 				t.Fatal("live web server still accepted connections after TUI exit")
 			}
 			fmt.Fprintln(os.Stdout, "CLI_TRACK_WEB_OK")
+			return
+		}
+		if mode == "track-theme" {
+			if err := Run(context.Background(), []string{"track", "--hex", "abc001", "--tui", "--theme", "dracula"}, os.Stdout, os.Stderr); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintln(os.Stdout, "CLI_TRACK_THEME_OK")
 			return
 		}
 		if mode == "track-record" {

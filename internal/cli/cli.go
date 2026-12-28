@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"aerolatch/internal/dashboard"
 	"aerolatch/internal/flight"
 	"aerolatch/internal/provider"
 	"aerolatch/internal/recording"
@@ -117,6 +118,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	dateFlag := fs.String("date", "", "dated Swedavia flight selection, YYYY-MM-DD in Swedish airport local time")
 	swedaviaFlag := fs.String("swedavia", "auto", "airport enrichment: auto or off (requires SWEDAVIA_API_KEY)")
 	recordPath := fs.String("record", "", "write tracked snapshots to a new NDJSON recording file")
+	themeFlag := fs.String("theme", "", "TUI theme name or auto (also AEROLATCH_THEME)")
 	fs.Usage = func() {
 		fmt.Fprint(errOut, usage+"\nOptions:\n")
 		fs.PrintDefaults()
@@ -193,6 +195,17 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	}
 	if resolveFlight && !identifier.MatchString(query) {
 		return errors.New("flight number or callsign must contain 2–8 letters and digits (spaces are ignored)")
+	}
+	var theme dashboard.Theme
+	if set["theme"] && !*tui {
+		return errors.New("--theme requires --tui")
+	}
+	if *tui {
+		var err error
+		theme, err = resolveTUITheme(*themeFlag, set["theme"], os.Getenv("AEROLATCH_THEME"))
+		if err != nil {
+			return err
+		}
 	}
 	if *swedaviaFlag != "auto" && *swedaviaFlag != "off" {
 		return errors.New("--swedavia must be auto or off")
@@ -347,7 +360,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		track := func(ctx context.Context, emit func(flight.Snapshot) error) error {
 			return tracker.Run(ctx, live, options, trackTUIWebEmit(record, webController.Publish, emit))
 		}
-		return runTrackTUIWithWeb(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, webController, track)
+		return runTrackTUIWithWebTheme(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, webController, track, theme)
 	}
 	var emit func(flight.Snapshot) error
 	if *jsonOutput {
@@ -357,6 +370,19 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		emit = func(s flight.Snapshot) error { return render(out, s) }
 	}
 	return tracker.Run(ctx, live, options, recordEmit(emit))
+}
+
+func resolveTUITheme(flagValue string, flagSet bool, envValue string) (dashboard.Theme, error) {
+	if flagSet {
+		if strings.TrimSpace(flagValue) == "" {
+			return dashboard.Theme{}, errors.New("--theme requires a theme name or auto")
+		}
+		return dashboard.ResolveTheme(flagValue)
+	}
+	if strings.TrimSpace(envValue) == "" {
+		return dashboard.Theme{}, nil
+	}
+	return dashboard.ResolveTheme(envValue)
 }
 
 func normalize(value string) string {

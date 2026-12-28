@@ -2645,15 +2645,17 @@ func TestDashboardTerminalHelper(t *testing.T) {
 	if mode == "cancel" {
 		go func() { time.Sleep(400 * time.Millisecond); cancel() }()
 	}
-	options := RunOptions{}
+	theme, err := ResolveTheme(os.Getenv("AEROLATCH_THEME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := RunOptions{Theme: theme}
 	if mode == "modern" || mode == "modern-swedavia" || mode == "modern-long" ||
 		mode == "modern-long-calculated" || mode == "modern-swedavia-estimated" || mode == "modern-swedavia-airline" {
-		options = RunOptions{
-			Recorder: &fakeRecorder{status: RecorderStatus{Filename: "NSZ4366.ndjson"}},
-			Web:      &fakeWebLauncher{url: "http://127.0.0.1:4321/s/screenshot-preview/"},
-		}
+		options.Recorder = &fakeRecorder{status: RecorderStatus{Filename: "NSZ4366.ndjson"}}
+		options.Web = &fakeWebLauncher{url: "http://127.0.0.1:4321/s/screenshot-preview/"}
 	}
-	err := RunWithOptions(ctx, os.Stdin, os.Stdout, flight.Snapshot{Query: "NSZ4366", Callsign: "NSZ4366", Source: "ADSB.fi"}, 30*time.Second,
+	err = RunWithOptions(ctx, os.Stdin, os.Stdout, flight.Snapshot{Query: "NSZ4366", Callsign: "NSZ4366", Source: "ADSB.fi"}, 30*time.Second,
 		func(ctx context.Context, emit func(flight.Snapshot) error) error {
 			frames := []flight.Snapshot{fixture(time.Now().UTC())}
 			if mode == "calculated" {

@@ -22,6 +22,14 @@ type RunOptions struct {
 	Recorder Recorder
 	// Web enables the w loopback live browser view key when non-nil.
 	Web WebLauncher
+	// Theme selects the TUI palette; zero means auto.
+	Theme Theme
+}
+
+// ReplayOptions controls replay presentation options.
+type ReplayOptions struct {
+	// Theme selects the TUI palette; zero means auto.
+	Theme Theme
 }
 
 // Run owns the terminal and joins the tracker before returning. Backpressure
@@ -39,20 +47,25 @@ func RunWithRecorder(ctx context.Context, input io.Reader, output io.Writer, ini
 // RunWithOptions runs a live tracked-flight dashboard with optional recording
 // and live browser-view launcher hooks.
 func RunWithOptions(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner, options RunOptions) error {
-	return run(ctx, input, output, initial, interval, track, false, options.Recorder, options.Web)
+	return run(ctx, input, output, initial, interval, track, false, options.Recorder, options.Web, options.Theme)
 }
 
 // RunReplay runs a finite recorded snapshot stream and exits cleanly after the
 // final snapshot has been rendered and the runner returns. The final view is
 // still flushed by the renderer during shutdown.
 func RunReplay(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner) error {
-	return run(ctx, input, output, initial, interval, track, true, nil, nil)
+	return RunReplayWithOptions(ctx, input, output, initial, interval, track, ReplayOptions{})
 }
 
-func run(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner, quitWhenDone bool, recorder Recorder, web WebLauncher) error {
+// RunReplayWithOptions runs a finite replay dashboard with optional presentation settings.
+func RunReplayWithOptions(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner, options ReplayOptions) error {
+	return run(ctx, input, output, initial, interval, track, true, nil, nil, options.Theme)
+}
+
+func run(ctx context.Context, input io.Reader, output io.Writer, initial flight.Snapshot, interval time.Duration, track Runner, quitWhenDone bool, recorder Recorder, web WebLauncher, theme Theme) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	m := newModel(initial, interval)
+	m := newModelWithPalette(initial, interval, newPaletteFor(theme))
 	m.quitOnDone = quitWhenDone
 	// Replay is the only finite run mode and must never present as LIVE.
 	m.replay = quitWhenDone

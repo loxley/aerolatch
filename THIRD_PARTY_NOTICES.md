@@ -42,6 +42,35 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## TUI Theme Palette Attribution
+
+Aerolatch's optional explicit TUI themes embed only palette color values derived
+from the following community palettes; no upstream code or assets are bundled.
+The MIT License text above applies to these palette values. Some tokens are
+contrast-adjusted from official roles; the per-theme sources and derived tokens
+are documented in [docs/themes.md](docs/themes.md). Aerolatch is not affiliated
+with or endorsed by these projects.
+
+- Catppuccin (Latte, Frappé, Macchiato, Mocha) — Copyright (c) 2021 Catppuccin.
+  Palette data: https://github.com/catppuccin/palette (commit
+  `07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd`); canonical project:
+  https://github.com/catppuccin/catppuccin.
+- Tokyo Night — Copyright (c) 2018-present Enkia. Source:
+  https://github.com/tokyo-night/tokyo-night-vscode-theme (moved from the
+  `enkia` organization; commit `7c0f11eaef322f293621ca7befe462214b7ea468`).
+- Nord — Copyright (c) 2016-present Sven Greb. Source:
+  https://github.com/nordtheme/nord (commit
+  `1cef71605416a222e57225b544540ce0fcec18d4`).
+- Gruvbox — MIT/X11 per its README; author morhetz; no standalone LICENSE file
+  in the consulted repository. Source: https://github.com/morhetz/gruvbox
+  (commit `ef8864bb42bf244f0295d1c5a403b27e3d139695`).
+- Solarized — Copyright (c) 2011 Ethan Schoonover. Source:
+  https://github.com/altercation/solarized (commit
+  `62f656a02f93c5190a8753159e34b385588d5ff3`).
+- Dracula — Copyright (c) 2023 Dracula Theme. Source:
+  https://github.com/dracula/dracula-theme (commit
+  `f7dd2bb6a8a35637a398e8a8a3a0bab5174aa18d`).
+
 ## BSD 3-Clause License
 
 The following components are distributed under the BSD 3-Clause License:

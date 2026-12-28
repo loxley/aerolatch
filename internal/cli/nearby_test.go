@@ -297,8 +297,9 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		return
 	}
 	webMode := mode == "nearby-cli-web"
+	themeMode := mode == "nearby-cli-theme"
 	swedavia := mode == "nearby-cli-swedavia" || mode == "nearby-cli-swedavia-slow" || mode == "nearby-cli-swedavia-off"
-	if mode != "nearby-cli" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && mode != "nearby-cli-record" && !swedavia && !webMode {
+	if mode != "nearby-cli" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && mode != "nearby-cli-record" && !themeMode && !swedavia && !webMode {
 		t.Skip("PTY CLI smoke helper")
 	}
 	recordDir := ""
@@ -413,6 +414,9 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		}
 	}
 	args := []string{"nearby", "--city", "Cambridge", "--tui"}
+	if themeMode {
+		args = append(args, "--theme", "dracula")
+	}
 	if mode == "nearby-cli-swedavia-off" {
 		args = append(args, "--swedavia", "off")
 	}
@@ -445,7 +449,7 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 	if webMode {
 		expectedDetails = 2
 	}
-	exactRoute := mode == "nearby-cli" || mode == "nearby-cli-record" || webMode
+	exactRoute := mode == "nearby-cli" || mode == "nearby-cli-record" || webMode || themeMode
 	if counts["search"] != 1 || counts["area"] != wantAreas || counts["hex"] != expectedDetails || counts["route"] > expectedDetails || (exactRoute && counts["route"] != expectedDetails) {
 		t.Fatalf("incorrect location or navigation requests: %v", requests)
 	}
