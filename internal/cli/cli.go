@@ -197,13 +197,14 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		return errors.New("flight number or callsign must contain 2–8 letters and digits (spaces are ignored)")
 	}
 	var theme dashboard.Theme
+	var themeCatalog *dashboard.ThemeCatalog
 	var themePersister dashboard.ThemePersister
 	if set["theme"] && !*tui {
 		return errors.New("--theme requires --tui")
 	}
 	if *tui {
 		var err error
-		theme, themePersister, err = resolveCLITheme(*themeFlag, set["theme"])
+		theme, themeCatalog, themePersister, err = resolveCLIThemeWithDiagnostics(*themeFlag, set["theme"], errOut)
 		if err != nil {
 			return err
 		}
@@ -361,7 +362,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		track := func(ctx context.Context, emit func(flight.Snapshot) error) error {
 			return tracker.Run(ctx, live, options, trackTUIWebEmit(record, webController.Publish, emit))
 		}
-		return runTrackTUIWithWebTheme(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, webController, track, theme, themePersister)
+		return runTrackTUIWithWebTheme(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, webController, track, theme, themeCatalog, themePersister)
 	}
 	var emit func(flight.Snapshot) error
 	if *jsonOutput {

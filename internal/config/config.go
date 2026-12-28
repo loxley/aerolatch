@@ -71,6 +71,16 @@ func (s *Store) Path() string {
 	return s.path
 }
 
+// ThemesDir returns the custom-theme directory under the same application
+// config root as config.json, or an empty string for a nil or empty Store.
+// It does not create or inspect the directory.
+func (s *Store) ThemesDir() string {
+	if s == nil || s.path == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(s.path), "themes")
+}
+
 func decodeObject(data []byte) (map[string]json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' {

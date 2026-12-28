@@ -3,9 +3,12 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -348,5 +351,317 @@ func TestCLINonTUICommandsDoNotAccessThemeConfig(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("non-TUI paths constructed config store %d times", calls)
+	}
+}
+
+const cliHarborNightTheme = `{
+  "name": "Harbor Night",
+  "extends": "tokyo-night",
+  "colors": {
+    "accent": "#94E2D5",
+    "brand": "#89B4FA"
+  }
+}`
+
+const cliPaperLightTheme = `{
+  "name": "Paper Light",
+  "colors": {
+    "canvas": "#FDF6E3",
+    "surface": "#EEE8D5",
+    "surfaceSelected": "#D3CBB8",
+    "rule": "#93A1A1",
+    "ink": "#073642",
+    "muted": "#546A70",
+    "subtle": "#657B83",
+    "accent": "#11696E",
+    "brand": "#0B56ED",
+    "good": "#606E00",
+    "warn": "#826300",
+    "bad": "#C92522"
+  }
+}`
+
+func writeCLIThemeFile(t *testing.T, root, name, content string) string {
+	t.Helper()
+	dir := filepath.Join(root, "themes")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func writeCLIConfig(t *testing.T, root string, content []byte) string {
+	t.Helper()
+	path := config.NewAt(root).Path()
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestResolveCLIThemeCustomCatalogDiagnosticsAndPersistence(t *testing.T) {
+	root := t.TempDir()
+	withThemeConfigRoot(t, root)
+	writeCLIThemeFile(t, root, "harbor-night.json", cliHarborNightTheme)
+	writeCLIThemeFile(t, root, "paper-light.json", cliPaperLightTheme)
+	writeCLIThemeFile(t, root, "broken.json", `{"name":"Broken"}`)
+	configPath := writeCLIConfig(t, root, []byte(`{"theme":"harbor-night","keep":"yes"}`))
+	t.Setenv("AEROLATCH_THEME", "")
+
+	var errOut bytes.Buffer
+	theme, catalog, persister, err := resolveCLIThemeWithDiagnostics("", false, &errOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if theme.Name() != "harbor-night" {
+		t.Fatalf("saved custom theme = %q", theme.Name())
+	}
+	if catalog == nil {
+		t.Fatal("nil custom catalog")
+	}
+	for _, id := range []string{"harbor-night", "paper-light"} {
+		entry, ok := catalog.Lookup(id)
+		if !ok || entry.Source != "custom" {
+			t.Fatalf("catalog custom %q = %+v, ok=%v", id, entry, ok)
+		}
+	}
+	if _, ok := catalog.Lookup("broken"); ok {
+		t.Fatal("invalid custom theme loaded")
+	}
+	warnings := errOut.String()
+	if !strings.Contains(warnings, "theme: warning:") || !strings.Contains(warnings, `theme "broken.json"`) || !strings.Contains(warnings, "missing required tokens:") {
+		t.Fatalf("diagnostics output = %q", warnings)
+	}
+	if strings.Contains(warnings, "harbor-night.json") || strings.Contains(warnings, "paper-light.json") {
+		t.Fatalf("valid theme produced warning: %q", warnings)
+	}
+	if persister == nil {
+		t.Fatal("nil persister")
+	}
+	if err := persister.SaveTheme("paper-light"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	if document["theme"] != "paper-light" || document["keep"] != "yes" {
+		t.Fatalf("saved config = %s", data)
+	}
+	theme, _, _, err = resolveCLIThemeWithDiagnostics("", false, io.Discard)
+	if err != nil || theme.Name() != "paper-light" {
+		t.Fatalf("saved replacement = %q, %v", theme.Name(), err)
+	}
+	theme, _, _, err = resolveCLIThemeWithDiagnostics("harbor-night", true, io.Discard)
+	if err != nil || theme.Name() != "harbor-night" {
+		t.Fatalf("explicit custom flag = %q, %v", theme.Name(), err)
+	}
+	t.Setenv("AEROLATCH_THEME", "paper-light")
+	theme, _, _, err = resolveCLIThemeWithDiagnostics("", false, io.Discard)
+	if err != nil || theme.Name() != "paper-light" {
+		t.Fatalf("explicit custom env = %q, %v", theme.Name(), err)
+	}
+	t.Setenv("AEROLATCH_THEME", "")
+}
+
+func TestResolveCLIThemeInvalidCustomDiagnostics(t *testing.T) {
+	root := t.TempDir()
+	withThemeConfigRoot(t, root)
+	writeCLIThemeFile(t, root, "broken.json", `{"name":"Broken"}`)
+	writeCLIThemeFile(t, root, "harbor-night.json", cliHarborNightTheme)
+	writeCLIConfig(t, root, []byte(`{"theme":"broken","keep":"yes"}`))
+	t.Setenv("AEROLATCH_THEME", "")
+
+	for _, tc := range []struct {
+		name    string
+		flag    string
+		flagSet bool
+		env     string
+	}{
+		{name: "flag", flag: "broken", flagSet: true},
+		{name: "environment", env: " BROKEN "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AEROLATCH_THEME", tc.env)
+			var errOut bytes.Buffer
+			_, _, _, err := resolveCLIThemeWithDiagnostics(tc.flag, tc.flagSet, &errOut)
+			if err == nil {
+				t.Fatal("explicit invalid custom theme succeeded")
+			}
+			for _, want := range []string{"broken", `theme "broken.json"`, "missing required tokens:"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error missing %q: %v", want, err)
+				}
+			}
+			if !strings.Contains(errOut.String(), `theme "broken.json"`) {
+				t.Fatalf("startup warning missing diagnostic: %q", errOut.String())
+			}
+		})
+	}
+	t.Setenv("AEROLATCH_THEME", "")
+	var errOut bytes.Buffer
+	theme, _, _, err := resolveCLIThemeWithDiagnostics("", false, &errOut)
+	if err != nil || theme.Name() != "auto" {
+		t.Fatalf("saved invalid custom fallback = %q, %v", theme.Name(), err)
+	}
+	if !strings.Contains(errOut.String(), `theme "broken.json"`) {
+		t.Fatalf("saved invalid warning missing: %q", errOut.String())
+	}
+	// Unknown names still report the merged available catalog.
+	_, _, _, err = resolveCLIThemeWithDiagnostics("nope", true, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "harbor-night") || !strings.Contains(err.Error(), "catppuccin-mocha") || strings.Contains(err.Error(), "broken") {
+		t.Fatalf("unknown theme error = %v", err)
+	}
+}
+
+func TestResolveCLIThemeRemovalFallbackAndReplacement(t *testing.T) {
+	const configFixture = `{"theme":"harbor-night","keep":"yes","unknown":{"nested":true}}`
+
+	assertSavedConfig := func(t *testing.T, path, wantTheme string) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var document map[string]any
+		if err := json.Unmarshal(data, &document); err != nil {
+			t.Fatal(err)
+		}
+		if document["theme"] != wantTheme || document["keep"] != "yes" {
+			t.Fatalf("saved config = %s", data)
+		}
+		if !reflect.DeepEqual(document["unknown"], map[string]any{"nested": true}) {
+			t.Fatalf("unknown settings changed: %#v", document["unknown"])
+		}
+	}
+
+	t.Run("clean removal", func(t *testing.T) {
+		root := t.TempDir()
+		withThemeConfigRoot(t, root)
+		themePath := writeCLIThemeFile(t, root, "harbor-night.json", cliHarborNightTheme)
+		configPath := writeCLIConfig(t, root, []byte(configFixture))
+		t.Setenv("AEROLATCH_THEME", "")
+
+		theme, _, _, err := resolveCLIThemeWithDiagnostics("", false, io.Discard)
+		if err != nil || theme.Name() != "harbor-night" {
+			t.Fatalf("initial custom resolution = %q, %v", theme.Name(), err)
+		}
+		if err := os.Remove(themePath); err != nil {
+			t.Fatal(err)
+		}
+		theme, _, persister, err := resolveCLIThemeWithDiagnostics("", false, io.Discard)
+		if err != nil || theme.Name() != "auto" {
+			t.Fatalf("removed custom fallback = %q, %v", theme.Name(), err)
+		}
+		if _, err := os.Stat(themePath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("theme file recreated after removal: %v", err)
+		}
+		if err := persister.SaveTheme("nord"); err != nil {
+			t.Fatal(err)
+		}
+		assertSavedConfig(t, configPath, "nord")
+		if _, err := os.Stat(themePath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("saving config recreated theme file: %v", err)
+		}
+		entries, err := os.ReadDir(filepath.Join(root, "themes"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("themes directory entry created after removal: %v", entries)
+		}
+		theme, _, _, err = resolveCLIThemeWithDiagnostics("", false, io.Discard)
+		if err != nil || theme.Name() != "nord" {
+			t.Fatalf("saved replacement resolution = %q, %v", theme.Name(), err)
+		}
+	})
+
+	t.Run("invalidated file warning", func(t *testing.T) {
+		root := t.TempDir()
+		withThemeConfigRoot(t, root)
+		writeCLIThemeFile(t, root, "harbor-night.json", cliHarborNightTheme)
+		configPath := writeCLIConfig(t, root, []byte(configFixture))
+		t.Setenv("AEROLATCH_THEME", "")
+		if theme, _, _, err := resolveCLIThemeWithDiagnostics("", false, io.Discard); err != nil || theme.Name() != "harbor-night" {
+			t.Fatalf("initial custom resolution = %q, %v", theme.Name(), err)
+		}
+		invalid := []byte(`{"name":"Harbor Night","extends":"tokyo-night","colors":{}}`)
+		themePath := filepath.Join(root, "themes", "harbor-night.json")
+		if err := os.WriteFile(themePath, invalid, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var errOut bytes.Buffer
+		theme, _, persister, err := resolveCLIThemeWithDiagnostics("", false, &errOut)
+		if err != nil || theme.Name() != "auto" {
+			t.Fatalf("invalid custom fallback = %q, %v", theme.Name(), err)
+		}
+		if !strings.Contains(errOut.String(), `theme "harbor-night.json"`) || !strings.Contains(errOut.String(), "extends requires non-empty color overrides") {
+			t.Fatalf("invalid custom warning = %q", errOut.String())
+		}
+		after, err := os.ReadFile(themePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(after, invalid) {
+			t.Fatalf("invalid theme file modified: %q", after)
+		}
+		if err := persister.SaveTheme("solarized-light"); err != nil {
+			t.Fatal(err)
+		}
+		assertSavedConfig(t, configPath, "solarized-light")
+		after, err = os.ReadFile(themePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(after, invalid) {
+			t.Fatalf("saving config modified invalid theme file: %q", after)
+		}
+		entries, err := os.ReadDir(filepath.Join(root, "themes"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "harbor-night.json" {
+			t.Fatalf("theme files changed after save: %v", entries)
+		}
+		errOut.Reset()
+		theme, _, _, err = resolveCLIThemeWithDiagnostics("", false, &errOut)
+		if err != nil || theme.Name() != "solarized-light" {
+			t.Fatalf("saved replacement after invalid file = %q, %v", theme.Name(), err)
+		}
+		if !strings.Contains(errOut.String(), `theme "harbor-night.json"`) {
+			t.Fatalf("restart warning missing for invalid theme: %q", errOut.String())
+		}
+	})
+}
+
+func TestCLINonTUICommandsDoNotReadCustomThemes(t *testing.T) {
+	root := t.TempDir()
+	withThemeConfigRoot(t, root)
+	writeCLIThemeFile(t, root, "broken.json", `{"name":"Broken"}`)
+	configPath := writeCLIConfig(t, root, []byte(`{"theme":"nord","keep":"yes"}`))
+	before, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AEROLATCH_THEME", "broken")
+	var out, errOut bytes.Buffer
+	err = Run(context.Background(), []string{"track", "!", "--once"}, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "flight number") {
+		t.Fatalf("non-TUI validation error = %v", err)
+	}
+	if strings.Contains(errOut.String(), "theme: warning:") || strings.Contains(errOut.String(), "broken.json") {
+		t.Fatalf("non-TUI path read custom themes: %q", errOut.String())
+	}
+	after, readErr := os.ReadFile(configPath)
+	if readErr != nil || !bytes.Equal(after, before) {
+		t.Fatalf("non-TUI path changed config: %q, %v", after, readErr)
 	}
 }

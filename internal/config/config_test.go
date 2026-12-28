@@ -36,9 +36,26 @@ func TestStorePathResolution(t *testing.T) {
 	if got := (*Store)(nil).Path(); got != "" {
 		t.Fatalf("nil Store path = %q", got)
 	}
+	if got := (*Store)(nil).ThemesDir(); got != "" {
+		t.Fatalf("nil Store themes dir = %q", got)
+	}
+	if got := (&Store{}).ThemesDir(); got != "" {
+		t.Fatalf("empty Store themes dir = %q", got)
+	}
 	root := "/tmp/example-root"
 	if got, want := NewAt(root).Path(), filepath.Join(root, "config.json"); got != want {
 		t.Fatalf("NewAt path = %q, want %q", got, want)
+	}
+	if got, want := NewAt(root).ThemesDir(), filepath.Join(root, "themes"); got != want {
+		t.Fatalf("NewAt themes dir = %q, want %q", got, want)
+	}
+	tempRoot := filepath.Join(t.TempDir(), "root")
+	tempStore := NewAt(tempRoot)
+	if got, want := tempStore.ThemesDir(), filepath.Join(tempRoot, "themes"); got != want {
+		t.Fatalf("temp themes dir = %q, want %q", got, want)
+	}
+	if _, err := os.Stat(tempStore.ThemesDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ThemesDir created directory: %v", err)
 	}
 	userDir, err := os.UserConfigDir()
 	if err != nil {
@@ -50,6 +67,9 @@ func TestStorePathResolution(t *testing.T) {
 	}
 	if got, want := store.Path(), filepath.Join(userDir, "aerolatch", "config.json"); got != want {
 		t.Fatalf("New path = %q, want %q", got, want)
+	}
+	if got, want := store.ThemesDir(), filepath.Join(userDir, "aerolatch", "themes"); got != want {
+		t.Fatalf("New themes dir = %q, want %q", got, want)
 	}
 }
 

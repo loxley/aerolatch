@@ -775,6 +775,108 @@ def track_picker_nocolor_scenario(binary, name):
             terminal.close()
 
 
+CUSTOM_HARBOR_NIGHT_THEME = {
+    "name": "Harbor Night",
+    "extends": "tokyo-night",
+    "colors": {"accent": "#94E2D5", "brand": "#89B4FA"},
+}
+
+CUSTOM_PAPER_LIGHT_THEME = {
+    "name": "Paper Light",
+    "colors": {
+        "canvas": "#FDF6E3",
+        "surface": "#EEE8D5",
+        "surfaceSelected": "#D3CBB8",
+        "rule": "#93A1A1",
+        "ink": "#073642",
+        "muted": "#546A70",
+        "subtle": "#657B83",
+        "accent": "#11696E",
+        "brand": "#0B56ED",
+        "good": "#606E00",
+        "warn": "#826300",
+        "bad": "#C92522",
+    },
+}
+
+
+def write_test_theme(root, name, data):
+    theme_dir = os.path.join(root, "themes")
+    os.makedirs(theme_dir, exist_ok=True)
+    with open(os.path.join(theme_dir, name + ".json"), "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+
+
+def track_custom_theme_scenario(binary, name):
+    with tempfile.TemporaryDirectory(prefix="aerolatch-custom-theme-") as root:
+        config_path = os.path.join(root, "config.json")
+        write_test_config(root, "nord", {"keep": "yes", "unknown": {"nested": True}})
+        write_test_theme(root, "harbor-night", CUSTOM_HARBOR_NIGHT_THEME)
+        write_test_theme(root, "paper-light", CUSTOM_PAPER_LIGHT_THEME)
+        env = {"AEROLATCH_TEST_CONFIG_ROOT": root, "COLORTERM": "truecolor"}
+        expected_config = {"theme": "nord", "keep": "yes", "unknown": {"nested": True}}
+        terminal = Terminal(binary, "track-picker", sessions=1, test_name="TestTrackCLITerminalHelper", extra_env=env)
+        try:
+            terminal.wait(b"AEROLATCH / TRACK")
+            terminal.queries_allowed = False
+            terminal.wait(b"TEST123")
+            start = terminal.send(b"T")
+            terminal.wait(b"THEME PICKER", start)
+            terminal.wait(b"Applied: Nord", start)
+            terminal.wait(b"Preview: Nord (same)", start)
+            terminal.wait(b"Harbor Night", start)
+            terminal.wait(b"Paper Light", start)
+            start = terminal.send(b"jjjjjj")
+            terminal.wait(b"Preview: Harbor Night", start)
+            screen = terminal.screen.text()
+            assert "Applied: Nord" in screen and "Preview: Harbor Night" in screen, screen
+            assert b"48;2;26;27;38" in terminal.output[start:], "inherited custom canvas was not previewed"
+            assert b"148;226;213" in terminal.output[start:], "inherited custom accent was not previewed"
+            start = terminal.send(b"j")
+            terminal.wait(b"Preview: Paper Light", start)
+            screen = terminal.screen.text()
+            assert "Applied: Nord" in screen and "Preview: Paper Light" in screen, screen
+            assert b"48;2;253;246;227" in terminal.output[start:], "standalone custom canvas was not previewed"
+            start = terminal.send(b"\x1b")
+            terminal.wait(b"RECENT EVENTS", start)
+            assert b"48;2;46;52;64" in terminal.output[start:], "Escape did not restore applied Nord canvas"
+            with open(config_path, encoding="utf-8") as handle:
+                assert json.load(handle) == expected_config, "Escape wrote config"
+            start = terminal.send(b"T")
+            terminal.wait(b"THEME PICKER", start)
+            terminal.wait(b"Applied: Nord", start)
+            start = terminal.send(b"jjjjjjj")
+            terminal.wait(b"Preview: Paper Light", start)
+            start = terminal.send(b"\r")
+            terminal.wait(b"RECENT EVENTS", start)
+            data = wait_config_theme(config_path, "paper-light")
+            assert data == {"theme": "paper-light", "keep": "yes", "unknown": {"nested": True}}, data
+            assert b"48;2;253;246;227" in terminal.output[start:], "standalone custom canvas not active after Enter"
+            terminal.finish(marker=b"CLI_TRACK_PICKER_OK")
+            print(f"PASS foreground PTY: {name} (persist)")
+        finally:
+            terminal.close()
+
+        restarted = Terminal(binary, "track-picker", sessions=1, test_name="TestTrackCLITerminalHelper", extra_env=env)
+        try:
+            restarted.wait(b"AEROLATCH / TRACK")
+            restarted.queries_allowed = False
+            restarted.wait(b"TEST123")
+            assert b"48;2;253;246;227" in restarted.output, "restart did not resolve saved standalone custom theme"
+            start = restarted.send(b"T")
+            restarted.wait(b"THEME PICKER", start)
+            restarted.wait(b"Applied: Paper Light", start)
+            restarted.wait(b"Preview: Paper Light (same)", start)
+            restarted.wait(b"Harbor Night", start)
+            restarted.wait(b"Paper Light", start)
+            start = restarted.send(b"\x1b")
+            restarted.wait(b"RECENT EVENTS", start)
+            restarted.finish(marker=b"CLI_TRACK_PICKER_OK")
+            print(f"PASS foreground PTY: {name} (restart)")
+        finally:
+            restarted.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, help="compiled internal/cli test binary")
@@ -804,6 +906,7 @@ def main():
     track_picker_failure_scenario(binary, "theme picker save failure keeps preview/error and protects malformed config")
     nearby_picker_scenario(binary, "nearby theme picker preview, Escape restore and Enter persistence")
     track_picker_nocolor_scenario(binary, "NO_COLOR theme picker remains usable without color SGR")
+    track_custom_theme_scenario(binary, "custom inherited/standalone themes preview, Escape restore, persistence and restart")
 
 
 if __name__ == "__main__":
