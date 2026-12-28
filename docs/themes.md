@@ -57,8 +57,10 @@ AEROLATCH_THEME=tokyo-night ./aerolatch nearby --city Stockholm --country SE --t
 
 When omitted, the flag and environment fall back to the saved theme and then to
 `auto`. Explicit CLI or environment overrides retain precedence on later launches
-even after saving a different theme in the runtime picker; remove the override or
-set `--theme auto` (or `AEROLATCH_THEME=auto`) to use the saved value directly.
+even after saving a different theme in the runtime picker. Remove the override
+(or unset `AEROLATCH_THEME`) to fall back to the saved preference; explicitly
+setting `--theme auto` or `AEROLATCH_THEME=auto` is still an override and forces
+`auto`.
 
 ## Configuration and persistence
 

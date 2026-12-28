@@ -225,6 +225,53 @@ func TestResolveCLIThemeUsesTempConfigAndPersister(t *testing.T) {
 	}
 }
 
+func TestResolveCLIThemeExplicitAutoOverridesSavedConfig(t *testing.T) {
+	root := t.TempDir()
+	withThemeConfigRoot(t, root)
+	store := config.NewAt(root)
+	saved := []byte(`{"theme":"solarized-light","keep":true}`)
+	if err := os.WriteFile(store.Path(), saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertSavedConfigUnchanged := func() {
+		t.Helper()
+		data, err := os.ReadFile(store.Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(data, saved) {
+			t.Fatalf("saved config changed: %q, want %q", data, saved)
+		}
+	}
+
+	t.Setenv("AEROLATCH_THEME", "")
+	theme, _, err := resolveCLITheme("", false)
+	if err != nil || theme.Name() != "solarized-light" {
+		t.Fatalf("saved config theme = %q, %v", theme.Name(), err)
+	}
+	assertSavedConfigUnchanged()
+
+	theme, _, err = resolveCLITheme("auto", true)
+	if err != nil || theme.Name() != "auto" {
+		t.Fatalf("explicit --theme auto = %q, %v", theme.Name(), err)
+	}
+	assertSavedConfigUnchanged()
+
+	t.Setenv("AEROLATCH_THEME", "auto")
+	theme, _, err = resolveCLITheme("", false)
+	if err != nil || theme.Name() != "auto" {
+		t.Fatalf("explicit AEROLATCH_THEME=auto = %q, %v", theme.Name(), err)
+	}
+	assertSavedConfigUnchanged()
+
+	t.Setenv("AEROLATCH_THEME", "")
+	theme, _, err = resolveCLITheme("", false)
+	if err != nil || theme.Name() != "solarized-light" {
+		t.Fatalf("saved config after explicit auto = %q, %v", theme.Name(), err)
+	}
+	assertSavedConfigUnchanged()
+}
+
 func TestResolveCLIThemeMalformedConfigFallsBackAndRefusesSave(t *testing.T) {
 	root := t.TempDir()
 	withThemeConfigRoot(t, root)

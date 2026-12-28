@@ -388,8 +388,12 @@ func TestThemePickerTrackPreviewApplyCancelAndBlockedKeys(t *testing.T) {
 	if got := m.themeState.previewTheme().Name(); got != "gruvbox-light" {
 		t.Fatalf("failed save changed preview: %q", got)
 	}
-	view = ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "Could not save config: permission denied") || !strings.Contains(view, "Enter retry") || strings.Contains(view, "\x1b[31m") {
+	rawView := m.View().Content
+	if strings.Contains(rawView, "\x1b[31m") {
+		t.Fatalf("save failure error leaked injected escape sequence:\n%q", rawView)
+	}
+	view = ansi.Strip(rawView)
+	if !strings.Contains(view, "Could not save config: permission denied") || !strings.Contains(view, "Enter retry") {
 		t.Fatalf("save failure error not clear/sanitized:\n%s", view)
 	}
 	persister.err = nil
