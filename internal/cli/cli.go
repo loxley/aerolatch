@@ -197,12 +197,13 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		return errors.New("flight number or callsign must contain 2–8 letters and digits (spaces are ignored)")
 	}
 	var theme dashboard.Theme
+	var themePersister dashboard.ThemePersister
 	if set["theme"] && !*tui {
 		return errors.New("--theme requires --tui")
 	}
 	if *tui {
 		var err error
-		theme, err = resolveTUITheme(*themeFlag, set["theme"], os.Getenv("AEROLATCH_THEME"))
+		theme, themePersister, err = resolveCLITheme(*themeFlag, set["theme"])
 		if err != nil {
 			return err
 		}
@@ -360,7 +361,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		track := func(ctx context.Context, emit func(flight.Snapshot) error) error {
 			return tracker.Run(ctx, live, options, trackTUIWebEmit(record, webController.Publish, emit))
 		}
-		return runTrackTUIWithWebTheme(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, webController, track, theme)
+		return runTrackTUIWithWebTheme(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, webController, track, theme, themePersister)
 	}
 	var emit func(flight.Snapshot) error
 	if *jsonOutput {
@@ -370,19 +371,6 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		emit = func(s flight.Snapshot) error { return render(out, s) }
 	}
 	return tracker.Run(ctx, live, options, recordEmit(emit))
-}
-
-func resolveTUITheme(flagValue string, flagSet bool, envValue string) (dashboard.Theme, error) {
-	if flagSet {
-		if strings.TrimSpace(flagValue) == "" {
-			return dashboard.Theme{}, errors.New("--theme requires a theme name or auto")
-		}
-		return dashboard.ResolveTheme(flagValue)
-	}
-	if strings.TrimSpace(envValue) == "" {
-		return dashboard.Theme{}, nil
-	}
-	return dashboard.ResolveTheme(envValue)
 }
 
 func normalize(value string) string {

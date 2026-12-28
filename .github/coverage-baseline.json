@@ -10,6 +10,7 @@
     "aerolatch",
     "aerolatch/internal/arrival",
     "aerolatch/internal/cli",
+    "aerolatch/internal/config",
     "aerolatch/internal/dashboard",
     "aerolatch/internal/eta",
     "aerolatch/internal/flight",
@@ -23,5 +24,5 @@
     "aerolatch/internal/tracker",
     "aerolatch/internal/trackweb"
   ],
-  "measured_percent": "91.05"
+  "measured_percent": "91.34"
 }

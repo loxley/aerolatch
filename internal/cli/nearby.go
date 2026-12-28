@@ -95,12 +95,13 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 		return errors.New("--tui cannot be combined with --once or --json")
 	}
 	var theme dashboard.Theme
+	var themePersister dashboard.ThemePersister
 	if set["theme"] && !*tui {
 		return errors.New("--theme requires --tui")
 	}
 	if *tui {
 		var err error
-		theme, err = resolveTUITheme(*themeFlag, set["theme"], os.Getenv("AEROLATCH_THEME"))
+		theme, themePersister, err = resolveCLITheme(*themeFlag, set["theme"])
 		if err != nil {
 			return err
 		}
@@ -214,6 +215,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 				NewDetailRecorder: newNearbyDetailRecorderFactory(live.Name(), *interval, detailRecorders),
 				NewDetailWeb:      newNearbyDetailWebFactory(ctx, live.Name(), *interval, *timeout, detailWebs),
 				Theme:             theme,
+				ThemePersister:    themePersister,
 			})
 		return detailRecorders.finalize(runErr)
 	}

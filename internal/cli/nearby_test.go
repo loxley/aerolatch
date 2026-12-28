@@ -264,6 +264,7 @@ func TestBrowsingSourcePreservesCooldownAcrossViewsAndCancelsWait(t *testing.T) 
 // without spending API quota or relying on live aircraft availability.
 func TestNearbyCLITerminalHelper(t *testing.T) {
 	mode := os.Getenv("AEROLATCH_TUI_TEST")
+	useTestThemeConfigRoot(t)
 	if mode == "nearby-replay" {
 		path := filepath.Join(t.TempDir(), "nearby.ndjson")
 		location := flight.Location{Name: "Replay fixture", Latitude: 0, Longitude: 0, Source: "coordinates"}
@@ -298,8 +299,9 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 	}
 	webMode := mode == "nearby-cli-web"
 	themeMode := mode == "nearby-cli-theme"
+	pickerMode := mode == "nearby-cli-picker"
 	swedavia := mode == "nearby-cli-swedavia" || mode == "nearby-cli-swedavia-slow" || mode == "nearby-cli-swedavia-off"
-	if mode != "nearby-cli" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && mode != "nearby-cli-record" && !themeMode && !swedavia && !webMode {
+	if mode != "nearby-cli" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && mode != "nearby-cli-record" && !themeMode && !pickerMode && !swedavia && !webMode {
 		t.Skip("PTY CLI smoke helper")
 	}
 	recordDir := ""
@@ -448,6 +450,10 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 	expectedDetails := cycles
 	if webMode {
 		expectedDetails = 2
+	}
+	if pickerMode {
+		wantAreas = 1
+		expectedDetails = 0
 	}
 	exactRoute := mode == "nearby-cli" || mode == "nearby-cli-record" || webMode || themeMode
 	if counts["search"] != 1 || counts["area"] != wantAreas || counts["hex"] != expectedDetails || counts["route"] > expectedDetails || (exactRoute && counts["route"] != expectedDetails) {

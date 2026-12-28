@@ -3,9 +3,25 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"aerolatch/internal/config"
 )
+
+func useTestThemeConfigRoot(t *testing.T) {
+	t.Helper()
+	root := os.Getenv("AEROLATCH_TEST_CONFIG_ROOT")
+	if root == "" {
+		return
+	}
+	original := newThemeConfigStore
+	newThemeConfigStore = func() (*config.Store, error) { return config.NewAt(root), nil }
+	t.Cleanup(func() { newThemeConfigStore = original })
+}
 
 func TestResolveTUIThemePrecedenceAndValidation(t *testing.T) {
 	theme, err := resolveTUITheme("  NoRd  ", true, "dracula")
@@ -103,5 +119,187 @@ func TestCLIThemeFlagValidationAndNonTUIIgnore(t *testing.T) {
 				t.Fatalf("non-TUI path leaked theme validation: %v", err)
 			}
 		})
+	}
+}
+
+func withThemeConfigRoot(t *testing.T, root string) {
+	t.Helper()
+	original := newThemeConfigStore
+	newThemeConfigStore = func() (*config.Store, error) { return config.NewAt(root), nil }
+	t.Cleanup(func() { newThemeConfigStore = original })
+}
+
+func TestResolveTUIThemeConfigPrecedenceAndFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		flag    string
+		flagSet bool
+		env     string
+		saved   string
+		want    string
+		wantErr bool
+	}{
+		{name: "flag over env and saved", flag: "nord", flagSet: true, env: "dracula", saved: "tokyo-night", want: "nord"},
+		{name: "env over saved", env: " DRACULA ", saved: "tokyo-night", want: "dracula"},
+		{name: "saved over auto", env: "  ", saved: "gruvbox-light", want: "gruvbox-light"},
+		{name: "blank env falls through to saved", env: "   ", saved: "dracula", want: "dracula"},
+		{name: "blank env and no saved is auto", env: "   ", saved: "  ", want: "auto"},
+		{name: "unknown saved falls back to auto", saved: "not-a-theme", want: "auto"},
+		{name: "invalid saved type/empty string falls back", saved: "", want: "auto"},
+		{name: "flag auto overrides saved", flag: "auto", flagSet: true, saved: "dracula", want: "auto"},
+		{name: "blank explicit flag rejected", flag: "  ", flagSet: true, saved: "dracula", wantErr: true},
+		{name: "invalid env rejected even with saved", env: "bad-env", saved: "dracula", wantErr: true},
+		{name: "invalid flag rejected even with saved", flag: "bad-flag", flagSet: true, saved: "dracula", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme, err := resolveTUIThemeWithConfig(tc.flag, tc.flagSet, tc.env, tc.saved)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("error = nil, theme=%q", theme.Name())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if theme.Name() != tc.want {
+				t.Fatalf("theme = %q, want %q", theme.Name(), tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveCLIThemeUsesTempConfigAndPersister(t *testing.T) {
+	root := t.TempDir()
+	withThemeConfigRoot(t, root)
+	store := config.NewAt(root)
+	if err := os.WriteFile(store.Path(), []byte(`{"unknown":{"keep":true},"theme":"unknown-value"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AEROLATCH_THEME", "")
+	theme, persister, err := resolveCLITheme("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if theme.Name() != "auto" {
+		t.Fatalf("invalid saved theme resolved to %q, want auto", theme.Name())
+	}
+	if persister == nil {
+		t.Fatal("nil persister")
+	}
+	if err := persister.SaveTheme("nord"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"keep": true`) || !strings.Contains(string(data), `"theme": "nord"`) {
+		t.Fatalf("saved config = %s", data)
+	}
+	theme, _, err = resolveCLITheme("", false)
+	if err != nil || theme.Name() != "nord" {
+		t.Fatalf("saved config theme = %q, %v", theme.Name(), err)
+	}
+	t.Setenv("AEROLATCH_THEME", "  tokyo-night  ")
+	theme, _, err = resolveCLITheme("", false)
+	if err != nil || theme.Name() != "tokyo-night" {
+		t.Fatalf("env override theme = %q, %v", theme.Name(), err)
+	}
+	theme, _, err = resolveCLITheme("dracula", true)
+	if err != nil || theme.Name() != "dracula" {
+		t.Fatalf("flag override theme = %q, %v", theme.Name(), err)
+	}
+	// Saving from the picker must not override explicit flag/env precedence later.
+	if err := store.SaveTheme("solarized-light"); err != nil {
+		t.Fatal(err)
+	}
+	theme, _, err = resolveCLITheme("", false)
+	if err != nil || theme.Name() != "tokyo-night" {
+		t.Fatalf("env precedence after save = %q, %v", theme.Name(), err)
+	}
+	t.Setenv("AEROLATCH_THEME", "   ")
+	theme, _, err = resolveCLITheme("", false)
+	if err != nil || theme.Name() != "solarized-light" {
+		t.Fatalf("blank env saved fallback = %q, %v", theme.Name(), err)
+	}
+}
+
+func TestResolveCLIThemeMalformedConfigFallsBackAndRefusesSave(t *testing.T) {
+	root := t.TempDir()
+	withThemeConfigRoot(t, root)
+	store := config.NewAt(root)
+	malformed := []byte(`{"theme":`)
+	if err := os.WriteFile(store.Path(), malformed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AEROLATCH_THEME", "")
+	theme, persister, err := resolveCLITheme("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if theme.Name() != "auto" {
+		t.Fatalf("malformed config theme = %q, want auto", theme.Name())
+	}
+	if persister == nil {
+		t.Fatal("nil persister")
+	}
+	if err := persister.SaveTheme("dracula"); err == nil {
+		t.Fatal("malformed config was overwritten")
+	}
+	after, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(malformed) {
+		t.Fatalf("malformed config changed: %q", after)
+	}
+}
+
+func TestResolveCLIThemeStoreFailureAndFailingPersister(t *testing.T) {
+	original := newThemeConfigStore
+	newThemeConfigStore = func() (*config.Store, error) { return nil, errors.New("no config root") }
+	t.Cleanup(func() { newThemeConfigStore = original })
+	t.Setenv("AEROLATCH_THEME", "")
+	theme, persister, err := resolveCLITheme("", false)
+	if err != nil || theme.Name() != "auto" {
+		t.Fatalf("store failure startup = %q, %v", theme.Name(), err)
+	}
+	if persister == nil || persister.SaveTheme("dracula") == nil || !strings.Contains(persister.SaveTheme("dracula").Error(), "no config root") {
+		t.Fatal("store failure did not surface through persister")
+	}
+}
+
+func TestCLINonTUICommandsDoNotAccessThemeConfig(t *testing.T) {
+	original := newThemeConfigStore
+	calls := 0
+	newThemeConfigStore = func() (*config.Store, error) {
+		calls++
+		return nil, errors.New("non-TUI accessed config")
+	}
+	t.Cleanup(func() { newThemeConfigStore = original })
+	t.Setenv("AEROLATCH_THEME", "invalid-env")
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "track once", args: []string{"track", "!", "--once"}},
+		{name: "nearby once", args: []string{"nearby", "--lat", "999", "--lon", "18", "--once"}},
+		{name: "replay summary", args: []string{"replay", filepath.Join(t.TempDir(), "missing.ndjson"), "--summary"}},
+		{name: "theme requires tui", args: []string{"track", "--hex", "abc001", "--theme", "nord"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			err := Run(context.Background(), tc.args, &out, &errOut)
+			if err == nil {
+				t.Fatal("command succeeded, want validation error")
+			}
+			if strings.Contains(err.Error(), "non-TUI accessed config") || strings.Contains(err.Error(), "invalid-env") {
+				t.Fatalf("unexpected config/theme error: %v", err)
+			}
+		})
+	}
+	if calls != 0 {
+		t.Fatalf("non-TUI paths constructed config store %d times", calls)
 	}
 }

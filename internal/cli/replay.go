@@ -98,9 +98,10 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 		return errors.New("--theme requires --tui")
 	}
 	var theme dashboard.Theme
+	var themePersister dashboard.ThemePersister
 	if *tui {
 		var err error
-		theme, err = resolveTUITheme(*themeFlag, themeSet, os.Getenv("AEROLATCH_THEME"))
+		theme, themePersister, err = resolveCLITheme(*themeFlag, themeSet)
 		if err != nil {
 			return err
 		}
@@ -129,7 +130,7 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 		case *summary:
 			err = replaySummary(reader, out)
 		case *tui:
-			err = replayTUI(ctx, reader, out, *speed, *gnssMonitor, theme)
+			err = replayTUI(ctx, reader, out, *speed, *gnssMonitor, theme, themePersister)
 		case *jsonOutput:
 			err = replayJSON(reader, out, *gnssMonitor)
 		default:
@@ -154,7 +155,7 @@ func replayCommand(ctx context.Context, args []string, out, errOut io.Writer) er
 		case *summary:
 			err = replayTrackSummary(reader, out)
 		case *tui:
-			err = replayTrackTUI(ctx, reader, out, *speed, theme)
+			err = replayTrackTUI(ctx, reader, out, *speed, theme, themePersister)
 		case *jsonOutput:
 			err = replayTrackJSON(reader, out)
 		default:
@@ -328,7 +329,7 @@ func replayTrackSummary(reader *recording.TrackReader, out io.Writer) error {
 	return nil
 }
 
-func replayTrackTUI(ctx context.Context, reader *recording.TrackReader, out io.Writer, speed float64, theme dashboard.Theme) error {
+func replayTrackTUI(ctx context.Context, reader *recording.TrackReader, out io.Writer, speed float64, theme dashboard.Theme, persister dashboard.ThemePersister) error {
 	if !validSpeed(speed) {
 		return errors.New("--speed must be a finite number greater than zero")
 	}
@@ -367,10 +368,10 @@ func replayTrackTUI(ctx context.Context, reader *recording.TrackReader, out io.W
 			}
 		}
 	}
-	return dashboard.RunReplayWithOptions(ctx, os.Stdin, out, initial, reader.Interval(), scan, dashboard.ReplayOptions{Theme: theme})
+	return dashboard.RunReplayWithOptions(ctx, os.Stdin, out, initial, reader.Interval(), scan, dashboard.ReplayOptions{Theme: theme, ThemePersister: persister})
 }
 
-func replayTUI(ctx context.Context, reader *recording.Reader, out io.Writer, speed float64, monitorEnabled bool, theme dashboard.Theme) error {
+func replayTUI(ctx context.Context, reader *recording.Reader, out io.Writer, speed float64, monitorEnabled bool, theme dashboard.Theme, persister dashboard.ThemePersister) error {
 	first, err := reader.Next()
 	if err != nil {
 		return err
@@ -420,7 +421,7 @@ func replayTUI(ctx context.Context, reader *recording.Reader, out io.Writer, spe
 			}
 		}
 	}
-	return dashboard.BrowseWithOptions(ctx, os.Stdin, out, initial, interval, scan, nil, dashboard.BrowseOptions{Theme: theme})
+	return dashboard.BrowseWithOptions(ctx, os.Stdin, out, initial, interval, scan, nil, dashboard.BrowseOptions{Theme: theme, ThemePersister: persister})
 }
 
 func waitReplay(ctx context.Context, delay time.Duration) error {
