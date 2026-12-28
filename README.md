@@ -98,6 +98,11 @@ Alternatively, run directly with `go run . track D85373` or install with
 ./aerolatch track NSZ4366 --provider adsb.fi --tui
 ./aerolatch track --callsign RYR9UJ --destination ALC --provider adsb.fi --tui
 
+# Optional TUI themes; --theme overrides AEROLATCH_THEME and requires --tui.
+./aerolatch track NSZ4366 --provider adsb.fi --tui --theme catppuccin-mocha
+AEROLATCH_THEME=tokyo-night ./aerolatch nearby --city Stockholm --country SE --tui
+./aerolatch replay stockholm.ndjson --tui --theme solarized-light
+
 # Loopback-only live browser view; capability URL is printed to stderr only.
 ./aerolatch track D85373 --web
 ./aerolatch track D85373 --web --no-open --record flight.ndjson
@@ -186,7 +191,10 @@ status, and retained-state placeholders, suppress misleading retry countdowns,
 and keep the error reason plus **NOT CURRENT** non-selectable evidence. The list
 shows its visible `rows X–Y/N` range when scrolling or paging. **GROUND** and
 **unavailable** are shown honestly, and terminals smaller than 38×14 show a
-resize prompt.
+resize prompt. Nearby, including the place picker, detail view, and help, shares
+[`--theme` / `AEROLATCH_THEME` TUI themes](docs/themes.md) with Track; layouts and
+content are unchanged, and color capability, `NO_COLOR`, and terminal
+restoration behavior follow the same rules.
 Use **↑↓ / j k** to select an aircraft, **Enter** to track it by hex, and **Esc** to
 return to a freshly polled nearby list. In the selected-aircraft detail view,
 **`r`** starts/stops an independent `<hex>.ndjson` track recording in the current
@@ -529,9 +537,11 @@ The example is illustrative. The actual view adapts to terminal dimensions:
   details use three consecutive lines at tall heights and condense to one
   width-safe line on smaller terminals while prioritizing telemetry, freshness,
   arrival, and errors; page scrolling reaches any remaining content. Below
-  38×12, a resize prompt appears while tracking continues. Terminal default
-  background is preserved; slate card surfaces and colors adapt to `COLORFGBG`
-  light/dark hints and terminal color capabilities.
+  38×12, a resize prompt appears while tracking continues. With `auto`, the
+  terminal default background is preserved and slate card surfaces and colors
+  adapt to `COLORFGBG` light/dark hints and terminal color capabilities. Explicit
+  themes ignore `COLORFGBG` and paint a full-viewport dashboard canvas; see
+  [TUI themes](docs/themes.md).
   Provider URLs, narrow readable-name fallbacks, and attribution remain visible.
 
 | Key | Action |
@@ -553,6 +563,28 @@ presses do not trigger API calls: the existing tracker controls polling and retr
 After a fatal tracking error the dashboard displays **STOPPED** for inspection;
 press `q` to exit and return the error status. Exiting, cancellation, and signals
 restore the terminal's normal screen, cursor, and input settings.
+
+### TUI themes
+
+`track`, `nearby`, and `replay` accept `--theme <name>` with `--tui`.
+`AEROLATCH_THEME` supplies the default when the flag is omitted, with precedence
+**CLI flag > environment > `auto`**. Names are trimmed and case-insensitive; a
+blank environment value means `auto`, an explicit blank `--theme` is rejected,
+and `--theme` without `--tui` is rejected. Non-TUI commands ignore
+`AEROLATCH_THEME`, and validation occurs before network, geocoding, or file
+work. Selection is startup-only: there is no runtime switch or config file.
+
+`auto` preserves the existing `COLORFGBG` light/dark adaptive palette and leaves
+the terminal default background untouched. Explicit themes are
+`catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`,
+`catppuccin-mocha`, `tokyo-night`, `nord`, `gruvbox-dark`, `gruvbox-light`,
+`solarized-dark`, `solarized-light`, and `dracula`. They ignore `COLORFGBG`,
+paint a full-viewport dashboard canvas across Track, Nearby, detail, place
+picker, help, resize prompts, and replay, and keep layouts and content unchanged.
+Bubble Tea color capability conversion, `NO_COLOR`, and limited-color behavior
+are preserved; themes do not permanently modify terminal settings or issue
+OSC 11 queries, and the terminal is restored on normal exit, cancellation, and
+resizing. See [TUI themes, contrast policy, provenance, and gallery](docs/themes.md).
 
 ### Live browser view
 
