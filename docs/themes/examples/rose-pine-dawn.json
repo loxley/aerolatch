@@ -1,0 +1,17 @@
+{
+  "name": "Rosé Pine Dawn",
+  "colors": {
+    "canvas": "#FAF4ED",
+    "surface": "#F2E9E1",
+    "surfaceSelected": "#DDD7D6",
+    "rule": "#CECACD",
+    "ink": "#464261",
+    "muted": "#6A6783",
+    "subtle": "#8A8498",
+    "accent": "#286983",
+    "brand": "#785F94",
+    "good": "#42717A",
+    "warn": "#975D10",
+    "bad": "#A44F67"
+  }
+}

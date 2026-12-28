@@ -75,7 +75,7 @@ func TestLoadThemeCatalogExamples(t *testing.T) {
 	if len(result.Diagnostics) != 0 {
 		t.Fatalf("examples diagnostics = %v", result.Diagnostics)
 	}
-	if got := customThemeIDs(result.Catalog); !reflect.DeepEqual(got, []string{"harbor-night", "paper-light"}) {
+	if got := customThemeIDs(result.Catalog); !reflect.DeepEqual(got, []string{"harbor-night", "rose-pine-dawn"}) {
 		t.Fatalf("custom entry order = %v", got)
 	}
 	if got := len(result.Catalog.Entries()); got != len(BuiltInThemeCatalog().Entries())+2 {
@@ -91,20 +91,20 @@ func TestLoadThemeCatalogExamples(t *testing.T) {
 	if harbor.Label != "Harbor Night" || harbor.Classification != ThemeClassDark || harbor.Source != ThemeSourceCustom || harbor.Palette != wantHarbor {
 		t.Fatalf("harbor-night = %+v", harbor)
 	}
-	paper, ok := result.Catalog.Lookup("paper-light")
+	rosePine, ok := result.Catalog.Lookup("rose-pine-dawn")
 	if !ok {
-		t.Fatal("paper-light not found")
+		t.Fatal("rose-pine-dawn not found")
 	}
-	wantPaper := ThemePalette{
-		Canvas: "#FDF6E3", Surface: "#EEE8D5", SurfaceSelected: "#D3CBB8", Rule: "#93A1A1",
-		Ink: "#073642", Muted: "#546A70", Subtle: "#657B83", Accent: "#11696E",
-		Brand: "#0B56ED", Good: "#606E00", Warn: "#826300", Bad: "#C92522",
+	wantRosePine := ThemePalette{
+		Canvas: "#FAF4ED", Surface: "#F2E9E1", SurfaceSelected: "#DDD7D6", Rule: "#CECACD",
+		Ink: "#464261", Muted: "#6A6783", Subtle: "#8A8498", Accent: "#286983",
+		Brand: "#785F94", Good: "#42717A", Warn: "#975D10", Bad: "#A44F67",
 	}
-	if paper.Label != "Paper Light" || paper.Classification != ThemeClassLight || paper.Source != ThemeSourceCustom || paper.Palette != wantPaper {
-		t.Fatalf("paper-light = %+v", paper)
+	if rosePine.Label != "Rosé Pine Dawn" || rosePine.Classification != ThemeClassLight || rosePine.Source != ThemeSourceCustom || rosePine.Palette != wantRosePine {
+		t.Fatalf("rose-pine-dawn = %+v", rosePine)
 	}
-	if theme, err := result.Catalog.ResolveTheme("paper-light"); err != nil || theme.Name() != "paper-light" {
-		t.Fatalf("paper-light resolve = %q, %v", theme.Name(), err)
+	if theme, err := result.Catalog.ResolveTheme("rose-pine-dawn"); err != nil || theme.Name() != "rose-pine-dawn" {
+		t.Fatalf("rose-pine-dawn resolve = %q, %v", theme.Name(), err)
 	}
 }
 

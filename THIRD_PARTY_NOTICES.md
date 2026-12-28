@@ -71,6 +71,14 @@ with or endorsed by these projects.
 - Dracula — Copyright (c) 2023 Dracula Theme. Source:
   https://github.com/dracula/dracula-theme (commit
   `f7dd2bb6a8a35637a398e8a8a3a0bab5174aa18d`).
+- Rosé Pine — MIT License, Copyright (c) mvllow. Canonical palette:
+  https://rosepinetheme.com/palette/; palette data repository:
+  https://github.com/rose-pine/palette (commit
+  `92af52b465ab6e47437aca223c9b8d3009a2023b`, `palette.json` and
+  `source/index.ts` including `highlightLow`, `highlightMed`, and
+  `highlightHigh`). Included only as the standalone custom-theme example
+  (`docs/themes/examples/rose-pine-dawn.json`), not as a built-in Aerolatch
+  theme.
 
 ## BSD 3-Clause License
 

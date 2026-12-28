@@ -363,21 +363,21 @@ const cliHarborNightTheme = `{
   }
 }`
 
-const cliPaperLightTheme = `{
-  "name": "Paper Light",
+const cliRosePineDawnTheme = `{
+  "name": "Rosé Pine Dawn",
   "colors": {
-    "canvas": "#FDF6E3",
-    "surface": "#EEE8D5",
-    "surfaceSelected": "#D3CBB8",
-    "rule": "#93A1A1",
-    "ink": "#073642",
-    "muted": "#546A70",
-    "subtle": "#657B83",
-    "accent": "#11696E",
-    "brand": "#0B56ED",
-    "good": "#606E00",
-    "warn": "#826300",
-    "bad": "#C92522"
+    "canvas": "#FAF4ED",
+    "surface": "#F2E9E1",
+    "surfaceSelected": "#DDD7D6",
+    "rule": "#CECACD",
+    "ink": "#464261",
+    "muted": "#6A6783",
+    "subtle": "#8A8498",
+    "accent": "#286983",
+    "brand": "#785F94",
+    "good": "#42717A",
+    "warn": "#975D10",
+    "bad": "#A44F67"
   }
 }`
 
@@ -407,7 +407,7 @@ func TestResolveCLIThemeCustomCatalogDiagnosticsAndPersistence(t *testing.T) {
 	root := t.TempDir()
 	withThemeConfigRoot(t, root)
 	writeCLIThemeFile(t, root, "harbor-night.json", cliHarborNightTheme)
-	writeCLIThemeFile(t, root, "paper-light.json", cliPaperLightTheme)
+	writeCLIThemeFile(t, root, "rose-pine-dawn.json", cliRosePineDawnTheme)
 	writeCLIThemeFile(t, root, "broken.json", `{"name":"Broken"}`)
 	configPath := writeCLIConfig(t, root, []byte(`{"theme":"harbor-night","keep":"yes"}`))
 	t.Setenv("AEROLATCH_THEME", "")
@@ -423,7 +423,7 @@ func TestResolveCLIThemeCustomCatalogDiagnosticsAndPersistence(t *testing.T) {
 	if catalog == nil {
 		t.Fatal("nil custom catalog")
 	}
-	for _, id := range []string{"harbor-night", "paper-light"} {
+	for _, id := range []string{"harbor-night", "rose-pine-dawn"} {
 		entry, ok := catalog.Lookup(id)
 		if !ok || entry.Source != "custom" {
 			t.Fatalf("catalog custom %q = %+v, ok=%v", id, entry, ok)
@@ -436,13 +436,13 @@ func TestResolveCLIThemeCustomCatalogDiagnosticsAndPersistence(t *testing.T) {
 	if !strings.Contains(warnings, "theme: warning:") || !strings.Contains(warnings, `theme "broken.json"`) || !strings.Contains(warnings, "missing required tokens:") {
 		t.Fatalf("diagnostics output = %q", warnings)
 	}
-	if strings.Contains(warnings, "harbor-night.json") || strings.Contains(warnings, "paper-light.json") {
+	if strings.Contains(warnings, "harbor-night.json") || strings.Contains(warnings, "rose-pine-dawn.json") {
 		t.Fatalf("valid theme produced warning: %q", warnings)
 	}
 	if persister == nil {
 		t.Fatal("nil persister")
 	}
-	if err := persister.SaveTheme("paper-light"); err != nil {
+	if err := persister.SaveTheme("rose-pine-dawn"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(configPath)
@@ -453,20 +453,20 @@ func TestResolveCLIThemeCustomCatalogDiagnosticsAndPersistence(t *testing.T) {
 	if err := json.Unmarshal(data, &document); err != nil {
 		t.Fatal(err)
 	}
-	if document["theme"] != "paper-light" || document["keep"] != "yes" {
+	if document["theme"] != "rose-pine-dawn" || document["keep"] != "yes" {
 		t.Fatalf("saved config = %s", data)
 	}
 	theme, _, _, err = resolveCLIThemeWithDiagnostics("", false, io.Discard)
-	if err != nil || theme.Name() != "paper-light" {
+	if err != nil || theme.Name() != "rose-pine-dawn" {
 		t.Fatalf("saved replacement = %q, %v", theme.Name(), err)
 	}
 	theme, _, _, err = resolveCLIThemeWithDiagnostics("harbor-night", true, io.Discard)
 	if err != nil || theme.Name() != "harbor-night" {
 		t.Fatalf("explicit custom flag = %q, %v", theme.Name(), err)
 	}
-	t.Setenv("AEROLATCH_THEME", "paper-light")
+	t.Setenv("AEROLATCH_THEME", "rose-pine-dawn")
 	theme, _, _, err = resolveCLIThemeWithDiagnostics("", false, io.Discard)
-	if err != nil || theme.Name() != "paper-light" {
+	if err != nil || theme.Name() != "rose-pine-dawn" {
 		t.Fatalf("explicit custom env = %q, %v", theme.Name(), err)
 	}
 	t.Setenv("AEROLATCH_THEME", "")

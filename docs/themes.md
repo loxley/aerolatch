@@ -151,8 +151,46 @@ recreating or modifying any theme file. Custom-to-custom inheritance and live
 reload are not supported.
 
 Examples: [Harbor Night](themes/examples/harbor-night.json) inherits from
-`tokyo-night` with accent and brand overrides; [Paper Light](themes/examples/paper-light.json)
-is a standalone 12-token light theme.
+`tokyo-night` with accent and brand overrides; [Rosé Pine Dawn](themes/examples/rose-pine-dawn.json)
+is a standalone 12-token light theme. Rosé Pine Dawn is included only as a
+custom-theme example, not as a built-in Aerolatch theme.
+
+### Rosé Pine Dawn example provenance
+
+`rose-pine-dawn.json` adapts upstream Rosé Pine Dawn palette values for
+Aerolatch's contrast and readability thresholds. All contrast adjustments
+preserve the upstream hue family through lightness adjustment:
+
+- `canvas`: upstream base `#FAF4ED` unchanged.
+- `surface`: upstream overlay `#F2E9E1` instead of upstream surface `#FFFAF3`
+  (upstream surface is about 1.05:1 against base, below AeroLatch's 1.08:1
+  canvas/surface spacing; overlay gives about 1.10:1).
+- `surfaceSelected`: upstream `highlightMed` `#DFDAD9` contrast-adjusted to
+  `#DDD7D6` for at least 1.18:1 against surface.
+- `rule`: upstream `highlightHigh` `#CECACD` unchanged.
+- `ink`: upstream `text` `#464261` unchanged.
+- `muted`: upstream `subtle` `#797593` contrast-adjusted to `#6A6783` for at
+  least 4.5:1 against canvas and surface.
+- `subtle`: upstream `muted` `#9893A5` contrast-adjusted to `#8A8498` for at
+  least 3.0:1 against canvas and surface.
+- `accent`: upstream `pine` `#286983` unchanged.
+- `brand`: upstream `iris` `#907AA9` contrast-adjusted to `#785F94` for at
+  least 4.5:1 against canvas and surface.
+- `good`: upstream `foam` `#56949F` contrast-adjusted to `#42717A` for at
+  least 4.5:1 against canvas and surface.
+- `warn`: upstream `gold` `#EA9D34` contrast-adjusted to `#975D10` for at
+  least 4.5:1 against canvas and surface.
+- `bad`: upstream `love` `#B4637A` contrast-adjusted to `#A44F67` for at
+  least 4.5:1 against canvas and surface.
+- Upstream `rose` `#D7827E` is unused.
+
+Upstream attribution: [Rosé Pine palette](https://rosepinetheme.com/palette/)
+and [rose-pine/palette](https://github.com/rose-pine/palette), commit
+`92af52b465ab6e47437aca223c9b8d3009a2023b` (`palette.json` and
+`source/index.ts`, including `highlightLow`, `highlightMed`, and
+`highlightHigh`), MIT License, Copyright (c) mvllow. These are example
+custom-theme palette values only; Aerolatch is not affiliated with or endorsed
+by Rosé Pine.
 
 ## Runtime theme picker
 

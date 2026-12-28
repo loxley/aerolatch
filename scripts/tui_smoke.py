@@ -781,23 +781,25 @@ CUSTOM_HARBOR_NIGHT_THEME = {
     "colors": {"accent": "#94E2D5", "brand": "#89B4FA"},
 }
 
-CUSTOM_PAPER_LIGHT_THEME = {
-    "name": "Paper Light",
+CUSTOM_ROSE_PINE_DAWN_THEME = {
+    "name": "Rosé Pine Dawn",
     "colors": {
-        "canvas": "#FDF6E3",
-        "surface": "#EEE8D5",
-        "surfaceSelected": "#D3CBB8",
-        "rule": "#93A1A1",
-        "ink": "#073642",
-        "muted": "#546A70",
-        "subtle": "#657B83",
-        "accent": "#11696E",
-        "brand": "#0B56ED",
-        "good": "#606E00",
-        "warn": "#826300",
-        "bad": "#C92522",
+        "canvas": "#FAF4ED",
+        "surface": "#F2E9E1",
+        "surfaceSelected": "#DDD7D6",
+        "rule": "#CECACD",
+        "ink": "#464261",
+        "muted": "#6A6783",
+        "subtle": "#8A8498",
+        "accent": "#286983",
+        "brand": "#785F94",
+        "good": "#42717A",
+        "warn": "#975D10",
+        "bad": "#A44F67",
     },
 }
+
+ROSE_PINE_DAWN_NAME = "Rosé Pine Dawn"
 
 
 def write_test_theme(root, name, data):
@@ -812,7 +814,7 @@ def track_custom_theme_scenario(binary, name):
         config_path = os.path.join(root, "config.json")
         write_test_config(root, "nord", {"keep": "yes", "unknown": {"nested": True}})
         write_test_theme(root, "harbor-night", CUSTOM_HARBOR_NIGHT_THEME)
-        write_test_theme(root, "paper-light", CUSTOM_PAPER_LIGHT_THEME)
+        write_test_theme(root, "rose-pine-dawn", CUSTOM_ROSE_PINE_DAWN_THEME)
         env = {"AEROLATCH_TEST_CONFIG_ROOT": root, "COLORTERM": "truecolor"}
         expected_config = {"theme": "nord", "keep": "yes", "unknown": {"nested": True}}
         terminal = Terminal(binary, "track-picker", sessions=1, test_name="TestTrackCLITerminalHelper", extra_env=env)
@@ -825,7 +827,7 @@ def track_custom_theme_scenario(binary, name):
             terminal.wait(b"Applied: Nord", start)
             terminal.wait(b"Preview: Nord (same)", start)
             terminal.wait(b"Harbor Night", start)
-            terminal.wait(b"Paper Light", start)
+            terminal.wait(ROSE_PINE_DAWN_NAME.encode("utf-8"), start)
             start = terminal.send(b"jjjjjj")
             terminal.wait(b"Preview: Harbor Night", start)
             screen = terminal.screen.text()
@@ -833,10 +835,10 @@ def track_custom_theme_scenario(binary, name):
             assert b"48;2;26;27;38" in terminal.output[start:], "inherited custom canvas was not previewed"
             assert b"148;226;213" in terminal.output[start:], "inherited custom accent was not previewed"
             start = terminal.send(b"j")
-            terminal.wait(b"Preview: Paper Light", start)
+            terminal.wait(("Preview: " + ROSE_PINE_DAWN_NAME).encode("utf-8"), start)
             screen = terminal.screen.text()
-            assert "Applied: Nord" in screen and "Preview: Paper Light" in screen, screen
-            assert b"48;2;253;246;227" in terminal.output[start:], "standalone custom canvas was not previewed"
+            assert "Applied: Nord" in screen and f"Preview: {ROSE_PINE_DAWN_NAME}" in screen, screen
+            assert b"48;2;250;244;237" in terminal.output[start:], "standalone custom canvas was not previewed"
             start = terminal.send(b"\x1b")
             terminal.wait(b"RECENT EVENTS", start)
             assert b"48;2;46;52;64" in terminal.output[start:], "Escape did not restore applied Nord canvas"
@@ -846,12 +848,12 @@ def track_custom_theme_scenario(binary, name):
             terminal.wait(b"THEME PICKER", start)
             terminal.wait(b"Applied: Nord", start)
             start = terminal.send(b"jjjjjjj")
-            terminal.wait(b"Preview: Paper Light", start)
+            terminal.wait(("Preview: " + ROSE_PINE_DAWN_NAME).encode("utf-8"), start)
             start = terminal.send(b"\r")
             terminal.wait(b"RECENT EVENTS", start)
-            data = wait_config_theme(config_path, "paper-light")
-            assert data == {"theme": "paper-light", "keep": "yes", "unknown": {"nested": True}}, data
-            assert b"48;2;253;246;227" in terminal.output[start:], "standalone custom canvas not active after Enter"
+            data = wait_config_theme(config_path, "rose-pine-dawn")
+            assert data == {"theme": "rose-pine-dawn", "keep": "yes", "unknown": {"nested": True}}, data
+            assert b"48;2;250;244;237" in terminal.output[start:], "standalone custom canvas not active after Enter"
             terminal.finish(marker=b"CLI_TRACK_PICKER_OK")
             print(f"PASS foreground PTY: {name} (persist)")
         finally:
@@ -862,13 +864,13 @@ def track_custom_theme_scenario(binary, name):
             restarted.wait(b"AEROLATCH / TRACK")
             restarted.queries_allowed = False
             restarted.wait(b"TEST123")
-            assert b"48;2;253;246;227" in restarted.output, "restart did not resolve saved standalone custom theme"
+            assert b"48;2;250;244;237" in restarted.output, "restart did not resolve saved standalone custom theme"
             start = restarted.send(b"T")
             restarted.wait(b"THEME PICKER", start)
-            restarted.wait(b"Applied: Paper Light", start)
-            restarted.wait(b"Preview: Paper Light (same)", start)
+            restarted.wait(("Applied: " + ROSE_PINE_DAWN_NAME).encode("utf-8"), start)
+            restarted.wait(("Preview: " + ROSE_PINE_DAWN_NAME + " (same)").encode("utf-8"), start)
             restarted.wait(b"Harbor Night", start)
-            restarted.wait(b"Paper Light", start)
+            restarted.wait(ROSE_PINE_DAWN_NAME.encode("utf-8"), start)
             start = restarted.send(b"\x1b")
             restarted.wait(b"RECENT EVENTS", start)
             restarted.finish(marker=b"CLI_TRACK_PICKER_OK")
