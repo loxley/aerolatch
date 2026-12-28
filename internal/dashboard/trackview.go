@@ -1478,18 +1478,6 @@ func (m model) footerLine(width int) string {
 		return renderFooter(legacyAttribution + " · TRACKING STOPPED · q to exit")
 	}
 
-	if m.snapshot.AirportReport == nil && inspectionStatus != "" {
-		source := inspectionStatus + " + " + providerURL
-		if ansiWidth(source) > width-2 {
-			source = inspectionStatus + " + " + sourceName
-		}
-		attribution := source
-		if sourceName != "" && !strings.Contains(source, sourceName) {
-			attribution = sourceName + " · " + source
-		}
-		footer := fmt.Sprintf("%s · %s UTC · fetched %s · poll %s", attribution, m.now.UTC().Format("15:04:05"), fetched, m.interval)
-		return renderFooter(footer)
-	}
 	var attributions []string
 	var attributionFallbacks []string
 	switch {
@@ -1504,6 +1492,18 @@ func (m model) footerLine(width int) string {
 		}
 		attributions = []string{full, readable}
 		attributionFallbacks = []string{readable, full}
+	case inspectionStatus != "":
+		full := inspectionStatus
+		if providerURL != "" {
+			full += " + " + providerURL
+		}
+		readable := inspectionStatus
+		if sourceName != "" {
+			readable += " + " + sourceName
+		}
+		compact := strings.ReplaceAll(readable, " + ", "+")
+		attributions = []string{full, readable, compact}
+		attributionFallbacks = []string{compact, readable, inspectionStatus, full}
 	default:
 		attributions = []string{providerURL}
 		if legacyAttribution != providerURL {

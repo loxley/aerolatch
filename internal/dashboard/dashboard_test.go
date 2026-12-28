@@ -243,7 +243,7 @@ func TestRadarProviderURLAttributionAndReadableNames(t *testing.T) {
 	inspected := fixture(at)
 	inspected.Source = "ADSB.fi"
 	inspected.AirportReport = nil
-	inspected.Inspection = &flight.InspectionInfo{RouteStatus: "available", SwedaviaStatus: "waiting_for_route"}
+	inspected.Inspection = &flight.InspectionInfo{UpdatedAt: at, RouteStatus: "available", SwedaviaStatus: "waiting_for_route"}
 	m = newModel(inspected, 30*time.Second)
 	m = apply(m, snapshotMsg(inspected))
 	m = apply(m, tea.WindowSizeMsg{Width: 80, Height: 24})
@@ -260,6 +260,75 @@ func TestRadarProviderURLAttributionAndReadableNames(t *testing.T) {
 		if ansi.StringWidth(line) > 38 {
 			t.Errorf("38-column inspection overflow: %q", line)
 		}
+	}
+}
+
+func TestInspectionStatusFooterIsWidthAware(t *testing.T) {
+	at := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		width, height int
+		want          string
+	}{
+		{
+			width: 80, height: 24,
+			want: "Swedavia: waiting for route + https://adsb.fi · fetched 0s ago · poll 30s",
+		},
+		{
+			width: 38, height: 12,
+			want: "Swedavia: waiting for route+ADSB.fi",
+		},
+		{
+			width: 38, height: 24,
+			want: "Swedavia: waiting for route+ADSB.fi",
+		},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", tc.width, tc.height), func(t *testing.T) {
+			s := fixture(at)
+			s.Source = "ADSB.fi"
+			s.AirportReport = nil
+			s.Inspection = &flight.InspectionInfo{
+				UpdatedAt:      at,
+				RouteStatus:    "available",
+				SwedaviaStatus: "waiting_for_route",
+			}
+			m := newModel(s, 30*time.Second)
+			m = apply(m, tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
+			m = apply(m, snapshotMsg(s))
+			width := trackContentWidth(tc.width)
+			footer := strings.TrimSpace(ansi.Strip(m.footerLine(width)))
+			if footer != tc.want {
+				t.Fatalf("inspection footer = %q, want %q", footer, tc.want)
+			}
+			if ansi.StringWidth(footer) > width || strings.Contains(footer, "…") {
+				t.Fatalf("inspection footer overflowed or ellipsized: %q", footer)
+			}
+			if strings.Contains(footer, "ADSB.fi · Swedavia") {
+				t.Fatalf("inspection footer duplicated provider attribution: %q", footer)
+			}
+			if tc.width == 80 {
+				if !strings.Contains(footer, "https://adsb.fi") ||
+					!strings.Contains(footer, "fetched 0s ago") ||
+					!strings.Contains(footer, "poll 30s") ||
+					strings.Contains(footer, at.Format("15:04:05")+" UTC") {
+					t.Fatalf("80x24 inspection footer lost URL/fetched/poll or kept optional clock: %q", footer)
+				}
+				if strings.Count(strings.ToLower(footer), "adsb.fi") != 1 {
+					t.Fatalf("80x24 inspection footer duplicated provider attribution: %q", footer)
+				}
+			} else if strings.Contains(footer, "https://") {
+				t.Fatalf("38-column inspection footer emitted URLs: %q", footer)
+			}
+			view := ansi.Strip(m.View().Content)
+			assertViewFits(t, view, tc.width, tc.height)
+			if !containsTrimmedLine(trimmedViewLines(view), footer) {
+				t.Fatalf("rendered view missing inspection footer %q:\n%s", footer, view)
+			}
+			for _, line := range trimmedViewLines(view) {
+				if strings.Contains(line, "Swedavia: waiting for route") && strings.Contains(line, "…") {
+					t.Fatalf("rendered inspection footer ellipsized: %q", line)
+				}
+			}
+		})
 	}
 }
 
