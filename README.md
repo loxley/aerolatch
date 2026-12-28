@@ -612,17 +612,24 @@ Where restrictive permissions are not supported, platform defaults or
 limitations may apply.
 
 `auto` preserves the existing `COLORFGBG` light/dark adaptive palette and leaves
-the terminal default background untouched. Explicit themes are
+the terminal default background untouched. Built-in explicit themes are
 `catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`,
 `catppuccin-mocha`, `tokyo-night`, `nord`, `gruvbox-dark`, `gruvbox-light`,
-`solarized-dark`, `solarized-light`, and `dracula`. They ignore `COLORFGBG`,
-paint a full-viewport dashboard canvas across Track, Nearby, detail, place
-picker, help, resize prompts, and replay, and keep layouts and content unchanged.
-Bubble Tea color capability conversion, `NO_COLOR`, and limited-color behavior
-are preserved; themes do not permanently modify terminal settings or issue
-OSC 11 queries, and the terminal is restored on normal exit, cancellation, and
-resizing. See [TUI themes, configuration, picker, contrast policy, provenance,
-and gallery](docs/themes.md).
+`solarized-dark`, `solarized-light`, and `dracula`. Locally defined custom
+themes may be added as top-level JSON files under
+`<app config root>/themes/<id>.json` with a required `name` and either an
+explicit built-in `extends` plus non-empty `colors` overrides or all 12
+standalone color tokens. Valid custom themes are appended after built-ins in
+the picker; invalid files are skipped with stderr warnings, and missing or
+invalid saved custom themes fall back to `auto`. Custom-to-custom inheritance
+and live reload are not supported. Explicit and custom themes ignore
+`COLORFGBG`, paint a full-viewport dashboard canvas across Track, Nearby,
+detail, place picker, help, resize prompts, and replay, and keep layouts and
+content unchanged. Bubble Tea color capability conversion, `NO_COLOR`, and
+limited-color behavior are preserved; themes do not permanently modify terminal
+settings or issue OSC 11 queries, and the terminal is restored on normal exit,
+cancellation, and resizing. See [TUI themes, configuration, picker, contrast
+policy, custom schema and examples, provenance, and gallery](docs/themes.md).
 
 ### Live browser view
 

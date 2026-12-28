@@ -33,7 +33,10 @@ const (
 // ThemeSource identifies where a catalog entry came from.
 type ThemeSource string
 
-const ThemeSourceBuiltIn ThemeSource = "built-in"
+const (
+	ThemeSourceBuiltIn ThemeSource = "built-in"
+	ThemeSourceCustom  ThemeSource = "custom"
+)
 
 // ThemeEntry is immutable catalog metadata for one selectable theme.
 type ThemeEntry struct {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -606,6 +607,86 @@ func TestThemePickerHelpClosesFirstAndCustomCatalogInjection(t *testing.T) {
 	m = apply(m, pickerKeyEsc())
 	if m.themeState.picker.open || m.themeState.applied.Name() != "custom-mono" {
 		t.Fatal("custom catalog Escape state wrong")
+	}
+	_ = flight.Snapshot{}
+}
+
+func TestThemePickerLoadedCustomEntriesPreviewApplyAndRestore(t *testing.T) {
+	at := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	result := LoadThemeCatalog(filepath.Join("..", "..", "docs", "themes", "examples"))
+	if len(result.Diagnostics) != 0 {
+		t.Fatalf("example diagnostics = %v", result.Diagnostics)
+	}
+	persister := &fakeThemePersister{}
+	m := newModelWithTheme(fixture(at), 30*time.Second, Theme{id: "nord"}, result.Catalog, persister)
+	m = apply(m, tea.WindowSizeMsg{Width: 120, Height: 32})
+	m = apply(m, snapshotMsg(fixture(at)))
+	m = apply(m, pickerKeyT())
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"THEME PICKER", "Applied: Nord", "Preview: Nord (same)", "Harbor Night", "Rosé Pine Dawn", "Themes 1–14/14", "PREVIEW", "SAMPLE"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("picker missing %q:\n%s", want, view)
+		}
+	}
+	for i := 0; i < 6; i++ {
+		m = apply(m, pickerKeyRune('j'))
+	}
+	if got := m.themeState.previewTheme().Name(); got != "harbor-night" {
+		t.Fatalf("preview target = %q, want harbor-night", got)
+	}
+	if got := colorHex(m.styles.tokens.canvas); got != colorHex(newPaletteForCatalog(Theme{id: "harbor-night"}, result.Catalog).tokens.canvas) {
+		t.Fatalf("harbor preview canvas = %s", got)
+	}
+	view = ansi.Strip(m.View().Content)
+	for _, want := range []string{"Applied: Nord", "Preview: Harbor Night", "Harbor Night", "Rosé Pine Dawn"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("custom preview missing %q:\n%s", want, view)
+		}
+	}
+	m = apply(m, pickerKeyEsc())
+	if m.themeState.picker.open || m.themeState.applied.Name() != "nord" || len(persister.saved) != 0 {
+		t.Fatalf("Escape state = open %v applied %q saved %v", m.themeState.picker.open, m.themeState.applied.Name(), persister.saved)
+	}
+	if got := colorHex(m.styles.tokens.canvas); got != colorHex(newPaletteFor(Theme{id: "nord"}).tokens.canvas) {
+		t.Fatalf("Escape did not restore Nord canvas: %s", got)
+	}
+
+	m = apply(m, pickerKeyT())
+	for i := 0; i < 7; i++ {
+		m = apply(m, pickerKeyRune('j'))
+	}
+	if got := m.themeState.previewTheme().Name(); got != "rose-pine-dawn" {
+		t.Fatalf("second preview target = %q, want rose-pine-dawn", got)
+	}
+	m = apply(m, pickerKeyEnter())
+	if m.themeState.picker.open || m.themeState.applied.Name() != "rose-pine-dawn" {
+		t.Fatalf("custom apply state = open %v applied %q", m.themeState.picker.open, m.themeState.applied.Name())
+	}
+	if len(persister.saved) != 1 || persister.saved[0] != "rose-pine-dawn" {
+		t.Fatalf("persisted custom IDs = %v", persister.saved)
+	}
+	if got := colorHex(m.styles.tokens.canvas); got != "#FAF4ED" {
+		t.Fatalf("rose-pine-dawn canvas = %s", got)
+	}
+	// Applied custom entry is retained in the picker state and nearby model.
+	m = apply(m, pickerKeyT())
+	view = ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Applied: Rosé Pine Dawn") || !strings.Contains(view, "Preview: Rosé Pine Dawn (same)") {
+		t.Fatalf("custom applied state not retained:\n%s", view)
+	}
+	m = apply(m, pickerKeyEsc())
+
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	nearby := newNearbyWithTheme(richNearbySnapshot(now), 10*time.Second, Theme{id: "rose-pine-dawn"}, result.Catalog, persister)
+	nearby = updateNearby(nearby, tea.WindowSizeMsg{Width: 120, Height: 32})
+	nearby = updateNearby(nearby, nearbyMsg(richNearbySnapshot(now)))
+	if got := colorHex(nearby.styles.tokens.canvas); got != "#FAF4ED" {
+		t.Fatalf("nearby custom canvas = %s", got)
+	}
+	nearby = updateNearby(nearby, pickerKeyT())
+	nearbyView := ansi.Strip(nearby.View().Content)
+	if !strings.Contains(nearbyView, "Applied: Rosé Pine Dawn") || !strings.Contains(nearbyView, "Harbor Night") || !strings.Contains(nearbyView, "Themes 1–14/14") {
+		t.Fatalf("nearby custom picker missing entries/state:\n%s", nearbyView)
 	}
 	_ = flight.Snapshot{}
 }

@@ -212,8 +212,11 @@ the picker. The picker shows applied and preview state separately (markers,
 labels, status line), immediate live preview, candidate swatches, and a sample
 metric preview with altitude and ground-speed sparklines where space permits;
 failed saves keep the picker open with a sanitized reason and Enter retry/Esc
-cancel. See [TUI themes](themes.md) for the config path table, persistence
-safety, and picker details.
+cancel. Locally defined custom themes under `<app config root>/themes` follow
+the same TUI-only discovery, validation, picker, and restart rules; invalid
+files produce stderr warnings and saved missing or invalid custom themes fall
+back to `auto`. See [TUI themes](themes.md) for the config path table,
+persistence safety, custom schema and examples, and picker details.
 
 ## Swedavia airport information
 

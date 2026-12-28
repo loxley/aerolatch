@@ -95,13 +95,14 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 		return errors.New("--tui cannot be combined with --once or --json")
 	}
 	var theme dashboard.Theme
+	var themeCatalog *dashboard.ThemeCatalog
 	var themePersister dashboard.ThemePersister
 	if set["theme"] && !*tui {
 		return errors.New("--theme requires --tui")
 	}
 	if *tui {
 		var err error
-		theme, themePersister, err = resolveCLITheme(*themeFlag, set["theme"])
+		theme, themeCatalog, themePersister, err = resolveCLIThemeWithDiagnostics(*themeFlag, set["theme"], errOut)
 		if err != nil {
 			return err
 		}
@@ -128,7 +129,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 				location = matches[0]
 			} else if interactive && !*jsonOutput {
 				var selected *flight.Location
-				selected, err = dashboard.ChoosePlaceWithOptions(ctx, os.Stdin, out, matches, dashboard.PlaceOptions{Theme: theme})
+				selected, err = dashboard.ChoosePlaceWithOptions(ctx, os.Stdin, out, matches, dashboard.PlaceOptions{Theme: theme, Catalog: themeCatalog})
 				if err == nil && selected == nil {
 					return nil
 				}
@@ -215,6 +216,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 				NewDetailRecorder: newNearbyDetailRecorderFactory(live.Name(), *interval, detailRecorders),
 				NewDetailWeb:      newNearbyDetailWebFactory(ctx, live.Name(), *interval, *timeout, detailWebs),
 				Theme:             theme,
+				Catalog:           themeCatalog,
 				ThemePersister:    themePersister,
 			})
 		return detailRecorders.finalize(runErr)

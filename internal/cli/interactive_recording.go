@@ -113,7 +113,7 @@ func runTrackTUIWithWeb(
 	web dashboard.WebLauncher,
 	track dashboard.Runner,
 ) error {
-	return runTrackTUIWithWebTheme(ctx, input, output, initial, interval, interactive, web, track, dashboard.Theme{}, nil)
+	return runTrackTUIWithWebTheme(ctx, input, output, initial, interval, interactive, web, track, dashboard.Theme{}, nil, nil)
 }
 
 func runTrackTUIWithWebTheme(
@@ -126,13 +126,14 @@ func runTrackTUIWithWebTheme(
 	web dashboard.WebLauncher,
 	track dashboard.Runner,
 	theme dashboard.Theme,
+	catalog *dashboard.ThemeCatalog,
 	persister dashboard.ThemePersister,
 ) error {
 	var recorder dashboard.Recorder
 	if interactive != nil {
 		recorder = interactive
 	}
-	runErr := dashboard.RunWithOptions(ctx, input, output, initial, interval, track, dashboard.RunOptions{Recorder: recorder, Web: web, Theme: theme, ThemePersister: persister})
+	runErr := dashboard.RunWithOptions(ctx, input, output, initial, interval, track, dashboard.RunOptions{Recorder: recorder, Web: web, Theme: theme, Catalog: catalog, ThemePersister: persister})
 	if interactive != nil {
 		runErr = interactive.finalize(runErr)
 	}

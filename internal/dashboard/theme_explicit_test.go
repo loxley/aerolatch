@@ -3,7 +3,6 @@ package dashboard
 import (
 	"fmt"
 	"image/color"
-	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,31 +17,6 @@ import (
 func colorHex(c color.Color) string {
 	r, g, b, _ := c.RGBA()
 	return fmt.Sprintf("#%02X%02X%02X", r>>8, g>>8, b>>8)
-}
-
-func hexRGB(value string) (float64, float64, float64) {
-	var r, g, b int
-	_, _ = fmt.Sscanf(strings.TrimPrefix(value, "#"), "%02x%02x%02x", &r, &g, &b)
-	return float64(r) / 255, float64(g) / 255, float64(b) / 255
-}
-
-func relativeLuminance(value string) float64 {
-	r, g, b := hexRGB(value)
-	lin := func(v float64) float64 {
-		if v <= 0.04045 {
-			return v / 12.92
-		}
-		return math.Pow((v+0.055)/1.055, 2.4)
-	}
-	return 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
-}
-
-func contrastRatio(a, b string) float64 {
-	la, lb := relativeLuminance(a), relativeLuminance(b)
-	if la < lb {
-		la, lb = lb, la
-	}
-	return (la + 0.05) / (lb + 0.05)
 }
 
 func TestThemeRegistryAndResolution(t *testing.T) {
