@@ -1,0 +1,17 @@
+{
+  "name": "Paper Light",
+  "colors": {
+    "canvas": "#FDF6E3",
+    "surface": "#EEE8D5",
+    "surfaceSelected": "#D3CBB8",
+    "rule": "#93A1A1",
+    "ink": "#073642",
+    "muted": "#546A70",
+    "subtle": "#657B83",
+    "accent": "#11696E",
+    "brand": "#0B56ED",
+    "good": "#606E00",
+    "warn": "#826300",
+    "bad": "#C92522"
+  }
+}

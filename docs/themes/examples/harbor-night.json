@@ -1,0 +1,8 @@
+{
+  "name": "Harbor Night",
+  "extends": "tokyo-night",
+  "colors": {
+    "accent": "#94E2D5",
+    "brand": "#89B4FA"
+  }
+}
