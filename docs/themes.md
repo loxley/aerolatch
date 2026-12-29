@@ -270,6 +270,28 @@ Explicit and custom themes:
   background-color (OSC 11) queries.
 - Restore the terminal after normal exit, cancellation, and terminal resizing.
 
+### Place picker
+
+The interactive Choose Location place picker follows the same semantic styling as
+the other TUIs: an `AEROLATCH / CHOOSE LOCATION` brand header (`brand` for
+`AEROLATCH`, `muted` for the location suffix, with compact width fallback), a
+muted matching-location subtitle that shortens on narrow widths (for example
+`Several places match. Pick one.` at 38 columns), location rows on normal
+surfaces, and a selected row on the selected surface with an accent bold `▸ `
+marker and label. At 80+ columns each row keeps the approved one-line layout
+(label, coordinates, ID). Below 80 columns, when body height permits four or
+more lines and the complete coordinate/ID detail fits the content width, rows
+render as two lines on one surface: marker plus label above a coordinate/ID
+detail line aligned beneath the label. When the full detail cannot fit, or the
+terminal is very short, rows fall back to compact one-line layouts that
+prioritize the full ID before label and coordinates, preserving distinguishable
+duplicate labels. Its footer is
+bottom-anchored with a blank separator and the bracketed hints
+`[↑↓] Select   [Enter] Choose   [Esc / q] Quit`; narrow widths wrap whole hint
+chips onto additional rows. `auto` keeps the adaptive palette and terminal
+default canvas, while explicit and custom themes paint the full viewport canvas.
+The picker starts with the resolved startup theme and has no `T` theme picker.
+
 ## Contrast and readability
 
 All 11 built-in explicit palettes and valid custom palettes must pass

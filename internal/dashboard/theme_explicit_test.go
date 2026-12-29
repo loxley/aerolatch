@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"aerolatch/internal/flight"
-
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -290,8 +288,35 @@ func TestExplicitThemeCanvasAcrossViews(t *testing.T) {
 	}
 
 	t.Run("place picker", func(t *testing.T) {
-		m := placeModel{places: []flight.Location{{Name: "Stockholm", Latitude: 59.33, Longitude: 18.07, ID: 1}}, width: 60, height: 12, styles: styles}
-		assertPaintedViewport(t, m.View().Content, 60, 12)
+		places := placePickerFixture()
+		for _, size := range []struct{ width, height int }{{120, 32}, {80, 24}, {60, 18}, {38, 12}} {
+			t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+				auto := placeModelForTest(places, size.width, size.height, 0, newPaletteFor(Theme{}))
+				explicit := placeModelForTest(places, size.width, size.height, 0, styles)
+				raw := explicit.View().Content
+				assertPaintedViewport(t, raw, size.width, size.height)
+				if a, b := strings.Join(trimmedStripped(auto.View().Content), "\n"), strings.Join(trimmedStripped(raw), "\n"); a != b {
+					t.Fatalf("explicit place picker content changed:\nAUTO:\n%s\nEXPLICIT:\n%s", a, b)
+				}
+				// Selected row surface remains visible on the explicit canvas.
+				selectedBG := colorHex(styles.tokens.surfaceSelected)
+				found := false
+				for _, line := range strings.Split(raw, "\n") {
+					if !strings.Contains(ansi.Strip(line), "▸ Kastrup") {
+						continue
+					}
+					_, bgs := lineBackgrounds(t, line)
+					for _, bg := range bgs {
+						if strings.Contains(bg, fmt.Sprintf("2;%d;%d;%d", parseHexByte(selectedBG, 1), parseHexByte(selectedBG, 2), parseHexByte(selectedBG, 3))) {
+							found = true
+						}
+					}
+				}
+				if !found {
+					t.Fatal("selected-row surface background not preserved on place picker canvas")
+				}
+			})
+		}
 	})
 	t.Run("detail and replay", func(t *testing.T) {
 		m := newModelWithPalette(fixture(at), 30*time.Second, styles)
