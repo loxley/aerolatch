@@ -382,7 +382,22 @@ func (c *AirportCache) readCache(path, sourceURL string, now time.Time) (*airpor
 		}
 		return nil, airportCacheReadError
 	}
-	defer file.Close()
+	closed := false
+	closeFile := func() {
+		if closed {
+			return
+		}
+		closed = true
+		_ = file.Close()
+	}
+	defer closeFile()
+	// Close the handle before best-effort removal: Windows rejects removing an
+	// open file with a sharing violation.
+	removeAfterClose := func() (*airportDataset, airportCacheReadStatus) {
+		closeFile()
+		removeInvalidAirportCache(path)
+		return nil, airportCacheReadInvalid
+	}
 	stat, err := file.Stat()
 	if err != nil {
 		return nil, airportCacheReadError
@@ -392,7 +407,7 @@ func (c *AirportCache) readCache(path, sourceURL string, now time.Time) (*airpor
 	}
 	if !stat.Mode().IsRegular() || stat.Size() > maxTotal {
 		if stat.Mode().IsRegular() {
-			removeInvalidAirportCache(path)
+			return removeAfterClose()
 		}
 		return nil, airportCacheReadInvalid
 	}
@@ -401,32 +416,26 @@ func (c *AirportCache) readCache(path, sourceURL string, now time.Time) (*airpor
 		return nil, airportCacheReadError
 	}
 	if int64(len(data)) > maxTotal {
-		removeInvalidAirportCache(path)
-		return nil, airportCacheReadInvalid
+		return removeAfterClose()
 	}
 	newline := bytes.IndexByte(data, '\n')
 	if newline <= 0 || newline+1 > c.maxMetadata {
-		removeInvalidAirportCache(path)
-		return nil, airportCacheReadInvalid
+		return removeAfterClose()
 	}
 	payload := data[newline+1:]
 	if int64(len(payload)) > c.maxPayload {
-		removeInvalidAirportCache(path)
-		return nil, airportCacheReadInvalid
+		return removeAfterClose()
 	}
 	metadata, validatedAt, err := c.parseCacheMetadata(data[:newline], sourceURL, now)
 	if err != nil {
-		removeInvalidAirportCache(path)
-		return nil, airportCacheReadInvalid
+		return removeAfterClose()
 	}
 	if metadata.PayloadBytes != int64(len(payload)) || metadata.PayloadSHA256 != sha256Hex(payload) {
-		removeInvalidAirportCache(path)
-		return nil, airportCacheReadInvalid
+		return removeAfterClose()
 	}
 	dataset, err := parseAirportIndex(payload, c.maxPayload)
 	if err != nil {
-		removeInvalidAirportCache(path)
-		return nil, airportCacheReadInvalid
+		return removeAfterClose()
 	}
 	dataset.metadata = metadata
 	dataset.validatedAt = validatedAt

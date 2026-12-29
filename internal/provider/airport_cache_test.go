@@ -583,6 +583,20 @@ func TestAirportCacheCorruptMetadataPayloadAndFileRecovery(t *testing.T) {
 			meta := testCacheMetadata(sourceURL, at, at, "", "", bad)
 			writeRaw(t, path, append(append(metaJSON(meta), '\n'), bad...))
 		}},
+		{"oversized metadata header", func(t *testing.T, path, sourceURL string, payload []byte) {
+			meta := testCacheMetadata(sourceURL, at, at, strings.Repeat("e", 16350), "", payload)
+			writeRaw(t, path, append(append(metaJSON(meta), '\n'), payload...))
+		}},
+		{"metadata payload size over limit", func(t *testing.T, path, sourceURL string, payload []byte) {
+			meta := testCacheMetadata(sourceURL, at, at, "", "", payload)
+			meta.PayloadBytes = 600
+			writeRaw(t, path, append(append(metaJSON(meta), '\n'), payload...))
+		}},
+		{"oversized payload after open", func(t *testing.T, path, sourceURL string, _ []byte) {
+			bad := bytes.Repeat([]byte("x"), 513)
+			meta := testCacheMetadata(sourceURL, at, at, "", "", bad)
+			writeRaw(t, path, append(append(metaJSON(meta), '\n'), bad...))
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -611,6 +625,37 @@ func TestAirportCacheCorruptMetadataPayloadAndFileRecovery(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("invalid cache file removal with refresh failure", func(t *testing.T) {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}))
+				defer server.Close()
+				dir := t.TempDir()
+				path := filepath.Join(dir, airportCacheFileName)
+				tc.apply(t, path, server.URL, basePayload)
+				var warnings []string
+				cache := NewAirportCache(AirportCacheOptions{
+					Dir: dir, Now: func() time.Time { return at }, MaxPayloadBytes: 512, MaxValidatorBytes: 16,
+					Warn: func(message string) { warnings = append(warnings, message) },
+				})
+				_, err := lookupWithCache(context.Background(), cache, server.Client(), server.URL, "ALC")
+				if err == nil || !strings.Contains(err.Error(), "OurAirports: HTTP 503") {
+					t.Fatalf("refresh failure error = %v", err)
+				}
+				if requests.Load() != 1 || len(warnings) != 0 {
+					t.Fatalf("requests=%d warnings=%v", requests.Load(), warnings)
+				}
+				if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("invalid cache file was not removed after close: %v", statErr)
+				}
+			})
+		}
+	})
 
 	t.Run("oversized cache file is rejected before read", func(t *testing.T) {
 		var requests atomic.Int32
