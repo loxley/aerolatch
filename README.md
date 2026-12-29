@@ -100,6 +100,9 @@ Alternatively, run directly with `go run . track D85373` or install with
 
 # Optional TUI themes; --theme > AEROLATCH_THEME > saved config > auto; requires --tui.
 ./aerolatch track NSZ4366 --provider adsb.fi --tui --theme catppuccin-mocha
+# Optional opt-in aircraft photo in live Track or Nearby detail (Airport-Data.com).
+./aerolatch track NSZ4366 --provider adsb.fi --tui --photo
+./aerolatch nearby --city Stockholm --country SE --tui --photo
 AEROLATCH_THEME=tokyo-night ./aerolatch nearby --city Stockholm --country SE --tui
 ./aerolatch replay stockholm.ndjson --tui --theme solarized-light
 
@@ -165,6 +168,7 @@ Use `nearby` to list aircraft around a city or supplied coordinates, nearest fir
 
 ```sh
 ./aerolatch nearby --city Stockholm --country SE --tui
+./aerolatch nearby --city Stockholm --country SE --tui --photo
 ./aerolatch nearby --city "Cambridge" --country GB --once
 ./aerolatch nearby --place-id 2673730 --radius 50 --once
 ./aerolatch nearby --lat 59.33 --lon 18.07 --radius 25 --provider adsb.fi --tui
@@ -219,6 +223,28 @@ With `SWEDAVIA_API_KEY` exported, selected flights involving a covered airport
 also use the existing Swedavia dated-flight matching and reported status/times.
 Airport checks run in the background and continue after ADS-B disappears. Use
 `--swedavia off` to opt out; the nearby list itself never queries flight boards.
+
+`--photo` is an explicit opt-in for Nearby detail (`--photo requires --tui`);
+it is unavailable in replay and does nothing in plain, JSON, or live-web modes.
+The nearby list itself never displays photographs, makes no Airport-Data.com
+requests, and shows no image or caption even when `--photo` is enabled on a
+supported wide terminal. After Enter opens the selected aircraft’s detail
+view, the same rules as live Track apply: a real terminal protocol (Kitty,
+Sixel, or iTerm2; never HalfBlocks), sufficient layout space, and a stable
+registration or mode-s hex are required before one Airport-Data.com thumbnail
+lookup is made; the caption beneath the image reads
+`Photo: <photographer> · airport-data.com` (or `Unknown photographer`) and Help
+includes the sanitized attribution and original photo page link. Image and
+failure entries are cached in memory for up to eight identities across Nearby
+and detail transitions within the same Nearby TUI session, so re-entering the
+same aircraft reuses its cached result or failure while different aircraft
+cache independently; separate CLI invocations do not share cache state.
+Returning to the list removes the active image and caption, cancels and ignores
+pending detail photo lookups, and restores the normal Nearby layout. Selecting
+another aircraft never displays the previous aircraft’s photo, caption, or Help
+link; late results from the previous detail session are ignored. See
+[Aircraft photo](#aircraft-photo) for local usage commands and verification
+status.
 
 Defaults are a **25 nm radius** and **10-second polling**, configurable with
 `--radius` (integer 1–250 nm) and `--interval` (5s–24h). Plain output, `--once`,
@@ -478,6 +504,31 @@ text drops before airport codes or the progress indicator are truncated.
 Retained or stale positions keep the existing freshness labels. This indicator
 is TUI-only and is not added to JSON, snapshots, or recordings.
 
+`--photo` is an explicit opt-in for the live Track TUI and for Nearby
+selected-aircraft detail (`--photo requires --tui` on both commands); it is
+unavailable in replay and does nothing in plain, JSON, or web modes. The Nearby
+list itself never displays or requests photographs; the feature applies only
+after Enter opens an aircraft’s detail view, using the same capability,
+layout, identity, caching, cancellation, and attribution rules described in
+[Nearby aircraft](#nearby-aircraft). When the selected aircraft has a stable
+registration or mode-s hex, the terminal supports a real image protocol
+(Kitty, Sixel, or iTerm2; never HalfBlocks), and the layout has room, Track (and
+Nearby detail) looks up one thumbnail from Airport-Data.com using the selected
+registration first and falling back to mode-s hex. Results and failures are
+cached in memory for up to eight stable identities per session and are never
+written to recordings or exports. The photo appears to the right of the metric
+grid within the 78-column body cap plus a 2-cell gutter, with 24–38 cell image
+width and at least 8 image rows when height permits; the caption immediately
+beneath the image always reads `Photo: <photographer> · airport-data.com`
+(falling back to `Unknown photographer`) and Help retains the sanitized
+photographer credit and original Airport-Data.com photo page link. Loading,
+failures, unsupported terminals, narrow/short or scrolled layouts,
+Help/picker/replay transitions, identity changes, and exit omit the image.
+Photo lookup never changes adsbdb route/aircraft behavior,
+JSON/snapshot/recording schemas, or polling. See
+[Aircraft photo](#aircraft-photo) for local usage commands and verification
+status.
+
 When the current airport report is a matched Swedavia flight, the header uses
 the matched identity (`SAS409 · SK409  A20N · SE-ROO`),
 `AIRPORT ROUTE · SWEDAVIA`, and up to three consecutive board-direction lines
@@ -589,6 +640,67 @@ presses do not trigger API calls: the existing tracker controls polling and retr
 After a fatal tracking error the dashboard displays **STOPPED** for inspection;
 press `q` to exit and return the error status. Exiting, cancellation, and signals
 restore the terminal's normal screen, cursor, and input settings.
+
+### Aircraft photo
+
+`--photo` is opt-in and requires `--tui`. It needs a terminal with a real image
+protocol (Kitty, Sixel, or iTerm2; HalfBlocks remains unsupported and disabled
+by design) and enough layout room: typically at least 106 columns at the
+current terminal height for the right-side photo panel, with space for the
+metric grid and at least 8 image rows. Narrower or shorter layouts hide the
+photo and keep the normal layout. A live lookup also requires a live aircraft
+whose Airport-Data.com record has a thumbnail.
+
+Direct Track examples:
+
+```sh
+go run . track --hex <ICAO24> --tui --photo
+go run . track --registration <REGISTRATION> --tui --photo
+go run . track --callsign <CALLSIGN> --tui --photo
+
+# Concrete examples (replace with a currently live aircraft):
+go run . track --hex 407464 --tui --photo
+go run . track --registration G-TTNA --tui --photo
+```
+
+Replace the placeholder values with a live aircraft identity. The concrete
+examples require live network access and an aircraft whose Airport-Data.com
+record has a thumbnail; otherwise the photo panel remains empty.
+
+Nearby-to-Track photo flow:
+
+```sh
+go run . nearby --city Stockholm --country SE --tui --photo
+# Or use a coordinate reference point:
+go run . nearby --lat 59.33 --lon 18.07 --tui --photo
+```
+
+The Nearby list itself never shows a photo or requests Airport-Data.com. Press
+Enter on an aircraft to open Track detail and load its photo; press Esc to
+return to Nearby (the photo is removed), and change the aircraft selection to
+verify that no stale image appears for the new selection.
+
+Verification status in this environment:
+
+- Native Kitty graphics rendering was verified in an isolated Kitty 0.51.1
+  window using a synthetic image fixture (no live Airport-Data.com photo or
+  network) at `TERM=xterm-kitty`. Verified scenarios: Track-detail image
+  rendering through the Nearby→Track flow (shared Track photo view; the
+  standalone direct Track CLI path was not separately exercised); resize from
+  wide-supported to narrow-hidden and back to wide-restored; Help hiding the
+  image while showing the credit and photo page link; theme picker hiding the
+  image and restoring it on close; returning to Nearby removing the image;
+  selecting another aircraft showing its own distinct image and credit with no
+  stale photo; and clean exit.
+- Native Sixel and iTerm2 rendering protocols have **not** been verified in
+  this environment.
+- Live Airport-Data.com provider/network retrieval and real photo rendering
+  have **not** been verified in this environment; automated tests use offline
+  mocks and synthetic image fixtures.
+- HalfBlocks remains unsupported and disabled by design.
+- Public release authorization remains separate from local
+  implementation/testing; see the Airport-Data.com licensing note under
+  [Data sources and attribution](#data-sources-and-attribution).
 
 ### TUI themes
 
@@ -1005,6 +1117,16 @@ attribution and redistribution obligations below are separate.
   explicit permission; review those notices before sharing exported route data.
   Crediting the adsbdb project and its data contributors is appropriate when
   referencing the service.
+- [Airport-Data.com](https://airport-data.com/): optional aircraft thumbnail
+  lookup for live Track `--photo` and Nearby detail `--photo` only, made via the
+  public `ac_thumb.json` endpoint and held only in memory for the current TUI
+  session (the Nearby list never requests photos). Photographer credit and the
+  original sanitized photo page link are displayed; image bytes, URLs, and
+  metadata are never persisted to recordings or exports. Photo lookup is
+  opt-in; explicit licensing confirmation for Airport-Data.com photo usage
+  remains pending/uncertain (the maintainer waived licensing verification as a
+  blocker for local implementation/testing only; public release authorization
+  is a separate maintainer decision).
 - [ADSB.lol](https://www.adsb.lol/docs/open-data/api/): community-run live
   aircraft observations made available under
   [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). When publicly

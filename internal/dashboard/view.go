@@ -124,7 +124,11 @@ func (m model) help(width int) string {
 			"Sharing the URL or token grants live access while this session runs; leave or quit to end it.",
 			"No external requests are made until optional OpenFreeMap basemap opt-in.")
 	}
-	lines = append(lines, formatKeyHint("↑ / k", "Older events"), formatKeyHint("↓ / j", "Newer events"), formatKeyHint("PgUp/PgDn", "Scroll panels in short/narrow terminals"), formatKeyHint("Home / g", "Return to the top and newest events"), formatKeyHint("? / Esc", "Toggle / close this help"), "", "Colors: green = live/surface evidence; amber = stale or possible landing.", "Possible landing: airborne-to-surface transition, or approach + coverage loss.", "Likely landed: distinct fresh surface reports with a 3-second debounce.", "Charts show distinct fixes, not evenly spaced time samples; · marks gaps.", "Screen updates do not make API requests. Trend/event history is session-only.", "", "CURRENT DETAILS", "Route: "+m.routeSummary(),
+	lines = append(lines, formatKeyHint("↑ / k", "Older events"), formatKeyHint("↓ / j", "Newer events"), formatKeyHint("PgUp/PgDn", "Scroll panels in short/narrow terminals"), formatKeyHint("Home / g", "Return to the top and newest events"), formatKeyHint("? / Esc", "Toggle / close this help"), "", "Colors: green = live/surface evidence; amber = stale or possible landing.", "Possible landing: airborne-to-surface transition, or approach + coverage loss.", "Likely landed: distinct fresh surface reports with a 3-second debounce.", "Charts show distinct fixes, not evenly spaced time samples; · marks gaps.", "Screen updates do not make API requests. Trend/event history is session-only.", "", "CURRENT DETAILS", "Route: "+m.routeSummary())
+	if photoLines := m.photoHelpLines(); len(photoLines) > 0 {
+		lines = append(lines, photoLines...)
+	}
+	lines = append(lines,
 		"Route progress: approximate reduction in straight-line distance from the route origin to the destination using the latest valid position; routes at least 1 NM apart are eligible and shorter routes are omitted.",
 		"Not actual flight-path completion, not time-based, capped at ~99%, and not landing confirmation.")
 	if a, retained := m.aircraft(); a != nil {
@@ -307,10 +311,37 @@ func (m model) View() tea.View {
 		bodyLines = append([]string(nil), allLines[offset:min(len(allLines), offset+available)]...)
 		footerLines = []string{m.footerLine(viewport), m.helpKeysLine(viewport, len(allLines) > available, offset, len(allLines))}
 	} else {
-		allLines := m.trackBodyLines(bodyWidth, available)
+		layout := m.trackBodyLayout(bodyWidth, available)
+		allLines := layout.lines
+		bodyFrameWidth := bodyWidth
+		var photoImage *tea.Image
+		if panel, ok := m.photoPanel(layout.metricRows); ok {
+			metrics := allLines[layout.metricStart : layout.metricStart+layout.metricRows]
+			combined := joinColumns([][]string{metrics, panel.lines}, []int{bodyWidth, panel.width}, photoGutter)
+			updated := make([]string, 0, len(allLines)+len(combined)-len(metrics))
+			updated = append(updated, allLines[:layout.metricStart]...)
+			updated = append(updated, combined...)
+			updated = append(updated, allLines[layout.metricStart+layout.metricRows:]...)
+			allLines = updated
+			bodyFrameWidth = bodyWidth + photoGutter + panel.width
+			photoImage = &tea.Image{
+				Image:  panel.image.Image,
+				Key:    "photo:" + panel.key,
+				X:      1 + bodyWidth + photoGutter,
+				Y:      len(headerLines) + layout.metricStart,
+				Width:  panel.width,
+				Height: panel.imageHeight,
+			}
+		}
 		offset := min(m.bodyOffset, max(0, len(allLines)-available))
 		bodyLines = append([]string(nil), allLines[offset:min(len(allLines), offset+available)]...)
 		footerLines = []string{m.footerLine(viewport), m.keysLine(viewport, len(allLines) > available, offset, len(allLines))}
+		rows := composeViewport(headerLines, bodyLines, footerLines, viewport, bodyFrameWidth, m.height)
+		view := m.styles.themedView(strings.Join(rows, "\n"), m.width, m.height)
+		if photoImage != nil {
+			view.Images = []tea.Image{*photoImage}
+		}
+		return view
 	}
 	rows := composeViewport(headerLines, bodyLines, footerLines, viewport, bodyWidth, m.height)
 	return m.styles.themedView(strings.Join(rows, "\n"), m.width, m.height)

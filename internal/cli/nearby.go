@@ -19,6 +19,7 @@ import (
 	"aerolatch/internal/geo"
 	"aerolatch/internal/interference"
 	"aerolatch/internal/nearby"
+	"aerolatch/internal/photo"
 	"aerolatch/internal/provider"
 	"aerolatch/internal/recording"
 
@@ -42,11 +43,12 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 	once := fs.Bool("once", false, "print one result and exit")
 	jsonOutput := fs.Bool("json", false, "emit newline-delimited JSON nearby snapshots")
 	tui := fs.Bool("tui", false, "interactive nearby list; Enter tracks a plane, Esc returns")
+	photoFlag := fs.Bool("photo", false, "show aircraft photo in Nearby detail TUI (requires --tui; Airport-Data.com)")
 	gnssMonitor := fs.Bool("gnss-monitor", false, "compare nearby aircraft navigation reports for possible GNSS interference (experimental)")
 	recordPath := fs.String("record", "", "write nearby snapshots to a new NDJSON recording file")
 	themeFlag := fs.String("theme", "", "TUI theme name or auto (also AEROLATCH_THEME)")
 	fs.Usage = func() {
-		fmt.Fprint(errOut, "Usage: aerolatch nearby (--city CITY [--country CODE] | --place-id ID | --lat LAT --lon LON) [options]\nDistances are measured from the selected reference point, not a detected device position.\n")
+		fmt.Fprint(errOut, "Usage: aerolatch nearby (--city CITY [--country CODE] | --place-id ID | --lat LAT --lon LON) [options]\nDistances are measured from the selected reference point, not a detected device position.\n--photo is opt-in for selected-aircraft detail only (requires --tui); the nearby list never requests or shows photos.\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -99,6 +101,9 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 	var themePersister dashboard.ThemePersister
 	if set["theme"] && !*tui {
 		return errors.New("--theme requires --tui")
+	}
+	if set["photo"] && !*tui {
+		return errors.New("--photo requires --tui")
 	}
 	if *tui {
 		var err error
@@ -201,6 +206,10 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 		detailRecorders := &nearbyDetailRecorderSlot{}
 		detailWebs := &nearbyDetailWebSlot{}
 		defer detailWebs.finalize()
+		var photoLoader dashboard.PhotoLoader
+		if *photoFlag {
+			photoLoader = photo.NewClient(client)
+		}
 		runErr := dashboard.BrowseWithOptions(ctx, os.Stdin, out, initial, *interval,
 			scan, func(ctx context.Context, selection flight.Selection, emit func(flight.Snapshot) error) error {
 				controller := detailWebs.current()
@@ -218,6 +227,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 				Theme:             theme,
 				Catalog:           themeCatalog,
 				ThemePersister:    themePersister,
+				Photo:             photoLoader,
 			})
 		return detailRecorders.finalize(runErr)
 	}

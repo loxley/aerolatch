@@ -15,6 +15,7 @@ import (
 
 	"aerolatch/internal/dashboard"
 	"aerolatch/internal/flight"
+	"aerolatch/internal/photo"
 	"aerolatch/internal/provider"
 	"aerolatch/internal/recording"
 	"aerolatch/internal/schedule"
@@ -32,8 +33,8 @@ const usage = `Usage:
   aerolatch track --registration REGISTRATION [options]
   aerolatch departures AIRPORT [--date YYYY-MM-DD] [--json]
   aerolatch arrivals AIRPORT [--date YYYY-MM-DD] [--json]
-  aerolatch nearby --city CITY [--country CODE] [--radius NM] [--tui] [--gnss-monitor] [--record FILE]
-  aerolatch nearby --lat LAT --lon LON [--radius NM] [--once] [--json] [--gnss-monitor] [--record FILE]
+  aerolatch nearby --city CITY [--country CODE] [--radius NM] [--tui] [--photo] [--gnss-monitor] [--record FILE]
+  aerolatch nearby --lat LAT --lon LON [--radius NM] [--once] [--json] [--photo] [--gnss-monitor] [--record FILE]
   aerolatch replay FILE [--plain|--json|--tui|--summary|--html OUTPUT] [--basemap openfreemap] [--gnss-monitor] [--speed N]
 
 Examples:
@@ -53,6 +54,7 @@ Examples:
   aerolatch departures ARN --date 2026-10-21
   aerolatch track D84487 --origin ARN --date 2026-10-21 --tui
   aerolatch nearby --city Stockholm --country SE --radius 25 --tui
+  aerolatch nearby --city Stockholm --country SE --tui --photo
   aerolatch nearby --city Stockholm --country SE --record stockholm.ndjson
   aerolatch replay stockholm.ndjson --summary
   aerolatch replay flight.ndjson --tui --speed 10
@@ -66,6 +68,12 @@ with --tui, --json and --once. --record works with --web and records every
 displayed snapshot independently of live history truncation. Sharing the URL or
 token grants live access while the command runs; optional OpenFreeMap basemap
 tile requests are opt-in and external.
+
+Aircraft photo: --photo is opt-in for live Track --tui and for Nearby
+selected-aircraft detail (--tui), looking up an in-memory Airport-Data.com
+thumbnail using the selected registration or mode-s hex. The nearby list itself
+never requests or displays photos. It is not used by plain, JSON, replay, or web
+modes.
 
 Free live data: adsbdb, ADSB.lol or ADSB.fi. Optional provider key: ADSB_LOL_API_KEY.
 Optional airport data: SWEDAVIA_API_KEY.
@@ -108,6 +116,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	jsonOutput := fs.Bool("json", false, "emit newline-delimited JSON snapshots")
 	tui := fs.Bool("tui", false, "show the interactive radar-style terminal dashboard")
 	web := fs.Bool("web", false, "serve a loopback-only live browser view and print its capability URL to stderr")
+	photoFlag := fs.Bool("photo", false, "show aircraft photo in live Track TUI (requires --tui; Airport-Data.com)")
 	noOpen := fs.Bool("no-open", false, "do not open the live browser view automatically (requires --web)")
 	callsignFlag := fs.String("callsign", "", "track an operational callsign directly, skipping flight lookup")
 	hexFlag := fs.String("hex", "", "track a six-digit ICAO hex address directly, skipping flight lookup")
@@ -140,6 +149,9 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	}
 	if *noOpen && !*web {
 		return errors.New("--no-open requires --web")
+	}
+	if *photoFlag && !*tui {
+		return errors.New("--photo requires --tui")
 	}
 	if *tui && (*jsonOutput || *once) {
 		return errors.New("--tui requires continuous interactive tracking; it cannot be combined with --json or --once")
@@ -362,7 +374,11 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		track := func(ctx context.Context, emit func(flight.Snapshot) error) error {
 			return tracker.Run(ctx, live, options, trackTUIWebEmit(record, webController.Publish, emit))
 		}
-		return runTrackTUIWithWebTheme(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, webController, track, theme, themeCatalog, themePersister)
+		var photoLoader dashboard.PhotoLoader
+		if *photoFlag {
+			photoLoader = photo.NewClient(client)
+		}
+		return runTrackTUIWithWebThemePhoto(ctx, os.Stdin, out, initial, *interval, interactiveRecorder, webController, track, theme, themeCatalog, themePersister, photoLoader)
 	}
 	var emit func(flight.Snapshot) error
 	if *jsonOutput {

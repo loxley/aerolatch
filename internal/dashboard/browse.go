@@ -43,6 +43,8 @@ type BrowseOptions struct {
 	Catalog *ThemeCatalog
 	// ThemePersister persists a theme chosen in the runtime picker; nil is in-memory only.
 	ThemePersister ThemePersister
+	// Photo enables optional Airport-Data.com photos in selected-aircraft detail only.
+	Photo PhotoLoader
 }
 
 // Browse owns one terminal/input reader for the entire navigation session.
@@ -71,7 +73,11 @@ func browse(ctx context.Context, input io.Reader, output io.Writer, initial flig
 	requests := make(chan browserRequest, 1)
 	webCloser := newWebCloseTracker()
 	m := browserModel{nearby: newNearbyWithTheme(initial, interval, options.Theme, options.Catalog, options.ThemePersister), initial: initial, interval: interval, generation: 1,
-		newDetailRecorder: options.NewDetailRecorder, newDetailWeb: options.NewDetailWeb, webCloser: webCloser}
+		newDetailRecorder: options.NewDetailRecorder, newDetailWeb: options.NewDetailWeb, webCloser: webCloser,
+		photoLoader: options.Photo, photoContext: runCtx}
+	if options.Photo != nil {
+		m.photoStore = newPhotoCacheStore()
+	}
 	m.nearby.detailDisabled = track == nil
 	m.transition = func(req browserRequest) tea.Cmd {
 		return func() tea.Msg {
@@ -207,6 +213,14 @@ type browserModel struct {
 	detailWeb         WebLauncher
 	detailWebSession  *webCloseSession
 	webCloser         *webCloseTracker
+	photoLoader       PhotoLoader
+	photoContext      context.Context
+	photoProtocol     tea.ImageProtocol
+	photoCellWidth    int
+	photoCellHeight   int
+	photoStore        *photoCacheStore
+	detailPhotoSerial uint64
+	detailCancel      context.CancelFunc
 }
 
 // closeDetailWeb synchronously detaches the current detail launcher so stale
@@ -242,16 +256,79 @@ func (m *browserModel) attachDetailWeb(web WebLauncher) {
 	m.detail.webURL = ""
 }
 
-func (m browserModel) Init() tea.Cmd { return tick() }
+func (m browserModel) Init() tea.Cmd {
+	if m.photoLoader != nil {
+		return tea.Batch(tick(), tea.RequestImageSupport)
+	}
+	return tick()
+}
+
+func (m *browserModel) cancelDetailPhoto() {
+	if m.detailCancel != nil {
+		m.detailCancel()
+		m.detailCancel = nil
+	}
+}
+
+func (m *browserModel) detachDetailPhoto() {
+	m.cancelDetailPhoto()
+	m.detail.photoEnabled = false
+	m.detail.photoLoader = nil
+	m.detail.photoContext = nil
+	m.detail.photoProtocol = 0
+	m.detail.photoCellWidth = 0
+	m.detail.photoCellHeight = 0
+	m.detail.photoStore = nil
+	m.detail.photoLoadingKey = ""
+	m.detail.photoSession = 0
+}
+
+func (m *browserModel) attachDetailPhoto() {
+	if m.photoLoader == nil {
+		return
+	}
+	if m.photoStore == nil {
+		m.photoStore = newPhotoCacheStore()
+	}
+	base := m.photoContext
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithCancel(base)
+	m.detailPhotoSerial++
+	m.detailCancel = cancel
+	m.detail.photoEnabled = true
+	m.detail.photoLoader = m.photoLoader
+	m.detail.photoContext = ctx
+	m.detail.photoProtocol = m.photoProtocol
+	m.detail.photoCellWidth = m.photoCellWidth
+	m.detail.photoCellHeight = m.photoCellHeight
+	m.detail.photoStore = m.photoStore
+	m.detail.photoSession = m.detailPhotoSerial
+}
 
 func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
 		n, _ := m.nearby.Update(msg)
 		m.nearby = n.(nearbyModel)
-		d, _ := m.detail.Update(msg)
+		d, detailCmd := m.detail.Update(msg)
 		m.detail = d.(model)
+		if m.detailMode {
+			return m, detailCmd
+		}
 		return m, nil
+	case tea.ImageSupportMsg:
+		m.photoProtocol = msg.Protocol
+		m.photoCellWidth = msg.CellWidth
+		m.photoCellHeight = msg.CellHeight
+		if !m.detailMode {
+			return m, nil
+		}
+	case photoResultMsg:
+		if !m.detailMode || !m.detail.photoEnabled || m.detail.photoLoader == nil {
+			return m, nil
+		}
 	case browserData:
 		if msg.generation != m.generation {
 			return m, nil
@@ -273,12 +350,14 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			switch key.String() {
 			case "q", "ctrl+c":
 				m.closeDetailWeb()
+				m.cancelDetailPhoto()
 			}
 		}
 		next, cmd := m.detail.Update(message)
 		m.detail = next.(model)
 		if m.detail.recordError != nil {
 			m.closeDetailWeb()
+			m.detachDetailPhoto()
 			return m, tea.Quit
 		}
 		if m.detail.finished {
@@ -286,6 +365,7 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.detail.returnToNearby {
 			m.closeDetailWeb()
+			m.detachDetailPhoto()
 			selected := m.nearby.selected
 			width, height := m.nearby.width, m.nearby.height
 			disabled := m.nearby.detailDisabled
@@ -309,6 +389,7 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.closeDetailWeb()
+		m.detachDetailPhoto()
 		var recorder Recorder
 		if m.newDetailRecorder != nil {
 			recorder = m.newDetailRecorder(selection)
@@ -325,6 +406,7 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.detail.recording = recorder.Status()
 		}
 		m.detail.width, m.detail.height = m.nearby.width, m.nearby.height
+		m.attachDetailPhoto()
 		m.detailMode = true
 		m.generation++
 		return m, m.transition(browserRequest{generation: m.generation, hex: hex, selection: selection})

@@ -129,11 +129,30 @@ func runTrackTUIWithWebTheme(
 	catalog *dashboard.ThemeCatalog,
 	persister dashboard.ThemePersister,
 ) error {
+	return runTrackTUIWithWebThemePhoto(ctx, input, output, initial, interval, interactive, web, track, theme, catalog, persister, nil)
+}
+
+func runTrackTUIWithWebThemePhoto(
+	ctx context.Context,
+	input io.Reader,
+	output io.Writer,
+	initial flight.Snapshot,
+	interval time.Duration,
+	interactive *interactiveTrackRecorder,
+	web dashboard.WebLauncher,
+	track dashboard.Runner,
+	theme dashboard.Theme,
+	catalog *dashboard.ThemeCatalog,
+	persister dashboard.ThemePersister,
+	photoLoader dashboard.PhotoLoader,
+) error {
 	var recorder dashboard.Recorder
 	if interactive != nil {
 		recorder = interactive
 	}
-	runErr := dashboard.RunWithOptions(ctx, input, output, initial, interval, track, dashboard.RunOptions{Recorder: recorder, Web: web, Theme: theme, Catalog: catalog, ThemePersister: persister})
+	runErr := dashboard.RunWithOptions(ctx, input, output, initial, interval, track, dashboard.RunOptions{
+		Recorder: recorder, Web: web, Theme: theme, Catalog: catalog, ThemePersister: persister, Photo: photoLoader,
+	})
 	if interactive != nil {
 		runErr = interactive.finalize(runErr)
 	}
