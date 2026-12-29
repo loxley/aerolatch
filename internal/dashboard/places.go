@@ -73,18 +73,190 @@ func (m placeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m placeModel) View() tea.View {
-	lines := []string{"AEROLATCH / CHOOSE LOCATION", "Several places match. Distances use the selected city point.", ""}
-	count := max(1, m.height-6)
-	offset := max(0, m.index-count+1)
-	for i := offset; i < min(len(m.places), offset+count); i++ {
-		marker := "  "
-		if i == m.index {
-			marker = "▸ "
-		}
-		p := m.places[i]
-		lines = append(lines, fmt.Sprintf("%s%s · %.5f, %.5f · ID %d", marker, clean(p.Label()), p.Latitude, p.Longitude, p.ID))
+func placeSubtitle(width int) string {
+	candidates := []string{
+		"Several places match. Distances use the selected city point.",
+		"Several places match. Distances use the city point.",
+		"Several places match. Pick one.",
+		"Pick a place.",
+		"Pick one.",
 	}
-	lines = append(lines, "", "↑↓ / j k select · Enter choose · Esc / q quit")
-	return m.styles.themedView(bounded(strings.Join(lines, "\n"), m.width, m.height), m.width, m.height)
+	for _, candidate := range candidates {
+		if ansiWidth(candidate) <= width {
+			return candidate
+		}
+	}
+	return candidates[len(candidates)-1]
+}
+
+func (m placeModel) headerLines(width int) []string {
+	const fullBrand = "AEROLATCH / CHOOSE LOCATION"
+	brandLine := m.styles.brand.Render("AEROLATCH") + m.styles.muted.Render(" / CHOOSE LOCATION")
+	if ansiWidth(fullBrand) > width {
+		brandLine = m.styles.brand.Render("AEROLATCH")
+	}
+	return []string{
+		fit(brandLine, width),
+		renderInlineSpans(m.styles, width, inlineSpan{text: placeSubtitle(width), tone: toneMuted}),
+		"",
+	}
+}
+
+func (m placeModel) footerLines(width int) []string {
+	hints := []keyHint{
+		{Key: "↑↓", Label: "Select", Tone: toneMuted, Priority: 100},
+		{Key: "Enter", Label: "Choose", Tone: toneMuted, Priority: 90},
+		{Key: "Esc / q", Label: "Quit", Tone: toneMuted, Priority: 80},
+	}
+	footer := []string{""}
+	for _, row := range wrapKeyHints(width, hints) {
+		if line := renderKeyHints(m.styles, width, row); line != "" {
+			footer = append(footer, line)
+		}
+	}
+	return footer
+}
+
+func placeMarkerSpan(selected bool) inlineSpan {
+	if selected {
+		return inlineSpan{text: "▸ ", tone: toneAccent, bold: true}
+	}
+	return inlineSpan{text: "  ", tone: toneMuted}
+}
+
+func placeLabelSpan(location flight.Location, selected bool) inlineSpan {
+	tone := toneNeutral
+	if selected {
+		tone = toneAccent
+	}
+	return inlineSpan{text: clean(location.Label()), tone: tone, bold: true}
+}
+
+func placeCoordinates(location flight.Location) string {
+	return fmt.Sprintf("%.5f, %.5f", location.Latitude, location.Longitude)
+}
+
+func placeID(location flight.Location) string {
+	return fmt.Sprintf("ID %d", location.ID)
+}
+
+func placeRowSpans(location flight.Location, selected bool) []inlineSpan {
+	return []inlineSpan{
+		placeMarkerSpan(selected),
+		placeLabelSpan(location, selected),
+		{text: " · ", tone: toneSubtle},
+		{text: placeCoordinates(location), tone: toneMuted},
+		{text: " · ", tone: toneSubtle},
+		{text: placeID(location), tone: toneMuted},
+	}
+}
+
+func placeDetailSpans(location flight.Location, width int) []inlineSpan {
+	coords := placeCoordinates(location)
+	sep := " · "
+	id := placeID(location)
+	detailWidth := ansiWidth(coords) + ansiWidth(sep) + ansiWidth(id)
+	indent := 0
+	contentWidth := surfaceContentWidth(width)
+	switch {
+	case contentWidth >= 2+detailWidth:
+		indent = 2
+	case contentWidth >= 1+detailWidth:
+		indent = 1
+	}
+	spans := make([]inlineSpan, 0, 4)
+	if indent > 0 {
+		spans = append(spans, inlineSpan{text: strings.Repeat(" ", indent), tone: toneMuted})
+	}
+	return append(spans,
+		inlineSpan{text: coords, tone: toneMuted},
+		inlineSpan{text: sep, tone: toneSubtle},
+		inlineSpan{text: id, tone: toneMuted},
+	)
+}
+
+func placeCompactRowSpans(location flight.Location, selected bool) []inlineSpan {
+	idTone := toneNeutral
+	if selected {
+		idTone = toneAccent
+	}
+	return []inlineSpan{
+		placeMarkerSpan(selected),
+		{text: placeID(location), tone: idTone, bold: true},
+		{text: " · ", tone: toneSubtle},
+		placeLabelSpan(location, selected),
+		{text: " · ", tone: toneSubtle},
+		{text: placeCoordinates(location), tone: toneMuted},
+	}
+}
+
+func placeRowRenderer(p palette, selected bool) func(palette, int, ...inlineSpan) string {
+	if selected {
+		return renderSelectedSurfaceRow
+	}
+	return renderSurfaceRow
+}
+
+func (m placeModel) renderPlaceRow(location flight.Location, selected bool, width int) string {
+	render := placeRowRenderer(m.styles, selected)
+	return render(m.styles, width, placeRowSpans(location, selected)...)
+}
+
+func (m placeModel) renderTwoLineRow(location flight.Location, selected bool, width int) []string {
+	render := placeRowRenderer(m.styles, selected)
+	line1 := render(m.styles, width, placeMarkerSpan(selected), placeLabelSpan(location, selected))
+	line2 := render(m.styles, width, placeDetailSpans(location, width)...)
+	return []string{line1, line2}
+}
+
+func (m placeModel) renderCompactRow(location flight.Location, selected bool, width int) string {
+	render := placeRowRenderer(m.styles, selected)
+	return render(m.styles, width, placeCompactRowSpans(location, selected)...)
+}
+
+func (m placeModel) bodyLines(width, height int) []string {
+	if height <= 0 || len(m.places) == 0 {
+		return nil
+	}
+	selected := min(max(0, m.index), len(m.places)-1)
+	if m.width >= 80 {
+		offset := max(0, selected-height+1)
+		end := min(len(m.places), offset+height)
+		lines := make([]string, 0, end-offset)
+		for i := offset; i < end; i++ {
+			lines = append(lines, m.renderPlaceRow(m.places[i], i == selected, width))
+		}
+		return lines
+	}
+	if height >= 4 {
+		capacity := max(1, height/2)
+		offset := max(0, selected-capacity+1)
+		end := min(len(m.places), offset+capacity)
+		lines := make([]string, 0, (end-offset)*2)
+		for i := offset; i < end; i++ {
+			lines = append(lines, m.renderTwoLineRow(m.places[i], i == selected, width)...)
+		}
+		return lines
+	}
+	capacity := max(1, height)
+	offset := max(0, selected-capacity+1)
+	end := min(len(m.places), offset+capacity)
+	lines := make([]string, 0, end-offset)
+	for i := offset; i < end; i++ {
+		lines = append(lines, m.renderCompactRow(m.places[i], i == selected, width))
+	}
+	return lines
+}
+
+func (m placeModel) View() tea.View {
+	if m.width <= 0 || m.height <= 0 {
+		return m.styles.themedView("", m.width, m.height)
+	}
+	viewport := viewportWidth(m.width)
+	bodyWidth := nearbyContentWidth(m.width)
+	header := m.headerLines(viewport)
+	footer := m.footerLines(viewport)
+	body := m.bodyLines(bodyWidth, bodyHeightFor(m.height, len(header), len(footer)))
+	rows := composeViewport(header, body, footer, viewport, bodyWidth, m.height)
+	return m.styles.themedView(strings.Join(rows, "\n"), m.width, m.height)
 }
