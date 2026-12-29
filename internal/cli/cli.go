@@ -26,14 +26,14 @@ import (
 const usage = `Usage:
   aerolatch version
   aerolatch --version
-  aerolatch track FLIGHT [--web|--no-open] [options]
-  aerolatch track --callsign CALLSIGN [--web|--no-open] [options]
-  aerolatch track --hex ICAO24 [options]
-  aerolatch track --registration REGISTRATION [options]
+  aerolatch track FLIGHT [--web|--no-open] [--no-cache|--refresh-airports] [options]
+  aerolatch track --callsign CALLSIGN [--web|--no-open] [--no-cache|--refresh-airports] [options]
+  aerolatch track --hex ICAO24 [--no-cache|--refresh-airports] [options]
+  aerolatch track --registration REGISTRATION [--no-cache|--refresh-airports] [options]
   aerolatch departures AIRPORT [--date YYYY-MM-DD] [--json]
   aerolatch arrivals AIRPORT [--date YYYY-MM-DD] [--json]
-  aerolatch nearby --city CITY [--country CODE] [--radius NM] [--tui] [--gnss-monitor] [--record FILE]
-  aerolatch nearby --lat LAT --lon LON [--radius NM] [--once] [--json] [--gnss-monitor] [--record FILE]
+  aerolatch nearby --city CITY [--country CODE] [--radius NM] [--tui] [--gnss-monitor] [--record FILE] [--no-cache|--refresh-airports]
+  aerolatch nearby --lat LAT --lon LON [--radius NM] [--once] [--json] [--gnss-monitor] [--record FILE] [--no-cache|--refresh-airports]
   aerolatch replay FILE [--plain|--json|--tui|--summary|--html OUTPUT] [--basemap openfreemap] [--gnss-monitor] [--speed N]
 
 Examples:
@@ -69,6 +69,9 @@ tile requests are opt-in and external.
 
 Free live data: adsbdb, ADSB.lol or ADSB.fi. Optional provider key: ADSB_LOL_API_KEY.
 Optional airport data: SWEDAVIA_API_KEY.
+Airport metadata: OurAirports lookups use a 24-hour per-user cache; --no-cache
+bypasses it for one invocation and --refresh-airports revalidates it (cannot be
+combined).
 Route mappings are reference data; codeshares and operational callsigns may differ.
 No live match does not confirm landing or cancellation.
 `
@@ -113,6 +116,8 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	hexFlag := fs.String("hex", "", "track a six-digit ICAO hex address directly, skipping flight lookup")
 	registrationFlag := fs.String("registration", "", "track an aircraft registration directly, skipping flight lookup")
 	destinationFlag := fs.String("destination", "", "override destination with an IATA/ICAO airport code (OurAirports lookup)")
+	noCache := fs.Bool("no-cache", false, "bypass the persistent OurAirports cache for this invocation")
+	refreshAirports := fs.Bool("refresh-airports", false, "ignore fresh cached OurAirports data and revalidate the cache")
 	providerFlag := fs.String("provider", "adsb.lol", "live-data provider: adsb.lol or adsb.fi")
 	originFlag := fs.String("origin", "", "explicit origin IATA/ICAO code; discovers a Swedavia departure board")
 	dateFlag := fs.String("date", "", "dated Swedavia flight selection, YYYY-MM-DD in Swedish airport local time")
@@ -149,6 +154,9 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	}
 	if *timeout <= 0 || *timeout > 5*time.Minute {
 		return errors.New("--timeout must be greater than zero and at most 5m")
+	}
+	if *noCache && *refreshAirports {
+		return errors.New("--no-cache and --refresh-airports cannot be combined")
 	}
 	modes := 0
 	var kind flight.TargetKind
@@ -245,10 +253,11 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 			return errors.New("--tui requires interactive terminal input and output; use plain output or --json for pipes")
 		}
 	}
+	airports := newAirportLookup(client, *noCache, *refreshAirports, errOut)
 	var destination *flight.Airport
 	if destinationCode != "" {
 		var err error
-		destination, err = (provider.Airports{Client: client}).Lookup(ctx, destinationCode)
+		destination, err = airports.Lookup(ctx, destinationCode)
 		if err != nil {
 			return fmt.Errorf("resolve destination %s: %w", destinationCode, err)
 		}
@@ -259,7 +268,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	if key := strings.TrimSpace(os.Getenv("SWEDAVIA_API_KEY")); key != "" && *swedaviaFlag == "auto" {
 		watcher = &schedule.Watcher{Client: provider.NewSwedavia(client, key), Query: query, Target: target, Date: *dateFlag, ExplicitDate: *dateFlag != "", OriginHint: originCode, DestinationHint: destinationCode, DestinationOverride: destination,
 			ResolveAirport: func(ctx context.Context, code string) (*flight.Airport, error) {
-				return (provider.Airports{Client: client}).Lookup(ctx, code)
+				return airports.Lookup(ctx, code)
 			}}
 	}
 	var initialSchedule flight.ScheduleUpdate
