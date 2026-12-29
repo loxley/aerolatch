@@ -152,6 +152,9 @@ func (m model) headerLines(width int) []string {
 		renderInlineSpans(m.styles, width, inlineSpan{text: rp.label, tone: toneMuted}),
 		m.routeLine(width, rp),
 	)
+	if m.showAirportNames {
+		lines = append(lines, m.airportNameLines(width, rp)...)
+	}
 	lines = append(lines, m.airportHeaderLines(width)...)
 	return lines
 }
@@ -422,6 +425,7 @@ func (m model) routeState() routePresentation {
 		rp.label = "DESTINATION"
 		rp.fallback = "Destination: " + airport(s.Destination.Airport) + " (" + label + ")"
 		rp.sourceDetail = label
+		rp.destinationAirport = s.Destination.Airport
 		return rp
 	}
 	rp.label = "ROUTE"
