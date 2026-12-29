@@ -25,6 +25,7 @@ type model struct {
 	now                          time.Time
 	width, height                int
 	received, finished, showHelp bool
+	showAirportNames             bool
 	quitOnDone                   bool
 	replay                       bool
 	liveDotOn                    bool
@@ -103,6 +104,8 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if m.webEnabled() {
 				return m, launchWebCommand(m.webSession, m.web)
 			}
+		case "a":
+			m.showAirportNames = !m.showAirportNames
 		case "T":
 			m.showHelp = false
 			m.bodyOffset = 0
