@@ -1,7 +1,9 @@
 package dashboard
 
 import (
+	"bytes"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"aerolatch/internal/flight"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -89,6 +92,119 @@ func hasUnsafeAirportControl(value string, allowNewline bool) bool {
 		}
 	}
 	return false
+}
+
+func airportRenderThroughColorProfile(t *testing.T, content string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if _, err := lipgloss.Fprint(&buf, content); err != nil {
+		t.Fatalf("color profile Fprint: %v", err)
+	}
+	return buf.String()
+}
+
+func airportSGRParameters(value string) [][]string {
+	var sequences [][]string
+	for i := 0; i < len(value); {
+		if value[i] != '\x1b' || i+1 >= len(value) || value[i+1] != '[' {
+			i++
+			continue
+		}
+		end := i + 2
+		for end < len(value) && ((value[end] >= '0' && value[end] <= '9') || value[end] == ';' || value[end] == ':') {
+			end++
+		}
+		if end < len(value) && value[end] == 'm' {
+			if raw := value[i+2 : end]; raw != "" {
+				sequences = append(sequences, strings.Split(raw, ";"))
+			} else {
+				sequences = append(sequences, nil)
+			}
+		}
+		i = end + 1
+	}
+	return sequences
+}
+
+func airportVisitSGR(value string, visit func(code int)) []string {
+	var malformed []string
+	for _, params := range airportSGRParameters(value) {
+		for i := 0; i < len(params); i++ {
+			raw := params[i]
+			if raw == "" {
+				continue
+			}
+			base := raw
+			if idx := strings.IndexByte(base, ':'); idx >= 0 {
+				base = base[:idx]
+			}
+			code, err := strconv.Atoi(base)
+			if err != nil {
+				malformed = append(malformed, raw)
+				continue
+			}
+			visit(code)
+			if strings.Contains(raw, ":") {
+				continue
+			}
+			switch code {
+			case 38, 48, 58:
+				if i+1 >= len(params) {
+					continue
+				}
+				switch params[i+1] {
+				case "5":
+					i += 2
+				case "2":
+					i += 4
+				default:
+					malformed = append(malformed, params[i+1])
+				}
+			}
+		}
+	}
+	return malformed
+}
+
+type airportSGRColorState struct {
+	foreground bool
+	background bool
+}
+
+func airportSGRColors(value string) airportSGRColorState {
+	var state airportSGRColorState
+	airportVisitSGR(value, func(code int) {
+		switch {
+		case code == 38 || code == 58 || (code >= 30 && code <= 37) || (code >= 90 && code <= 97):
+			state.foreground = true
+		case code == 48 || (code >= 40 && code <= 47) || (code >= 100 && code <= 107):
+			state.background = true
+		}
+	})
+	return state
+}
+
+func airportAssertNoColorSGR(t *testing.T, label, value string) {
+	t.Helper()
+	var unexpected int
+	firstBad := false
+	malformed := airportVisitSGR(value, func(code int) {
+		switch {
+		case code == 0 || code == 1 || code == 2 || code == 3 || code == 4 || code == 22 || code == 23 || code == 24:
+			return
+		default:
+			if !firstBad {
+				unexpected = code
+				firstBad = true
+			}
+		}
+	})
+	if firstBad {
+		t.Fatalf("%s retained disallowed SGR code %d after NO_COLOR", label, unexpected)
+	}
+	if len(malformed) > 0 {
+		t.Fatalf("%s retained malformed SGR parameters %q after NO_COLOR", label, malformed)
+	}
 }
 
 func TestAirportNamesToggleAndStatePersistence(t *testing.T) {
@@ -760,7 +876,7 @@ func TestAirportNamesLayoutsThemesReplayAndOldSnapshots(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit canvas theme and NO_COLOR readable content", func(t *testing.T) {
+	t.Run("explicit canvas themes keep airport names readable", func(t *testing.T) {
 		s := namedRouteSnapshot(at)
 		for _, theme := range []Theme{{id: "nord"}, {id: "gruvbox-light"}} {
 			m := newModelWithPalette(s, 30*time.Second, newPaletteFor(theme))
@@ -775,6 +891,52 @@ func TestAirportNamesLayoutsThemesReplayAndOldSnapshots(t *testing.T) {
 			}
 			if hasUnsafeAirportControl(plain, true) || strings.ContainsRune(plain, '\x1b') {
 				t.Fatalf("theme %s stripped output retained control/format rune:\n%q", theme.Name(), plain)
+			}
+		}
+	})
+
+	t.Run("NO_COLOR strips color while airport names remain readable", func(t *testing.T) {
+		t.Setenv("TERM", "xterm-256color")
+		t.Setenv("COLORTERM", "truecolor")
+		t.Setenv("TTY_FORCE", "1")
+		t.Setenv("CLICOLOR_FORCE", "1")
+		t.Setenv("CLICOLOR", "")
+		s := namedRouteSnapshot(at)
+		for _, theme := range []Theme{{}, {id: "nord"}, {id: "gruvbox-light"}} {
+			m := newModelWithPalette(s, 30*time.Second, newPaletteFor(theme))
+			m = apply(m, tea.WindowSizeMsg{Width: 120, Height: 32})
+			m = apply(m, snapshotMsg(s))
+			m = apply(m, airportKey())
+			raw := m.View().Content
+			helpRaw := m.help(trackContentWidth(m.width))
+
+			t.Setenv("NO_COLOR", "")
+			control := airportRenderThroughColorProfile(t, raw)
+			colors := airportSGRColors(control)
+			if !colors.foreground || !colors.background {
+				t.Fatalf("theme %s control color profile lacks foreground/background color SGR (fg=%v bg=%v)", theme.Name(), colors.foreground, colors.background)
+			}
+
+			t.Setenv("NO_COLOR", "1")
+			noColor := airportRenderThroughColorProfile(t, raw)
+			airportAssertNoColorSGR(t, fmt.Sprintf("theme %s expanded view", theme.Name()), noColor)
+			plain := ansi.Strip(noColor)
+			for _, want := range []string{"VCE · Venice Marco Polo Airport", "ARN · Stockholm-Arlanda Airport"} {
+				if !strings.Contains(plain, want) {
+					t.Fatalf("theme %s NO_COLOR expanded view missing %q:\n%s", theme.Name(), want, plain)
+				}
+			}
+
+			noColorHelp := airportRenderThroughColorProfile(t, helpRaw)
+			airportAssertNoColorSGR(t, fmt.Sprintf("theme %s help", theme.Name()), noColorHelp)
+			help := airportHelpReconstruct(noColorHelp)
+			for _, want := range []string{
+				"Origin airport: VCE · Venice Marco Polo Airport",
+				"Destination airport: ARN · Stockholm-Arlanda Airport",
+			} {
+				if !strings.Contains(help, want) {
+					t.Fatalf("theme %s NO_COLOR help missing %q:\n%s", theme.Name(), want, help)
+				}
 			}
 		}
 	})
