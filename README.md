@@ -692,11 +692,14 @@ Verification status in this environment:
   image and restoring it on close; returning to Nearby removing the image;
   selecting another aircraft showing its own distinct image and credit with no
   stale photo; and clean exit.
+- Maintainer local user testing passed for AERO-TRACK-PHOTO-01 and R1,
+  covering the opt-in direct Track and Nearby→Track photo flows.
 - Native Sixel and iTerm2 rendering protocols have **not** been verified in
   this environment.
 - Live Airport-Data.com provider/network retrieval and real photo rendering
-  have **not** been verified in this environment; automated tests use offline
-  mocks and synthetic image fixtures.
+  have **not** been verified in this environment; automated tests and previews
+  remain offline/synthetic and do not substitute for live-provider
+  verification.
 - HalfBlocks remains unsupported and disabled by design.
 - Public release authorization remains separate from local
   implementation/testing; see the Airport-Data.com licensing note under
