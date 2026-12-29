@@ -57,9 +57,13 @@ GeoNames credit with a link to https://www.geonames.org
 | `--json` | off | Newline-delimited JSON snapshots |
 | `--gnss-monitor` | off | Experimental cross-aircraft navigation-degradation monitor |
 | `--record` | off | Write nearby snapshots to a new NDJSON recording file |
+| `--no-cache` | off | Bypass the persistent OurAirports cache for this invocation |
+| `--refresh-airports` | off | Revalidate the persistent OurAirports cache instead of using a fresh entry |
 
 `--tui` requires terminal input and output and cannot be combined with `--once`
-or `--json`. For example:
+or `--json`. `--no-cache` and `--refresh-airports` cannot be combined; see
+[OurAirports cache](airport-cache.md) for cache location, validation, and stale
+fallback behavior. For example:
 
 ```sh
 ./aerolatch nearby --city Stockholm --country SE --radius 50 --once

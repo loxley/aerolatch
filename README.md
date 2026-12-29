@@ -764,12 +764,37 @@ so an override cannot silently rewrite the reference data. The terminal shows
 destination is used; a wrong reference mapping can still produce a wrong assessment.
 
 Overrides resolve airport metadata from the public-domain **OurAirports** CSV on
-GitHub. The dataset is streamed once at startup per invocation (potentially tens
-of megabytes); there is no API key, persistent cache, or additional disk file.
-The normal `--timeout` applies to this download too. Unknown/ambiguous codes,
-invalid metadata, and lookup failures stop the command rather than falling back
-to a different destination. Closed facilities are excluded. Three-letter IATA
-codes and four-letter ICAO/GPS codes are supported.
+GitHub. There is no API key. The dataset is parsed once per invocation into an
+in-memory index shared by destination lookup and Swedavia airport geometry (and
+by selected-aircraft detail inspections in `nearby --tui`). A per-user cache
+under `os.UserCacheDir()/aerolatch/ourairports/airports.cache` keeps validated
+reference data and HTTP validators for 24 hours, then revalidates conditionally
+with `If-None-Match`/`If-Modified-Since`; stale data can be used for at most
+7 days if a refresh fails, with a one-line diagnostic on stderr. `--no-cache`
+bypasses persistent cache reads and writes for one invocation, and
+`--refresh-airports` forces revalidation; the two flags cannot be combined.
+The user/platform cache root may be a symlink, but the app-owned `aerolatch`
+and `ourairports` directories must be real directories; app-owned directory
+symlinks are rejected without removal. Cache use is strictly best effort:
+read-only directories still serve a fresh readable cache, write/refresh failures
+continue with in-memory data and preserve the prior cache, and
+unsafe/unavailable/unreadable caches degrade to network-only operation with a
+sanitized one-line stderr diagnostic (at most once per invocation, shared with
+stale warnings) without changing stdout or JSON schemas. No permission
+escalation or alternate storage locations are attempted. Invalid or incompatible
+cache files are ignored/removed best effort. The cache stores only OurAirports
+CSV reference data, timestamps, and validators, never telemetry, routes, user
+locations, or keys. The normal `--timeout` applies to network downloads too.
+Unknown/ambiguous codes, invalid metadata, and unrecoverable lookup failures
+stop the command rather than falling back to a different destination. Closed
+facilities are excluded. Three-letter IATA codes and four-letter ICAO/GPS codes
+are supported. Cache use is lazy: ordinary tracking whose adsbdb reference route
+already supplies destination coordinates/elevation, and nearby place searches,
+do not read or write the cache or download the CSV. The cache benefits
+`--destination` overrides, Swedavia airport geometry, and repeated invocations
+within its TTL and revalidation window; see [OurAirports cache location,
+validation, stale fallback, atomic updates, permissions, flags, and manual
+deletion](docs/airport-cache.md).
 
 ### Arrival assessments
 

@@ -15,6 +15,7 @@ import (
 
 	"aerolatch/internal/flight"
 	"aerolatch/internal/kinematics"
+	"aerolatch/internal/provider"
 	"aerolatch/internal/recording"
 )
 
@@ -23,7 +24,26 @@ func TestMain(m *testing.M) {
 	// keyed requests explicitly opt in with dummy keys and mocked transports.
 	os.Unsetenv("SWEDAVIA_API_KEY")
 	os.Unsetenv("ADSB_LOL_API_KEY")
-	os.Exit(m.Run())
+	// Isolate every CLI test from the real user cache. Each newAirportCache call
+	// gets a fresh temporary directory unless the test injects its own.
+	originalCache := newAirportCache
+	root, err := os.MkdirTemp("", "aerolatch-cli-airport-cache-*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "create test airport cache root:", err)
+		os.Exit(1)
+	}
+	var sequence uint64
+	newAirportCache = func(options provider.AirportCacheOptions) *provider.AirportCache {
+		if options.Dir == "" {
+			sequence++
+			options.Dir = filepath.Join(root, fmt.Sprintf("cache-%d", sequence))
+		}
+		return originalCache(options)
+	}
+	code := m.Run()
+	newAirportCache = originalCache
+	_ = os.RemoveAll(root)
+	os.Exit(code)
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
