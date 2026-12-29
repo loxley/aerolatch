@@ -734,6 +734,202 @@ func TestPlacePickerCompactFallbackAndThresholds(t *testing.T) {
 	})
 }
 
+func TestPlacePickerNarrowDetailFitFallback(t *testing.T) {
+	places := placePickerFixture()
+	styles := newPaletteFor(Theme{id: "nord"})
+	selectedBG := placeExpectedBackground(styles, true)
+	normalBG := placeExpectedBackground(styles, false)
+
+	t.Run("36x12 compact fallback preserves complete IDs and duplicate distinction", func(t *testing.T) {
+		m := placeModelForTest(places, 36, 12, 4, styles)
+		raw := m.View().Content
+		assertViewFits(t, ansi.Strip(raw), 36, 12)
+		rawLines := strings.Split(raw, "\n")
+		lines := placePlainLines(raw)
+		if len(lines) != 12 {
+			t.Fatalf("height = %d, want 12", len(lines))
+		}
+		for i, loc := range places {
+			line := lines[3+i]
+			wantID := placeID(loc)
+			if !strings.Contains(line, wantID) {
+				t.Fatalf("36x12 row %d missing full ID %q: %q", i, wantID, line)
+			}
+			if i == 4 {
+				if !strings.Contains(line, "▸ "+wantID) {
+					t.Fatalf("36x12 selected row missing marker/full ID: %q", line)
+				}
+			} else if strings.Contains(line, "▸") {
+				t.Fatalf("36x12 normal row %d has selected marker: %q", i, line)
+			}
+		}
+		if !strings.Contains(lines[5], "ID 2619028") || !strings.Contains(lines[7], "ID 2619032") || lines[5] == lines[7] {
+			t.Fatalf("36x12 duplicate labels not distinguished by full IDs:\n%s", placePlainText(raw))
+		}
+		if strings.Count(placePlainText(raw), "▸") != 1 {
+			t.Fatalf("36x12 marker count = %d, want 1", strings.Count(placePlainText(raw), "▸"))
+		}
+		if got := placeBackgroundCount(t, rawLines[7], selectedBG); got < nearbyContentWidth(36) {
+			t.Fatalf("36x12 selected surface cells = %d, want %d", got, nearbyContentWidth(36))
+		}
+		if got := placeBackgroundCount(t, rawLines[5], normalBG); got < nearbyContentWidth(36) {
+			t.Fatalf("36x12 normal surface cells = %d, want %d", got, nearbyContentWidth(36))
+		}
+		if got := placeTrimmedLine(lines, 10); got != "[↑↓] Select   [Enter] Choose" {
+			t.Fatalf("36x12 footer first row = %q", got)
+		}
+		if got := placeTrimmedLine(lines, 11); got != "[Esc / q] Quit" {
+			t.Fatalf("36x12 footer second row = %q", got)
+		}
+		if strings.TrimSpace(ansi.Strip(lines[9])) != "" {
+			t.Fatalf("36x12 footer blank separator missing: %q", ansi.Strip(lines[9]))
+		}
+	})
+
+	t.Run("30x12 compact fallback preserves full IDs and surfaces", func(t *testing.T) {
+		m := placeModelForTest(places, 30, 12, 4, styles)
+		raw := m.View().Content
+		assertViewFits(t, ansi.Strip(raw), 30, 12)
+		rawLines := strings.Split(raw, "\n")
+		lines := placePlainLines(raw)
+		if len(lines) != 12 {
+			t.Fatalf("height = %d, want 12", len(lines))
+		}
+		for i, loc := range places {
+			line := lines[3+i]
+			if !strings.Contains(line, placeID(loc)) {
+				t.Fatalf("30x12 row %d missing full ID %q: %q", i, placeID(loc), line)
+			}
+			if i == 4 && !strings.Contains(line, "▸ ID 2619032") {
+				t.Fatalf("30x12 selected row missing marker/full ID: %q", line)
+			}
+		}
+		if !strings.Contains(lines[5], "ID 2619028") || !strings.Contains(lines[7], "ID 2619032") {
+			t.Fatalf("30x12 duplicate labels not distinguishable by ID:\n%s", placePlainText(raw))
+		}
+		if got := placeBackgroundCount(t, rawLines[7], selectedBG); got < nearbyContentWidth(30) {
+			t.Fatalf("30x12 selected surface cells = %d, want %d", got, nearbyContentWidth(30))
+		}
+		if got := placeBackgroundCount(t, rawLines[5], normalBG); got < nearbyContentWidth(30) {
+			t.Fatalf("30x12 normal surface cells = %d, want %d", got, nearbyContentWidth(30))
+		}
+		if got := placeTrimmedLine(lines, 10); got != "[↑↓] Select   [Enter] Choose" {
+			t.Fatalf("30x12 footer first row = %q", got)
+		}
+		if got := placeTrimmedLine(lines, 11); got != "[Esc / q] Quit" {
+			t.Fatalf("30x12 footer second row = %q", got)
+		}
+		if strings.TrimSpace(ansi.Strip(lines[9])) != "" {
+			t.Fatalf("30x12 footer blank separator missing: %q", ansi.Strip(lines[9]))
+		}
+	})
+
+	t.Run("20x20 compact fallback preserves full IDs and marker", func(t *testing.T) {
+		m := placeModelForTest(places, 20, 20, 2, styles)
+		raw := m.View().Content
+		assertViewFits(t, ansi.Strip(raw), 20, 20)
+		rawLines := strings.Split(raw, "\n")
+		lines := placePlainLines(raw)
+		if len(lines) != 20 {
+			t.Fatalf("height = %d, want 20", len(lines))
+		}
+		for i, loc := range places {
+			line := lines[3+i]
+			if !strings.Contains(line, placeID(loc)) {
+				t.Fatalf("20x20 row %d missing full ID %q: %q", i, placeID(loc), line)
+			}
+		}
+		if !strings.Contains(lines[5], "▸ ID 2619028") {
+			t.Fatalf("20x20 selected row missing marker/full ID: %q", lines[5])
+		}
+		if !strings.Contains(lines[7], "ID 2619032") {
+			t.Fatalf("20x20 duplicate row missing full ID: %q", lines[7])
+		}
+		if strings.Count(placePlainText(raw), "▸") != 1 {
+			t.Fatalf("20x20 marker count = %d, want 1", strings.Count(placePlainText(raw), "▸"))
+		}
+		if got := placeBackgroundCount(t, rawLines[5], selectedBG); got < nearbyContentWidth(20) {
+			t.Fatalf("20x20 selected surface cells = %d, want %d", got, nearbyContentWidth(20))
+		}
+		if got := placeBackgroundCount(t, rawLines[3], normalBG); got < nearbyContentWidth(20) {
+			t.Fatalf("20x20 normal surface cells = %d, want %d", got, nearbyContentWidth(20))
+		}
+		if got := placeTrimmedLine(lines, 17); got != "[↑↓] Select" {
+			t.Fatalf("20x20 footer first row = %q", got)
+		}
+		if got := placeTrimmedLine(lines, 18); got != "[Enter] Choose" {
+			t.Fatalf("20x20 footer second row = %q", got)
+		}
+		if got := placeTrimmedLine(lines, 19); got != "[Esc / q] Quit" {
+			t.Fatalf("20x20 footer third row = %q", got)
+		}
+		if strings.TrimSpace(ansi.Strip(lines[16])) != "" {
+			t.Fatalf("20x20 footer blank separator missing: %q", ansi.Strip(lines[16]))
+		}
+	})
+
+	t.Run("width boundaries 39/38/37 two-line and 36 compact", func(t *testing.T) {
+		for _, tc := range []struct {
+			width  int
+			indent int
+		}{
+			{39, 2},
+			{38, 1},
+			{37, 0},
+		} {
+			t.Run(fmt.Sprintf("%dx12 two-line", tc.width), func(t *testing.T) {
+				m := placeModelForTest(places, tc.width, 12, 0, styles)
+				raw := m.View().Content
+				assertViewFits(t, ansi.Strip(raw), tc.width, 12)
+				lines := placePlainLines(raw)
+				if len(lines) != 12 {
+					t.Fatalf("height = %d, want 12", len(lines))
+				}
+				if !strings.Contains(lines[3], "▸ Kastrup") || strings.Contains(lines[3], "ID 2619030") {
+					t.Fatalf("width %d label line = %q", tc.width, lines[3])
+				}
+				const wantDetail = "55.63524, 12.64895 · ID 2619030"
+				if got := strings.TrimSpace(lines[4]); got != wantDetail {
+					t.Fatalf("width %d detail line = %q, want %q", tc.width, got, wantDetail)
+				}
+				wantIndent := 3 + tc.indent // frame margin 1 + surface padding 2 + label indent
+				if got := len(lines[4]) - len(strings.TrimLeft(lines[4], " ")); got != wantIndent {
+					t.Fatalf("width %d detail leading spaces = %d, want %d", tc.width, got, wantIndent)
+				}
+				if got := placeTrimmedLine(lines, 10); got != "[↑↓] Select   [Enter] Choose" {
+					t.Fatalf("width %d footer first row = %q", tc.width, got)
+				}
+				if got := placeTrimmedLine(lines, 11); got != "[Esc / q] Quit" {
+					t.Fatalf("width %d footer second row = %q", tc.width, got)
+				}
+			})
+		}
+		m := placeModelForTest(places, 36, 12, 0, styles)
+		lines := placePlainLines(m.View().Content)
+		if !strings.Contains(lines[3], "▸ ID 2619030") || !strings.Contains(lines[4], "ID 2619027") {
+			t.Fatalf("36x12 boundary did not fall back to compact ID-first rows:\n%s", placePlainText(m.View().Content))
+		}
+	})
+
+	t.Run("18x20 compact boundary keeps complete ID with marker", func(t *testing.T) {
+		m := placeModelForTest(places, 18, 20, 0, styles)
+		raw := m.View().Content
+		assertViewFits(t, ansi.Strip(raw), 18, 20)
+		lines := placePlainLines(raw)
+		if len(lines) != 20 {
+			t.Fatalf("height = %d, want 20", len(lines))
+		}
+		for i, loc := range places {
+			if line := lines[3+i]; !strings.Contains(line, placeID(loc)) {
+				t.Fatalf("18x20 row %d missing full ID %q: %q", i, placeID(loc), line)
+			}
+		}
+		if !strings.Contains(lines[3], "▸ ID 2619030") {
+			t.Fatalf("18x20 selected row missing marker/full ID: %q", lines[3])
+		}
+	})
+}
+
 func TestPlacePickerResponsiveLayoutAndScrolling(t *testing.T) {
 	places := placePickerFixture()
 	t.Run("normal sizes and footer anchoring", func(t *testing.T) {

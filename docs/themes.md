@@ -280,10 +280,12 @@ muted matching-location subtitle that shortens on narrow widths (for example
 surfaces, and a selected row on the selected surface with an accent bold `▸ `
 marker and label. At 80+ columns each row keeps the approved one-line layout
 (label, coordinates, ID). Below 80 columns, when body height permits four or
-more lines, rows render as two lines on one surface: marker plus label above a
-coordinate/ID detail line aligned beneath the label. Very short terminals fall
-back to compact one-line rows that prioritize the full ID before label and
-coordinates, preserving distinguishable duplicate labels. Its footer is
+more lines and the complete coordinate/ID detail fits the content width, rows
+render as two lines on one surface: marker plus label above a coordinate/ID
+detail line aligned beneath the label. When the full detail cannot fit, or the
+terminal is very short, rows fall back to compact one-line layouts that
+prioritize the full ID before label and coordinates, preserving distinguishable
+duplicate labels. Its footer is
 bottom-anchored with a blank separator and the bracketed hints
 `[↑↓] Select   [Enter] Choose   [Esc / q] Quit`; narrow widths wrap whole hint
 chips onto additional rows. `auto` keeps the adaptive palette and terminal

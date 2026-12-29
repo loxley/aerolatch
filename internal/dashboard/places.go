@@ -140,6 +140,20 @@ func placeID(location flight.Location) string {
 	return fmt.Sprintf("ID %d", location.ID)
 }
 
+func placeDetailWidth(location flight.Location) int {
+	return ansiWidth(placeCoordinates(location)) + ansiWidth(" · ") + ansiWidth(placeID(location))
+}
+
+func (m placeModel) twoLineDetailFits(width int) bool {
+	contentWidth := surfaceContentWidth(width)
+	for _, location := range m.places {
+		if placeDetailWidth(location) > contentWidth {
+			return false
+		}
+	}
+	return true
+}
+
 func placeRowSpans(location flight.Location, selected bool) []inlineSpan {
 	return []inlineSpan{
 		placeMarkerSpan(selected),
@@ -155,7 +169,7 @@ func placeDetailSpans(location flight.Location, width int) []inlineSpan {
 	coords := placeCoordinates(location)
 	sep := " · "
 	id := placeID(location)
-	detailWidth := ansiWidth(coords) + ansiWidth(sep) + ansiWidth(id)
+	detailWidth := placeDetailWidth(location)
 	indent := 0
 	contentWidth := surfaceContentWidth(width)
 	switch {
@@ -228,7 +242,7 @@ func (m placeModel) bodyLines(width, height int) []string {
 		}
 		return lines
 	}
-	if height >= 4 {
+	if height >= 4 && m.twoLineDetailFits(width) {
 		capacity := max(1, height/2)
 		offset := max(0, selected-capacity+1)
 		end := min(len(m.places), offset+capacity)
