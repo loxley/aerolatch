@@ -20,7 +20,7 @@ func altScreenView(content string) tea.View {
 
 func clean(value string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return ' '
 		}
 		return r
@@ -291,6 +291,10 @@ func (m model) help(width int) string {
 	return m.panel("HELP / EVIDENCE DETAILS", wrapped, width)
 }
 
+func (m model) effectiveBodyOffset(totalLines, available int) int {
+	return min(max(0, m.bodyOffset), max(0, totalLines-available))
+}
+
 func (m model) View() tea.View {
 	if m.width < 38 || m.height < 12 {
 		return m.styles.themedView(bounded("AEROLATCH / TRACK\nResize terminal to at least 38×12.\nq / Ctrl+C to quit", m.width, m.height), m.width, m.height)
@@ -307,15 +311,16 @@ func (m model) View() tea.View {
 		footerLines = append(footerLines, pickerKeyLines(viewport, m.styles)...)
 	} else if m.showHelp {
 		allLines := strings.Split(m.help(bodyWidth), "\n")
-		offset := min(m.bodyOffset, max(0, len(allLines)-available))
+		offset := m.effectiveBodyOffset(len(allLines), available)
 		bodyLines = append([]string(nil), allLines[offset:min(len(allLines), offset+available)]...)
 		footerLines = []string{m.footerLine(viewport), m.helpKeysLine(viewport, len(allLines) > available, offset, len(allLines))}
 	} else {
 		layout := m.trackBodyLayout(bodyWidth, available)
 		allLines := layout.lines
+		offset := m.effectiveBodyOffset(len(allLines), available)
 		bodyFrameWidth := bodyWidth
 		var photoImage *tea.Image
-		if panel, ok := m.photoPanel(layout.metricRows); ok {
+		if panel, ok := m.photoPanelAt(layout.metricRows, offset); ok {
 			metrics := allLines[layout.metricStart : layout.metricStart+layout.metricRows]
 			combined := joinColumns([][]string{metrics, panel.lines}, []int{bodyWidth, panel.width}, photoGutter)
 			updated := make([]string, 0, len(allLines)+len(combined)-len(metrics))
@@ -333,7 +338,6 @@ func (m model) View() tea.View {
 				Height: panel.imageHeight,
 			}
 		}
-		offset := min(m.bodyOffset, max(0, len(allLines)-available))
 		bodyLines = append([]string(nil), allLines[offset:min(len(allLines), offset+available)]...)
 		footerLines = []string{m.footerLine(viewport), m.keysLine(viewport, len(allLines) > available, offset, len(allLines))}
 		rows := composeViewport(headerLines, bodyLines, footerLines, viewport, bodyFrameWidth, m.height)

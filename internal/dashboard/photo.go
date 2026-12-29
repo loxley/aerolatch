@@ -122,7 +122,7 @@ func (m model) photoBaseAllowed() bool {
 	if !m.photoEnabled || m.photoLoader == nil || !m.received {
 		return false
 	}
-	if m.replay || m.finished || m.showHelp || m.themeState.picker.open || m.bodyOffset != 0 {
+	if m.replay || m.finished || m.showHelp || m.themeState.picker.open {
 		return false
 	}
 	switch m.state() {
@@ -172,7 +172,12 @@ func (m *model) maybePhotoCommand() tea.Cmd {
 		return nil
 	}
 	bodyWidth := trackContentWidth(m.width)
-	metricRows := len(m.metricSection(bodyWidth))
+	available := m.viewAvailableBody()
+	layout := m.trackBodyLayout(bodyWidth, available)
+	if m.effectiveBodyOffset(len(layout.lines), available) != 0 {
+		return nil
+	}
+	metricRows := layout.metricRows
 	minCaptionRows := len(photoCreditLines("", photoWidth))
 	if metricRows-minCaptionRows < minPhotoImageRows {
 		return nil
@@ -261,7 +266,13 @@ func (m model) photoResultForCurrent() (photo.Photo, bool) {
 }
 
 func (m model) photoPanel(metricRows int) (photoPanelLayout, bool) {
-	if !m.photoBaseAllowed() {
+	available := m.viewAvailableBody()
+	layout := m.trackBodyLayout(trackContentWidth(m.width), available)
+	return m.photoPanelAt(metricRows, m.effectiveBodyOffset(len(layout.lines), available))
+}
+
+func (m model) photoPanelAt(metricRows, scrollOffset int) (photoPanelLayout, bool) {
+	if scrollOffset != 0 || !m.photoBaseAllowed() {
 		return photoPanelLayout{}, false
 	}
 	width, ok := m.photoWidth()
@@ -300,7 +311,7 @@ func (m model) photoPanel(metricRows int) (photoPanelLayout, bool) {
 }
 
 func photoCredit(photographer string) string {
-	name := clean(strings.TrimSpace(photographer))
+	name := strings.TrimSpace(clean(strings.TrimSpace(photographer)))
 	if name == "" {
 		name = photoFallbackName
 	}
@@ -373,7 +384,7 @@ func (m model) photoHelpLines() []string {
 		return nil
 	}
 	lines := []string{"AIRCRAFT PHOTO", photoCredit(result.Photographer)}
-	if link := clean(result.Link); link != "" {
+	if link := strings.TrimSpace(clean(result.Link)); link != "" {
 		lines = append(lines, "Photo page: "+link)
 	}
 	return lines

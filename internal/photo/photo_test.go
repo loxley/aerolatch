@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -177,14 +179,23 @@ func TestLoadHexOnlyAndRegistrationFallback(t *testing.T) {
 	})
 }
 
+func containsControlOrFormat(value string) bool {
+	for _, r := range value {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestLoadAcceptsJPEGAndSanitizesCreditFields(t *testing.T) {
 	jpgData := jpegBytes(t)
 	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "airport-data.com" && r.URL.Path == "/api/ac_thumb.json" {
 			return response(r, 200, "application/json", apiJSON(t, map[string]any{
 				"image":        "https://airport-data.com/photo.jpg",
-				"link":         "https://airport-data.com/photo/1\x1b[31m23\n",
-				"photographer": "\x1b[31mJane\x1b[0m\nDoe\t",
+				"link":         "https://airport-data.com/photo/123",
+				"photographer": "\x1b[31mJane\x1b[0m\nDoe\t\u202e\u2066\u200b\u2069\u200e\ufeff",
 			})), nil
 		}
 		return response(r, 200, "image/jpeg", jpgData), nil
@@ -196,8 +207,11 @@ func TestLoadAcceptsJPEGAndSanitizesCreditFields(t *testing.T) {
 	if result.Photographer != "Jane Doe" {
 		t.Fatalf("sanitized photographer = %q", result.Photographer)
 	}
-	if strings.ContainsAny(result.Link, "\x1b\n\r\t") || result.Link != "https://airport-data.com/photo/123" {
+	if result.Link != "https://airport-data.com/photo/123" {
 		t.Fatalf("sanitized link = %q", result.Link)
+	}
+	if containsControlOrFormat(result.Photographer) || containsControlOrFormat(result.Link) || containsControlOrFormat(result.ImageURL) {
+		t.Fatalf("result retained control/format rune: %+v", result)
 	}
 	if result.Image == nil || result.Image.Bounds().Dx() != 8 || result.Image.Bounds().Dy() != 6 {
 		t.Fatalf("jpeg image = %v", result.Image)
@@ -214,9 +228,17 @@ func TestLoadRejectsUnsafePhotoURLs(t *testing.T) {
 		"https://user:pass@airport-data.com/photo.jpg",
 		"not a url",
 		"https://airport-data.com/",
+		"https://airport-data.com/photo\u202e.jpg",
+		"https://airport-data.com/photo\u2066.jpg",
+		"https://airport-data.com/photo\u200b.jpg",
+		"https://airport-data.com/photo\u200e.jpg",
+		"https://airport-data.com/photo\u2069.jpg",
+		"https://airport-data.com/photo\n.jpg",
+		"https://airport-data.com/photo\t.jpg",
+		"https://airport-data.com/photo\x1b[31m.jpg",
 	}
 	for _, raw := range badURLs {
-		t.Run(raw, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%q", raw), func(t *testing.T) {
 			requests := 0
 			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				requests++
@@ -228,23 +250,40 @@ func TestLoadRejectsUnsafePhotoURLs(t *testing.T) {
 			if _, err := NewClient(&http.Client{Transport: transport}).Load(context.Background(), "EI-SCA", ""); err == nil {
 				t.Fatal("unsafe photo URL accepted")
 			}
+			if requests != 1 {
+				t.Fatalf("unsafe photo URL made %d requests, want only the API request", requests)
+			}
 		})
 	}
-	t.Run("unsafe page link rejected", func(t *testing.T) {
-		requests := 0
-		transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			requests++
-			return response(r, 200, "application/json", apiJSON(t, map[string]any{
-				"image": "https://airport-data.com/photo.jpg", "link": "https://evil.example/page",
-			})), nil
+	badLinks := []string{
+		"https://evil.example/page",
+		"https://airport-data.com/page\u202e",
+		"https://airport-data.com/page\u2066",
+		"https://airport-data.com/page\u200b",
+		"https://airport-data.com/page\u2069",
+		"https://airport-data.com/page\n",
+		"https://airport-data.com/page\x1b[31m",
+	}
+	for _, rawLink := range badLinks {
+		t.Run("unsafe page link "+fmt.Sprintf("%q", rawLink), func(t *testing.T) {
+			requests := 0
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				if requests > 1 {
+					t.Fatalf("unsafe page link caused image fetch: %s", r.URL)
+				}
+				return response(r, 200, "application/json", apiJSON(t, map[string]any{
+					"image": "https://airport-data.com/photo.jpg", "link": rawLink,
+				})), nil
+			})
+			if _, err := NewClient(&http.Client{Transport: transport}).Load(context.Background(), "EI-SCA", ""); err == nil {
+				t.Fatal("unsafe photo page link accepted")
+			}
+			if requests != 1 {
+				t.Fatalf("unsafe page link made %d requests, want only the API request", requests)
+			}
 		})
-		if _, err := NewClient(&http.Client{Transport: transport}).Load(context.Background(), "EI-SCA", ""); err == nil {
-			t.Fatal("unsafe photo page link accepted")
-		}
-		if requests != 1 {
-			t.Fatalf("unsafe page link caused %d requests", requests)
-		}
-	})
+	}
 	for _, raw := range []string{
 		"https://airport-data.com/photo.jpg",
 		"https://images.airport-data.com/photo.jpg",

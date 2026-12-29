@@ -172,10 +172,17 @@ func (c *Client) lookup(ctx context.Context, candidate candidate) (Photo, error)
 	if err != nil {
 		return Photo{}, err
 	}
-	link := sanitizeText(record.Link)
-	if link != "" {
-		if _, err := validateAirportDataURL(link); err != nil {
-			return Photo{}, fmt.Errorf("airport-data: invalid photo page link: %w", err)
+	link := ""
+	if rawLink := record.Link; rawLink != "" {
+		if bad, unsafe := firstUnsafeURLRune(rawLink); unsafe {
+			return Photo{}, fmt.Errorf("airport-data: invalid photo page link: URL contains unsafe control or format character %U", bad)
+		}
+		if strings.TrimSpace(rawLink) != "" {
+			parsedLink, err := validateAirportDataURL(rawLink)
+			if err != nil {
+				return Photo{}, fmt.Errorf("airport-data: invalid photo page link: %w", err)
+			}
+			link = parsedLink.String()
 		}
 	}
 	imageBytes, err := c.fetchImage(ctx, imageURL)
@@ -300,6 +307,9 @@ func readBounded(reader io.Reader, limit int64) ([]byte, error) {
 }
 
 func validateAirportDataURL(raw string) (*url.URL, error) {
+	if bad, unsafe := firstUnsafeURLRune(raw); unsafe {
+		return nil, fmt.Errorf("airport-data: URL contains unsafe control or format character %U", bad)
+	}
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return nil, fmt.Errorf("airport-data: invalid media URL: %w", err)
@@ -347,10 +357,23 @@ func decodeImage(data []byte) (image.Image, error) {
 	return decoded, nil
 }
 
+func firstUnsafeURLRune(value string) (rune, bool) {
+	for _, r := range value {
+		if isUnsafeControlOrFormat(r) {
+			return r, true
+		}
+	}
+	return 0, false
+}
+
+func isUnsafeControlOrFormat(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
 func sanitizeText(value string) string {
 	value = ansi.Strip(value)
 	value = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if isUnsafeControlOrFormat(r) {
 			return ' '
 		}
 		return r

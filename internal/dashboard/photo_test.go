@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"aerolatch/internal/flight"
 	airportphoto "aerolatch/internal/photo"
@@ -102,6 +103,56 @@ func executePhotoCommand(t *testing.T, m model, cmd tea.Cmd) (model, tea.Msg) {
 	return updated.(model), msg
 }
 
+func assertPhotoInitSupport(t *testing.T, cmd tea.Cmd, wantSupport bool) {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("Init returned nil command")
+	}
+	msg := cmd()
+	batch, isBatch := msg.(tea.BatchMsg)
+	if !wantSupport {
+		if isBatch {
+			t.Fatalf("Init returned BatchMsg with %d commands, want tick only", len(batch))
+		}
+		if _, ok := msg.(tickMsg); !ok {
+			t.Fatalf("Init returned %T, want tickMsg", msg)
+		}
+		return
+	}
+	if !isBatch || len(batch) != 2 {
+		t.Fatalf("Init returned %T len=%d, want tea.BatchMsg of tick + image support", msg, len(batch))
+	}
+	results := make(chan tea.Msg, len(batch))
+	for _, batchCmd := range batch {
+		go func(c tea.Cmd) { results <- c() }(batchCmd)
+	}
+	var sawTick, sawSupport bool
+	for range batch {
+		switch result := (<-results).(type) {
+		case tickMsg:
+			sawTick = true
+		default:
+			_ = result
+			sawSupport = true
+		}
+	}
+	if !sawTick || !sawSupport {
+		t.Fatalf("Init batch tick=%v image-support=%v, want both", sawTick, sawSupport)
+	}
+}
+
+func assertNoUnsafeFormatControls(t *testing.T, label, value string, allowNewline bool) {
+	t.Helper()
+	for _, r := range value {
+		if allowNewline && (r == '\n' || r == '\r') {
+			continue
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			t.Fatalf("%s contains unsafe control/format %U: %q", label, r, value)
+		}
+	}
+}
+
 func setupPhotoModel(t *testing.T, loader PhotoLoader, protocol tea.ImageProtocol, width, height int) (model, tea.Cmd) {
 	t.Helper()
 	at := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
@@ -124,18 +175,42 @@ func loadedPhotoModel(t *testing.T, loader PhotoLoader, protocol tea.ImageProtoc
 
 func TestTrackPhotoSupportAndDisabledGating(t *testing.T) {
 	at := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
-	t.Run("photo disabled by default", func(t *testing.T) {
+	t.Run("photo disabled by default with loader assigned", func(t *testing.T) {
 		loader := &fakePhotoLoader{}
 		m := newModel(fixture(at), 30*time.Second)
+		m.photoLoader = loader
+		m.photoContext = context.Background()
 		m, _ = applyPhotoMsg(t, m, tea.WindowSizeMsg{Width: 120, Height: 32})
 		m, _ = applyPhotoMsg(t, m, tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
 		m, cmd := applyPhotoMsg(t, m, snapshotMsg(fixture(at)))
+		if m.photoEnabled {
+			t.Fatal("photo unexpectedly enabled")
+		}
 		if cmd != nil || loader.count() != 0 {
 			t.Fatalf("disabled photo issued command=%v calls=%d", cmd != nil, loader.count())
+		}
+		if next := m.maybePhotoCommand(); next != nil {
+			t.Fatal("disabled photo allowed manual lookup")
 		}
 		view := m.View()
 		if len(view.Images) != 0 || strings.Contains(ansi.Strip(view.Content), "Photo:") {
 			t.Fatalf("disabled photo rendered image or caption: %d %q", len(view.Images), ansi.Strip(view.Content))
+		}
+	})
+
+	t.Run("enabled photo with nil loader does not request or render", func(t *testing.T) {
+		m := newModel(fixture(at), 30*time.Second)
+		m.photoEnabled = true
+		m.photoLoader = nil
+		m.photoContext = context.Background()
+		m, _ = applyPhotoMsg(t, m, tea.WindowSizeMsg{Width: 120, Height: 32})
+		m, _ = applyPhotoMsg(t, m, tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
+		m, cmd := applyPhotoMsg(t, m, snapshotMsg(fixture(at)))
+		if cmd != nil {
+			t.Fatal("enabled photo with nil loader issued command")
+		}
+		if view := m.View(); len(view.Images) != 0 || strings.Contains(ansi.Strip(view.Content), "Photo:") {
+			t.Fatalf("enabled photo with nil loader rendered image or caption: %d %q", len(view.Images), ansi.Strip(view.Content))
 		}
 	})
 
@@ -210,22 +285,21 @@ func TestTrackPhotoInitNonNilOnlyWhenPhotoStateConfigured(t *testing.T) {
 	at := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 	loader := &fakePhotoLoader{}
 	for _, tc := range []struct {
-		name    string
-		enabled bool
-		replay  bool
+		name        string
+		enabled     bool
+		replay      bool
+		wantSupport bool
 	}{
-		{"default disabled", false, false},
-		{"live enabled", true, false},
-		{"replay", true, true},
+		{"default disabled", false, false, false},
+		{"live enabled", true, false, true},
+		{"replay", true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newModel(fixture(at), 30*time.Second)
 			m.photoEnabled = tc.enabled
 			m.photoLoader = loader
 			m.replay = tc.replay
-			if cmd := m.Init(); cmd == nil {
-				t.Fatal("Init returned nil command")
-			}
+			assertPhotoInitSupport(t, m.Init(), tc.wantSupport)
 		})
 	}
 }
@@ -348,24 +422,41 @@ func TestTrackPhotoMinimumWidthCaptionWrappingAndUnknownPhotographer(t *testing.
 func TestTrackPhotoSanitizesCreditAndHelpLink(t *testing.T) {
 	multiline := airportphoto.Photo{
 		Image:        syntheticPhoto("x").Image,
-		Photographer: "\x1b[31mJane\x1b[0m\nDoe",
-		Link:         "https://airport-data.com/photo/\x1b[31m1\n",
+		Photographer: "\x1b[31mJane\x1b[0m\nDoe\t\u202e\u2066\u200b\u2069\u200e\ufeff",
+		Link:         "https://airport-data.com/photo/\x1b[31m1\u202e\u2066\u200b\n",
 	}
 	loader := &fakePhotoLoader{photo: multiline}
 	m := loadedPhotoModel(t, loader, tea.ImageProtocolKitty, 120, 32)
 	raw := m.View().Content
-	if strings.Contains(raw, "\x1b[31m") || strings.Contains(ansi.Strip(raw), "Jane\nDoe") {
+	plainView := ansi.Strip(raw)
+	if strings.Contains(raw, "\x1b[31m") || strings.Contains(plainView, "Jane\nDoe") {
 		t.Fatalf("photographer control sequence leaked into view: %q", raw)
 	}
-	if !strings.Contains(strings.Join(strings.Fields(ansi.Strip(raw)), " "), "Photo: Jane Doe · airport-data.com") {
-		t.Fatalf("sanitized credit missing:\n%s", ansi.Strip(raw))
+	assertNoUnsafeFormatControls(t, "rendered view", plainView, true)
+	if !strings.Contains(strings.Join(strings.Fields(plainView), " "), "Photo: Jane Doe · airport-data.com") {
+		t.Fatalf("sanitized credit missing:\n%s", plainView)
 	}
 	helpRaw := m.help(110)
-	if strings.Contains(helpRaw, "\x1b[31m") || strings.Contains(ansi.Strip(helpRaw), "photo/\n1") {
+	helpPlain := ansi.Strip(helpRaw)
+	if strings.Contains(helpRaw, "\x1b[31m") || strings.Contains(helpPlain, "photo/\n1") {
 		t.Fatalf("link control sequence leaked into help: %q", helpRaw)
 	}
-	if !strings.Contains(ansi.Strip(helpRaw), "Photo page: https://airport-data.com/photo/1") {
-		t.Fatalf("sanitized link missing from help:\n%s", ansi.Strip(helpRaw))
+	assertNoUnsafeFormatControls(t, "rendered help", helpPlain, true)
+	for _, line := range m.photoHelpLines() {
+		assertNoUnsafeFormatControls(t, "photo help line", line, false)
+	}
+	if !strings.Contains(helpPlain, "Photo page: https://airport-data.com/photo/1") {
+		t.Fatalf("sanitized link missing from help:\n%s", helpPlain)
+	}
+	if got := photoCredit(multiline.Photographer); got != "Photo: Jane Doe · airport-data.com" {
+		t.Fatalf("sanitized credit = %q", got)
+	}
+	assertNoUnsafeFormatControls(t, "photo credit", photoCredit(multiline.Photographer), false)
+	if got := photoCredit("\u202e\u2066\u200b\t\n"); got != "Photo: Unknown photographer · airport-data.com" {
+		t.Fatalf("format-only photographer credit = %q", got)
+	}
+	if cleaned := clean(multiline.Link); strings.ContainsAny(cleaned, "\u202e\u2066\u200b\n") {
+		t.Fatalf("cleaned link retained unsafe runes: %q", cleaned)
 	}
 }
 
@@ -454,12 +545,12 @@ func TestTrackPhotoTransitionsRemoveImagesWithoutDuplicateRequests(t *testing.T)
 		t.Fatal("closing picker did not restore cached image")
 	}
 	m, _ = applyPhotoMsg(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
-	if len(m.View().Images) != 0 {
-		t.Fatal("scrolled view kept image")
+	if len(m.View().Images) != 1 {
+		t.Fatal("PgDown on non-overflowing 120x32 body hid cached image")
 	}
 	m, _ = applyPhotoMsg(t, m, tea.KeyPressMsg{Code: tea.KeyHome, Text: "g"})
 	if len(m.View().Images) != 1 {
-		t.Fatal("Home did not restore cached image")
+		t.Fatal("Home changed cached image on non-overflowing body")
 	}
 	m, _ = applyPhotoMsg(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	if len(m.View().Images) != 0 {
@@ -501,6 +592,112 @@ func TestTrackPhotoTransitionsRemoveImagesWithoutDuplicateRequests(t *testing.T)
 	if loader.count() != 1 {
 		t.Fatalf("transitions caused duplicate loader calls: %d", loader.count())
 	}
+}
+
+func photoOverflowSnapshot(at time.Time) flight.Snapshot {
+	s := matchedSwedaviaFixture(at)
+	s.Aircraft[0].Navigation = &flight.NavigationIntegrity{NIC: ptr(8), RadiusM: ptr(186), NACp: ptr(10)}
+	return s
+}
+
+func TestTrackPhotoUsesEffectiveScrollOffset(t *testing.T) {
+	at := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	t.Run("tall non-overflowing body keeps photo and lookup after PgDown", func(t *testing.T) {
+		loader := &fakePhotoLoader{}
+		m := newModel(fixture(at), 30*time.Second)
+		m.photoEnabled = true
+		m.photoLoader = loader
+		m.photoContext = context.Background()
+		m, _ = applyPhotoMsg(t, m, tea.WindowSizeMsg{Width: 120, Height: 60})
+		m, _ = applyPhotoMsg(t, m, tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
+		m, _ = applyPhotoMsg(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+		if m.bodyOffset == 0 {
+			t.Fatal("PgDown did not change raw bodyOffset")
+		}
+		m, cmd := applyPhotoMsg(t, m, snapshotMsg(fixture(at)))
+		available := m.viewAvailableBody()
+		layout := m.trackBodyLayout(trackContentWidth(120), available)
+		if len(layout.lines) > available {
+			t.Fatalf("tall test fixture overflows: body=%d available=%d", len(layout.lines), available)
+		}
+		if effective := m.effectiveBodyOffset(len(layout.lines), available); effective != 0 {
+			t.Fatalf("tall body effective offset = %d, want 0", effective)
+		}
+		if cmd == nil {
+			t.Fatal("tall non-overflowing PgDown blocked photo lookup")
+		}
+		m, _ = executePhotoCommand(t, m, cmd)
+		if len(m.View().Images) != 1 {
+			t.Fatalf("tall non-overflowing PgDown hid photo: images=%d", len(m.View().Images))
+		}
+		if loader.count() != 1 {
+			t.Fatalf("tall lookup loader calls = %d, want 1", loader.count())
+		}
+	})
+	t.Run("overflowing body hides photo and Home restores it", func(t *testing.T) {
+		loader := &fakePhotoLoader{}
+		snapshot := photoOverflowSnapshot(at)
+		m := newModel(snapshot, 30*time.Second)
+		m.photoEnabled = true
+		m.photoLoader = loader
+		m.photoContext = context.Background()
+		m, _ = applyPhotoMsg(t, m, tea.WindowSizeMsg{Width: 120, Height: 28})
+		m, _ = applyPhotoMsg(t, m, tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
+		m, cmd := applyPhotoMsg(t, m, snapshotMsg(snapshot))
+		if cmd == nil {
+			t.Fatal("overflow fixture did not issue photo lookup")
+		}
+		m, _ = executePhotoCommand(t, m, cmd)
+		available := m.viewAvailableBody()
+		layout := m.trackBodyLayout(trackContentWidth(120), available)
+		if len(layout.lines) <= available {
+			t.Fatalf("overflow test fixture does not overflow: body=%d available=%d", len(layout.lines), available)
+		}
+		if len(m.View().Images) != 1 {
+			t.Fatal("initial photo image missing")
+		}
+		m, _ = applyPhotoMsg(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+		if effective := m.effectiveBodyOffset(len(layout.lines), available); effective == 0 {
+			t.Fatal("PgDown did not produce effective scroll offset")
+		}
+		if len(m.View().Images) != 0 {
+			t.Fatal("scrolled overflowing body kept image")
+		}
+		m, _ = applyPhotoMsg(t, m, tea.KeyPressMsg{Code: tea.KeyHome, Text: "g"})
+		if len(m.View().Images) != 1 {
+			t.Fatal("Home did not restore photo image")
+		}
+	})
+	t.Run("overflowing scrolled body blocks lookup until Home", func(t *testing.T) {
+		loader := &fakePhotoLoader{}
+		snapshot := photoOverflowSnapshot(at)
+		m := newModel(snapshot, 30*time.Second)
+		m.photoLoader = loader
+		m.photoContext = context.Background()
+		m, _ = applyPhotoMsg(t, m, tea.WindowSizeMsg{Width: 120, Height: 28})
+		m, _ = applyPhotoMsg(t, m, tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
+		m, _ = applyPhotoMsg(t, m, snapshotMsg(snapshot))
+		m.photoEnabled = true
+		available := m.viewAvailableBody()
+		layout := m.trackBodyLayout(trackContentWidth(120), available)
+		if len(layout.lines) <= available {
+			t.Fatalf("overflow gating fixture does not overflow: body=%d available=%d", len(layout.lines), available)
+		}
+		m, pagedCmd := applyPhotoMsg(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+		if effective := m.effectiveBodyOffset(len(layout.lines), available); effective == 0 {
+			t.Fatal("PgDown did not produce effective scroll offset")
+		}
+		if pagedCmd != nil || m.photoLoadingKey != "" {
+			t.Fatalf("overflowing scrolled body allowed photo lookup: cmd=%v loading=%q", pagedCmd != nil, m.photoLoadingKey)
+		}
+		m, homeCmd := applyPhotoMsg(t, m, tea.KeyPressMsg{Code: tea.KeyHome, Text: "g"})
+		if homeCmd == nil {
+			t.Fatal("Home did not restore photo lookup eligibility")
+		}
+		if loader.count() != 0 {
+			t.Fatalf("scrolled gating test executed loader: calls=%d", loader.count())
+		}
+	})
 }
 
 func TestTrackPhotoIdentityChangeFailureCacheAndStaleResponse(t *testing.T) {
@@ -624,7 +821,6 @@ func TestTrackPhotoDoesNotStartLookupWhenHiddenOrNarrow(t *testing.T) {
 	}{
 		{name: "help open", width: 120, height: 32, setup: func(m *model) { m.showHelp = true }},
 		{name: "picker open", width: 120, height: 32, setup: func(m *model) { m.themeState.openPicker() }},
-		{name: "scrolled", width: 120, height: 32, setup: func(m *model) { m.bodyOffset = 1 }},
 		{name: "narrow", width: 80, height: 24},
 		{name: "too short", width: 120, height: 24},
 		{name: "replay", width: 120, height: 32, setup: func(m *model) { m.replay = true }},
@@ -1176,14 +1372,9 @@ func TestNearbyPhotoSessionCacheBoundFailureAndSeparateSessions(t *testing.T) {
 
 func TestNearbyPhotoBrowserInitRequestsSupportOnlyWhenEnabled(t *testing.T) {
 	enabled := browserModel{photoLoader: &fakePhotoLoader{}}
-	batch, ok := enabled.Init()().(tea.BatchMsg)
-	if !ok || len(batch) != 2 {
-		t.Fatalf("enabled browser Init = %T len=%d, want tea.BatchMsg len 2", enabled.Init()(), len(batch))
-	}
+	assertPhotoInitSupport(t, enabled.Init(), true)
 	disabled := browserModel{}
-	if _, ok := disabled.Init()().(tickMsg); !ok {
-		t.Fatal("disabled browser Init did not return only the tick command")
-	}
+	assertPhotoInitSupport(t, disabled.Init(), false)
 }
 
 func TestBrowseWithPhotoOptionDefersLookupUntilDetail(t *testing.T) {
