@@ -107,6 +107,7 @@ func (m model) help(width int) string {
 	lines := []string{
 		formatKeyHint("q / Ctrl+C", "Quit and cancel tracking"),
 		formatKeyHint("T", "Choose, preview, and save TUI theme"),
+		formatKeyHint("a", "Toggle airport names"),
 	}
 	if m.recorder != nil {
 		recordingHelp := formatKeyHint("r", "Start/stop recording")
@@ -127,6 +128,9 @@ func (m model) help(width int) string {
 	lines = append(lines, formatKeyHint("↑ / k", "Older events"), formatKeyHint("↓ / j", "Newer events"), formatKeyHint("PgUp/PgDn", "Scroll panels in short/narrow terminals"), formatKeyHint("Home / g", "Return to the top and newest events"), formatKeyHint("? / Esc", "Toggle / close this help"), "", "Colors: green = live/surface evidence; amber = stale or possible landing.", "Possible landing: airborne-to-surface transition, or approach + coverage loss.", "Likely landed: distinct fresh surface reports with a 3-second debounce.", "Charts show distinct fixes, not evenly spaced time samples; · marks gaps.", "Screen updates do not make API requests. Trend/event history is session-only.", "", "CURRENT DETAILS", "Route: "+m.routeSummary())
 	if photoLines := m.photoHelpLines(); len(photoLines) > 0 {
 		lines = append(lines, photoLines...)
+	}
+	for _, line := range m.airportHelpLines() {
+		lines = append(lines, wrapAirportHelpLine(line, width-4)...)
 	}
 	lines = append(lines,
 		"Route progress: approximate reduction in straight-line distance from the route origin to the destination using the latest valid position; routes at least 1 NM apart are eligible and shorter routes are omitted.",
@@ -362,14 +366,14 @@ func age(at *time.Time, now time.Time) string {
 }
 
 func airport(a flight.Airport) string {
-	if a.IATA != "" {
-		return clean(a.IATA)
+	if code := cleanAirportName(a.IATA); code != "" {
+		return code
 	}
-	if a.ICAO != "" {
-		return clean(a.ICAO)
+	if code := cleanAirportName(a.ICAO); code != "" {
+		return code
 	}
-	if a.Name != "" {
-		return clean(a.Name)
+	if code := cleanAirportName(a.Name); code != "" {
+		return code
 	}
 	return "?"
 }

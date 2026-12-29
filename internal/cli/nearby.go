@@ -40,6 +40,8 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 	timeout := fs.Duration("timeout", 15*time.Second, "timeout per HTTP request")
 	providerName := fs.String("provider", "adsb.lol", "live-data provider: adsb.lol or adsb.fi")
 	swedaviaMode := fs.String("swedavia", "auto", "airport enrichment for the selected aircraft: auto or off (SWEDAVIA_API_KEY)")
+	noCache := fs.Bool("no-cache", false, "bypass the persistent OurAirports cache for this invocation")
+	refreshAirports := fs.Bool("refresh-airports", false, "ignore fresh cached OurAirports data and revalidate the cache")
 	once := fs.Bool("once", false, "print one result and exit")
 	jsonOutput := fs.Bool("json", false, "emit newline-delimited JSON nearby snapshots")
 	tui := fs.Bool("tui", false, "interactive nearby list; Enter tracks a plane, Esc returns")
@@ -86,6 +88,9 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 	}
 	if *timeout <= 0 || *timeout > 5*time.Minute {
 		return errors.New("--timeout must be greater than zero and at most 5m")
+	}
+	if *noCache && *refreshAirports {
+		return errors.New("--no-cache and --refresh-airports cannot be combined")
 	}
 	if *swedaviaMode != "auto" && *swedaviaMode != "off" {
 		return errors.New("--swedavia must be auto or off")
@@ -198,7 +203,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 		})
 	}
 	if *tui {
-		inspectionOptions := nearbyInspectionOptions(client, *swedaviaMode)
+		inspectionOptions := nearbyInspectionOptions(client, *swedaviaMode, airportCacheOptions(*noCache, *refreshAirports, errOut))
 		initial := flight.NearbySnapshot{Location: location, RadiusNM: *radius, Source: live.Name()}
 		if *gnssMonitor {
 			initial.Interference = &flight.InterferenceAssessment{State: flight.InterferenceInsufficient, Reason: "Awaiting the first nearby poll."}
@@ -240,7 +245,7 @@ func nearbyCommand(ctx context.Context, args []string, out, errOut io.Writer) (e
 
 // One credential-scoped client/cache per browser session, shared by all selected
 // aircraft. Merely listing nearby aircraft never calls airport flight boards.
-func nearbyInspectionOptions(client *http.Client, mode string) nearby.InspectionOptions {
+func nearbyInspectionOptions(client *http.Client, mode string, cacheOptions ...provider.AirportCacheOptions) nearby.InspectionOptions {
 	if mode == "off" {
 		return nearby.InspectionOptions{SwedaviaStatus: "off"}
 	}
@@ -248,9 +253,14 @@ func nearbyInspectionOptions(client *http.Client, mode string) nearby.Inspection
 	if key == "" {
 		return nearby.InspectionOptions{SwedaviaStatus: "no_key"}
 	}
+	options := provider.AirportCacheOptions{}
+	if len(cacheOptions) > 0 {
+		options = cacheOptions[0]
+	}
+	airports := provider.Airports{Client: client, Cache: newAirportCache(options)}
 	return nearby.InspectionOptions{Airports: provider.NewSwedavia(client, key), SwedaviaStatus: "waiting_for_route",
 		ResolveAirport: func(ctx context.Context, code string) (*flight.Airport, error) {
-			return (provider.Airports{Client: client}).Lookup(ctx, code)
+			return airports.Lookup(ctx, code)
 		}}
 }
 
