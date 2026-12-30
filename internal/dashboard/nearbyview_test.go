@@ -932,6 +932,352 @@ func TestNearbyHeaderBadgesRightAlignAcrossStatesAndSizes(t *testing.T) {
 	}
 }
 
+func nearbyHeaderBlankIndexes(lines []string) []int {
+	var indexes []int
+	for i, line := range lines {
+		if strings.TrimSpace(ansi.Strip(line)) == "" {
+			indexes = append(indexes, i)
+		}
+	}
+	return indexes
+}
+
+func assertNearbyHeaderBlankIndexes(t *testing.T, label string, lines []string, want []int) {
+	t.Helper()
+	got := nearbyHeaderBlankIndexes(lines)
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("%s blank row indexes = %v, want %v:\n%s", label, got, want, ansi.Strip(strings.Join(lines, "\n")))
+	}
+}
+
+func TestNearbyHeaderSpacingHeightBoundaries(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	s := richNearbySnapshot(now)
+
+	fullCases := []struct {
+		height    int
+		headerLen int
+		blanks    []int
+	}{
+		{21, 4, nil},
+		{22, 5, []int{1}},
+		{27, 5, []int{1}},
+		{28, 7, []int{1, 4, 6}},
+	}
+	for _, tc := range fullCases {
+		t.Run(fmt.Sprintf("full/%d", tc.height), func(t *testing.T) {
+			m := nearbyViewModel(s, 120, tc.height)
+			header := m.nearbyHeaderLines(viewportWidth(120))
+			if len(header) != tc.headerLen {
+				t.Fatalf("header lines = %d, want %d: %q", len(header), tc.headerLen, ansi.Strip(strings.Join(header, "\n")))
+			}
+			assertNearbyHeaderBlankIndexes(t, "full header", header, tc.blanks)
+			plain := make([]string, len(header))
+			for i, line := range header {
+				plain[i] = ansi.Strip(line)
+			}
+			if nearbyLineIndex(plain, "AEROLATCH / NEARBY") != 0 || nearbyLineIndex(plain, "Stockholm") < 0 ||
+				nearbyLineIndex(plain, "ADSB.fi · fetched") < 0 {
+				t.Fatalf("full header content altered:\n%s", strings.Join(plain, "\n"))
+			}
+			raw := m.View().Content
+			lines := assertNearbyFits(t, ansi.Strip(raw), 120, tc.height)
+			if len(lines) != tc.height {
+				t.Fatalf("view height = %d, want %d", len(lines), tc.height)
+			}
+			assertNearbyHeaderBlankIndexes(t, "full view header", lines[:len(header)], tc.blanks)
+			if !strings.Contains(lines[len(header)], "AIRCRAFT / NEAREST FIRST") {
+				t.Fatalf("body heading did not follow header at %d:\n%s", len(header), strings.Join(lines, "\n"))
+			}
+		})
+	}
+
+	compactHelpCases := []struct {
+		height    int
+		headerLen int
+		blanks    []int
+	}{
+		{21, 2, nil},
+		{22, 3, []int{1}},
+		{27, 3, []int{1}},
+		{28, 4, []int{1, 3}},
+	}
+	for _, tc := range compactHelpCases {
+		t.Run(fmt.Sprintf("compact-help/%d", tc.height), func(t *testing.T) {
+			m := nearbyViewModel(s, 38, tc.height)
+			if m.layoutKind() != nearbyCompact {
+				t.Fatalf("layout = %v, want compact", m.layoutKind())
+			}
+			m = updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"})
+			header := m.helpHeaderLines(viewportWidth(38))
+			if len(header) != tc.headerLen {
+				t.Fatalf("compact help header lines = %d, want %d: %q", len(header), tc.headerLen, ansi.Strip(strings.Join(header, "\n")))
+			}
+			assertNearbyHeaderBlankIndexes(t, "compact help header", header, tc.blanks)
+			plainHeader := ansi.Strip(strings.Join(header, "\n"))
+			if !strings.Contains(plainHeader, "AEROLATCH / NEARBY") || !strings.Contains(plainHeader, "ADSB.fi · fetched") ||
+				strings.Contains(plainHeader, "Stockholm") || strings.Contains(plainHeader, "Radius:") {
+				t.Fatalf("compact help header content altered:\n%s", plainHeader)
+			}
+			raw := m.View().Content
+			lines := assertNearbyFits(t, ansi.Strip(raw), 38, tc.height)
+			if len(lines) != tc.height {
+				t.Fatalf("compact help height = %d, want %d", len(lines), tc.height)
+			}
+			assertNearbyHeaderBlankIndexes(t, "compact help view header", lines[:len(header)], tc.blanks)
+			if !strings.Contains(lines[len(header)], "NEARBY HELP") {
+				t.Fatalf("compact help body did not follow header:\n%s", strings.Join(lines, "\n"))
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		height int
+		blanks []int
+	}{
+		{22, []int{1}},
+		{27, []int{1}},
+		{28, []int{1, 4, 6}},
+	} {
+		t.Run(fmt.Sprintf("non-compact-help/%d", tc.height), func(t *testing.T) {
+			m := nearbyViewModel(s, 120, tc.height)
+			if m.layoutKind() == nearbyCompact {
+				t.Fatal("wide help unexpectedly used compact layout")
+			}
+			full := m.nearbyHeaderLines(viewportWidth(120))
+			help := m.helpHeaderLines(viewportWidth(120))
+			if strings.Join(help, "\n") != strings.Join(full, "\n") {
+				t.Fatalf("non-compact help header differs from nearby header:\nhelp=%q\nfull=%q", help, full)
+			}
+			m = updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"})
+			lines := assertNearbyFits(t, ansi.Strip(m.View().Content), 120, tc.height)
+			if len(lines) != tc.height {
+				t.Fatalf("help height = %d, want %d", len(lines), tc.height)
+			}
+			assertNearbyHeaderBlankIndexes(t, "non-compact help view header", lines[:len(full)], tc.blanks)
+			if !strings.Contains(lines[len(full)], "NEARBY HELP") {
+				t.Fatalf("help body did not follow header:\n%s", strings.Join(lines, "\n"))
+			}
+		})
+	}
+}
+
+func TestNearbyHeaderSpacingAcrossSizesModesAndExactLayout(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	s := richNearbySnapshot(now)
+	sizeCases := []struct {
+		width, height int
+		headerLen     int
+		blanks        []int
+	}{
+		{120, 32, 7, []int{1, 4, 6}},
+		{80, 24, 5, []int{1}},
+		{60, 18, 4, nil},
+		{38, 14, 4, nil},
+	}
+	modes := []string{"live", "replay", "picker", "help"}
+	for _, size := range sizeCases {
+		for _, mode := range modes {
+			t.Run(fmt.Sprintf("%s/%dx%d", mode, size.width, size.height), func(t *testing.T) {
+				m := nearbyViewModel(s, size.width, size.height)
+				wantLen, wantBlanks := size.headerLen, size.blanks
+				switch mode {
+				case "replay":
+					m.detailDisabled = true
+				case "picker":
+					m = updateNearby(m, tea.KeyPressMsg{Code: 'T', Text: "T"})
+					if !m.themeState.picker.open {
+						t.Fatal("picker did not open")
+					}
+				case "help":
+					m = updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"})
+					if !m.help {
+						t.Fatal("help did not open")
+					}
+					if m.layoutKind() == nearbyCompact {
+						wantLen, wantBlanks = 2, nil
+					}
+				}
+				var header []string
+				if mode == "help" {
+					header = m.helpHeaderLines(viewportWidth(size.width))
+				} else {
+					header = m.nearbyHeaderLines(viewportWidth(size.width))
+				}
+				if len(header) != wantLen {
+					t.Fatalf("%s header lines = %d, want %d: %q", mode, len(header), wantLen, ansi.Strip(strings.Join(header, "\n")))
+				}
+				assertNearbyHeaderBlankIndexes(t, mode+" header", header, wantBlanks)
+				raw := m.View().Content
+				rawLines := strings.Split(raw, "\n")
+				lines := assertNearbyFits(t, ansi.Strip(raw), size.width, size.height)
+				if len(lines) != size.height {
+					t.Fatalf("view height = %d, want %d", len(lines), size.height)
+				}
+				for i, rawLine := range rawLines {
+					if got := ansi.StringWidth(ansi.Strip(rawLine)); got > size.width-1 {
+						t.Fatalf("row %d width = %d, want <= %d: %q", i, got, size.width-1, ansi.Strip(rawLine))
+					}
+				}
+				assertNearbyHeaderBlankIndexes(t, mode+" view header", lines[:len(header)], wantBlanks)
+				bodyHeading := "AIRCRAFT / NEAREST FIRST"
+				if mode == "help" {
+					bodyHeading = "NEARBY HELP"
+				}
+				if mode != "picker" && !strings.Contains(lines[len(header)], bodyHeading) {
+					t.Fatalf("%s body did not follow header at row %d:\n%s", mode, len(header), strings.Join(lines, "\n"))
+				}
+				last := strings.TrimSpace(lines[len(lines)-1])
+				if last == "" || !strings.Contains(last, "Quit") {
+					t.Fatalf("%s footer not anchored:\n%s", mode, strings.Join(lines, "\n"))
+				}
+				if footerTail := strings.Join(lines[max(0, len(lines)-3):], " "); !strings.Contains(footerTail, "https://") {
+					t.Fatalf("%s attribution footer not anchored near bottom:\n%s", mode, strings.Join(lines, "\n"))
+				}
+				if mode == "live" && !strings.Contains(ansi.Strip(strings.Join(header, "\n")), "Stockholm") {
+					t.Fatalf("live header missing location:\n%s", ansi.Strip(strings.Join(header, "\n")))
+				}
+			})
+		}
+	}
+
+	t.Run("38x12 keeps resize prompt", func(t *testing.T) {
+		m := nearbyViewModel(s, 38, 12)
+		got := m.View().Content
+		want := "AEROLATCH / NEARBY\nResize terminal to at least 38×14.\nq / Ctrl+C quit"
+		if got != want {
+			t.Fatalf("38x12 resize prompt changed:\n%q\nwant:\n%q", got, want)
+		}
+	})
+}
+
+func TestNearbyHeaderSpacingGNSSAndErrorGrouping(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	retry := now.Add(30 * time.Second)
+	s := richNearbySnapshot(now)
+	s.Status, s.Error = "retrying", "rate limited"
+	s.LastObserved, s.Aircraft = s.Aircraft, nil
+	s.RetryAt = &retry
+	s.Interference = &flight.InterferenceAssessment{
+		State: flight.InterferencePossible, Reason: "Sustained drops overlapped across at least three aircraft.",
+		Observed: 6, Eligible: 5, Comparable: 4, Degraded: 4, Cluster: 3,
+		WindowFrom: now.Add(-2 * time.Minute), WindowTo: now,
+		Evidence: []flight.InterferenceEvidence{
+			{Hex: "abc001", InCluster: true, Changes: []flight.InterferenceChange{{Field: "nac_p", Baseline: 11, Current: 8}}},
+		},
+	}
+
+	m := nearbyViewModel(s, 120, 32)
+	header := m.nearbyHeaderLines(viewportWidth(120))
+	if len(header) != 9 {
+		t.Fatalf("grouped header lines = %d, want 9: %q", len(header), ansi.Strip(strings.Join(header, "\n")))
+	}
+	assertNearbyHeaderBlankIndexes(t, "120x32 grouped header", header, []int{1, 4, 8})
+	plain := make([]string, len(header))
+	for i, line := range header {
+		plain[i] = ansi.Strip(line)
+	}
+	if !strings.Contains(plain[5], "ADSB.fi") || !strings.Contains(plain[5], "fetched") || !strings.Contains(plain[6], "GNSS") || !strings.Contains(plain[7], "NOT CURRENT: rate limited") || !strings.Contains(plain[7], "retry ") {
+		t.Fatalf("GNSS/error rows not grouped after provider status:\n%s", strings.Join(plain, "\n"))
+	}
+	lines := assertNearbyFits(t, ansi.Strip(m.View().Content), 120, 32)
+	if len(lines) != 32 {
+		t.Fatalf("view height = %d, want 32", len(lines))
+	}
+	assertNearbyHeaderBlankIndexes(t, "120x32 grouped view header", lines[:len(header)], []int{1, 4, 8})
+	if !strings.Contains(lines[len(header)], "AIRCRAFT / NEAREST FIRST") {
+		t.Fatalf("trailing gap did not precede body heading:\n%s", strings.Join(lines, "\n"))
+	}
+
+	m = nearbyViewModel(s, 80, 24)
+	header = m.nearbyHeaderLines(viewportWidth(80))
+	if len(header) != 7 {
+		t.Fatalf("80x24 grouped header lines = %d, want 7: %q", len(header), ansi.Strip(strings.Join(header, "\n")))
+	}
+	assertNearbyHeaderBlankIndexes(t, "80x24 grouped header", header, []int{1})
+	plain = plain[:0]
+	for _, line := range header {
+		plain = append(plain, ansi.Strip(line))
+	}
+	if !strings.Contains(plain[4], "ADSB.fi") || !strings.Contains(plain[4], "fetched") || !strings.Contains(plain[5], "GNSS") || !strings.Contains(plain[6], "NOT CURRENT: rate limited") {
+		t.Fatalf("80x24 GNSS/error grouping altered:\n%s", strings.Join(plain, "\n"))
+	}
+
+	compact := richNearbySnapshot(now)
+	compact.Interference = s.Interference
+	m = nearbyViewModel(compact, 38, 28)
+	m = updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"})
+	header = m.helpHeaderLines(viewportWidth(38))
+	if len(header) != 5 {
+		t.Fatalf("compact help grouped header lines = %d, want 5: %q", len(header), ansi.Strip(strings.Join(header, "\n")))
+	}
+	assertNearbyHeaderBlankIndexes(t, "compact help grouped header", header, []int{1, 4})
+	plain = plain[:0]
+	for _, line := range header {
+		plain = append(plain, ansi.Strip(line))
+	}
+	if !strings.Contains(plain[2], "ADSB.fi") || !strings.Contains(plain[2], "fetched") || !strings.Contains(plain[3], "GNSS") {
+		t.Fatalf("compact help status/GNSS order altered:\n%s", strings.Join(plain, "\n"))
+	}
+	lines = assertNearbyFits(t, ansi.Strip(m.View().Content), 38, 28)
+	assertNearbyHeaderBlankIndexes(t, "compact help grouped view header", lines[:len(header)], []int{1, 4})
+	if !strings.Contains(lines[len(header)], "NEARBY HELP") {
+		t.Fatalf("compact help trailing gap did not precede Nearby Help:\n%s", strings.Join(lines, "\n"))
+	}
+
+	compact = richNearbySnapshot(now)
+	compact.Interference = s.Interference
+	m = nearbyViewModel(compact, 38, 22)
+	m = updateNearby(m, tea.KeyPressMsg{Code: '?', Text: "?"})
+	header = m.helpHeaderLines(viewportWidth(38))
+	if len(header) != 4 {
+		t.Fatalf("compact 38x22 grouped header lines = %d, want 4: %q", len(header), ansi.Strip(strings.Join(header, "\n")))
+	}
+	assertNearbyHeaderBlankIndexes(t, "compact 38x22 grouped header", header, []int{1})
+}
+
+func TestNearbyHeaderSpacingPreservesRichRowsAndNavigation(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	s := richNearbySnapshot(now)
+	for _, size := range []struct{ width, height int }{{120, 32}, {80, 24}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			m := nearbyViewModel(s, size.width, size.height)
+			if m.pageSize() < 4 {
+				t.Fatalf("page size = %d, want at least 4 rows", m.pageSize())
+			}
+			lines := assertNearbyFits(t, ansi.Strip(m.View().Content), size.width, size.height)
+			if len(lines) != size.height {
+				t.Fatalf("view height = %d, want %d", len(lines), size.height)
+			}
+			header := m.nearbyHeaderLines(viewportWidth(size.width))
+			assertNearbyHeaderBlankIndexes(t, "rich header", lines[:len(header)], nearbyHeaderBlankIndexes(header))
+			for _, callsign := range []string{"SAS123", "NSZ4366", "RYR9UJ", "TEST123"} {
+				if nearbyLineIndex(lines, callsign) < 0 {
+					t.Fatalf("rich fixture row %s missing from view:\n%s", callsign, strings.Join(lines, "\n"))
+				}
+			}
+			if nearbyLineIndex(lines, "▸ SAS123") < 0 {
+				t.Fatalf("initial selection missing:\n%s", strings.Join(lines, "\n"))
+			}
+			next := updateNearby(m, tea.KeyPressMsg{Code: tea.KeyDown})
+			nextLines := assertNearbyFits(t, ansi.Strip(next.View().Content), size.width, size.height)
+			if nearbyLineIndex(nextLines, "▸ NSZ4366") < 0 || nearbyLineIndex(nextLines, "▸ SAS123") >= 0 {
+				t.Fatalf("selection did not move down:\n%s", strings.Join(nextLines, "\n"))
+			}
+			paged := updateNearby(m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+			pagedLines := assertNearbyFits(t, ansi.Strip(paged.View().Content), size.width, size.height)
+			if nearbyLineIndex(pagedLines, "▸ TEST123") < 0 {
+				t.Fatalf("PgDown did not reach the last visible rich row:\n%s", strings.Join(pagedLines, "\n"))
+			}
+			home := updateNearby(paged, tea.KeyPressMsg{Code: tea.KeyHome})
+			homeLines := assertNearbyFits(t, ansi.Strip(home.View().Content), size.width, size.height)
+			if nearbyLineIndex(homeLines, "▸ SAS123") < 0 {
+				t.Fatalf("Home did not restore first rich row:\n%s", strings.Join(homeLines, "\n"))
+			}
+		})
+	}
+}
+
 func TestNearbyFooterAnchorsAcrossModesAndMinimumWidths(t *testing.T) {
 	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
 	modes := []string{"normal", "replay", "help", "picker"}

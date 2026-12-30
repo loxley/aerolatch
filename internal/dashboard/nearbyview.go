@@ -176,16 +176,37 @@ func (m nearbyModel) nearbyLocationLine(width int) string {
 	return ansiTruncate(radius, width)
 }
 
+// headerSpacing returns responsive Nearby header gaps matching Track's
+// 22/28 height boundaries. Full headers use all three; compact Help omits the
+// location/source gap because it does not render location lines.
+func (m nearbyModel) headerSpacing() (afterBrand, beforeSource, afterStatus bool) {
+	switch {
+	case m.height >= 28:
+		return true, true, true
+	case m.height >= 22:
+		return true, false, false
+	default:
+		return false, false, false
+	}
+}
+
 func (m nearbyModel) nearbyHeaderLines(width int) []string {
 	s := m.snapshot
 	rows := m.rows()
+	afterBrand, beforeSource, afterStatus := m.headerSpacing()
 	lines := []string{renderNearbyBrandLine(m.styles, width, m.nearbyBadgeSpec(len(rows)))}
+	if afterBrand {
+		lines = append(lines, "")
+	}
 	location := m.nearbyLocationLine(width)
 	lines = append(lines,
 		renderInlineSpans(m.styles, width, inlineSpan{text: location, tone: toneNeutral, bold: true}),
 		renderInlineSpans(m.styles, width, inlineSpan{text: m.nearbyReferenceLine(width), tone: toneMuted}),
-		renderInlineSpans(m.styles, width, inlineSpan{text: m.nearbySourceLine(width), tone: toneMuted}),
 	)
+	if beforeSource {
+		lines = append(lines, "")
+	}
+	lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: m.nearbySourceLine(width), tone: toneMuted}))
 	if s.Interference != nil {
 		summary, _ := m.interferenceStatus(width)
 		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: summary, tone: toneMuted}))
@@ -200,6 +221,9 @@ func (m nearbyModel) nearbyHeaderLines(width int) []string {
 			}
 		}
 		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: text, tone: toneWarn, bold: true}))
+	}
+	if afterStatus {
+		lines = append(lines, "")
 	}
 	return lines
 }
@@ -787,12 +811,19 @@ func (m nearbyModel) helpHeaderLines(width int) []string {
 	if m.layoutKind() != nearbyCompact {
 		return m.nearbyHeaderLines(width)
 	}
+	afterBrand, _, afterStatus := m.headerSpacing()
 	rows := m.rows()
 	lines := []string{renderNearbyBrandLine(m.styles, width, m.nearbyBadgeSpec(len(rows)))}
+	if afterBrand {
+		lines = append(lines, "")
+	}
 	lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: m.nearbySourceLine(width), tone: toneMuted}))
 	if m.snapshot.Interference != nil {
 		summary, _ := m.interferenceStatus(width)
 		lines = append(lines, renderInlineSpans(m.styles, width, inlineSpan{text: summary, tone: toneMuted}))
+	}
+	if afterStatus {
+		lines = append(lines, "")
 	}
 	return lines
 }
