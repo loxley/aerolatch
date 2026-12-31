@@ -2,6 +2,7 @@ package mapview
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 
@@ -340,5 +341,187 @@ func TestRenderStaticZoomPanReferenceOffscreen(t *testing.T) {
 	}
 	if counts := roleCounts(frame); counts[RoleReference] != 0 {
 		t.Fatalf("offscreen reference marker rendered: %v", counts)
+	}
+}
+
+func TestSegmentApproachesAntipode(t *testing.T) {
+	tests := []struct {
+		name                   string
+		originLat, originLon   float64
+		lat0, lon0, lat1, lon1 float64
+		want                   bool
+	}{
+		{"exact straddle", 0, 10, 0, -169.9, 0, -170.1, true},
+		{"non-equatorial straddle", 40, 20, -39.9, -160, -40.1, -160, true},
+		{"high-latitude straddle", -88.9, -90, 88.8, 90, 89.0, 90, true},
+		{"near-antipode offset", 0, 10, 0.1, -169.9, 0.1, -170.1, true},
+		{"near-antipode one degree offset", 0, 10, 1.0, -169.9, 1.0, -170.1, true},
+		{"just outside discontinuity tolerance", 0, 0, 1.5, 179.99, 1.5, -179.99, false},
+		{"through origin is legitimate", 0, 0, 0, -2, 0, 2, false},
+		{"ordinary local segment", 55.605, 13.0038, 55.6, 13.1, 55.7, 13.2, false},
+		{"degenerate point near antipode", 0, 0, 0.01, 180, 0.01, 180, true},
+		{"degenerate point ordinary", 0, 0, 10, 10, 10, 10, false},
+		{"antipodal endpoints", 0, 0, 0, 0, 0, 180, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			antipode := antipodeVector(tc.originLat, tc.originLon)
+			if got := segmentApproachesAntipode(tc.lat0, tc.lon0, tc.lat1, tc.lon1, antipode); got != tc.want {
+				t.Fatalf("segmentApproachesAntipode() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRenderStaticBreaksProjectionAntipodeStraddles(t *testing.T) {
+	tests := []struct {
+		name                   string
+		referenceLat           float64
+		referenceLon           float64
+		lon0, lat0, lon1, lat1 float64
+	}{
+		{"reported equator straddle", 0, 10, -169.9, 0, -170.1, 0},
+		{"non-antimeridian straddle", 40, 20, -160, -39.9, -160, -40.1},
+		{"high-latitude straddle", -88.9, -90, 90, 88.8, 90, 89.0},
+		{"near-antipode offset straddle", 0, 10, -169.9, 0.1, -170.1, 0.1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, ok := geo.ProjectAzimuthalEquidistant(tc.lat0, tc.lon0, tc.referenceLat, tc.referenceLon); !ok {
+				t.Fatalf("first straddle endpoint should project validly")
+			}
+			if _, _, ok := geo.ProjectAzimuthalEquidistant(tc.lat1, tc.lon1, tc.referenceLat, tc.referenceLon); !ok {
+				t.Fatalf("second straddle endpoint should project validly")
+			}
+			const land = `{"type":"FeatureCollection","features":[]}`
+			boundary := fmt.Sprintf(
+				`{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"LineString","coordinates":[[%g,%g],[%g,%g]]}}]}`,
+				tc.lon0, tc.lat0, tc.lon1, tc.lat1,
+			)
+			dataset := syntheticDataset(t, land, boundary)
+			frame, err := NewStaticRenderer(dataset, 4).Render(StaticOptions{
+				ReferenceLat: tc.referenceLat,
+				ReferenceLon: tc.referenceLon,
+				CoverageNM:   12000,
+				Viewport:     Viewport{60, 18},
+				Layers:       LayerBoundaries,
+			})
+			if err != nil {
+				t.Fatalf("Render() error = %v", err)
+			}
+			counts := roleCounts(frame)
+			if counts[RoleBoundaryInside] != 0 || counts[RoleBoundaryOutside] != 0 {
+				t.Fatalf("straddling segment produced boundary chord: %v", counts)
+			}
+		})
+	}
+}
+
+func TestRenderStaticPreservesLegitimateContinuousSegments(t *testing.T) {
+	// A legitimate great-circle boundary through the origin must remain a
+	// continuous line crossing both sides of the viewport center.
+	dataset := syntheticDataset(t, `{"type":"FeatureCollection","features":[]}`, syntheticBoundaries)
+	frame, err := NewStaticRenderer(dataset, 4).Render(StaticOptions{
+		ReferenceLat: 0,
+		ReferenceLon: 0,
+		CoverageNM:   60,
+		Viewport:     Viewport{120, 32},
+		Layers:       LayerBoundaries,
+	})
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	left, right := 0, 0
+	for row := 0; row < frame.Height; row++ {
+		for col := 0; col < frame.Width; col++ {
+			cell := frame.CellAt(col, row)
+			if cell.Role != RoleBoundaryInside && cell.Role != RoleBoundaryOutside {
+				continue
+			}
+			if col < frame.Width/2 {
+				left++
+			} else {
+				right++
+			}
+		}
+	}
+	if left == 0 || right == 0 {
+		t.Fatalf("legitimate boundary was broken: left=%d right=%d", left, right)
+	}
+
+	// A legitimate boundary crossing the antimeridian is split by the generator
+	// into true open fragments at +/-180 and must still render on both sides.
+	const crossingBoundary = `{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"LineString","coordinates":[[179,0],[-179,0]]}}]}`
+	crossingDataset := syntheticDataset(t, `{"type":"FeatureCollection","features":[]}`, crossingBoundary)
+	frame, err = NewStaticRenderer(crossingDataset, 4).Render(StaticOptions{
+		ReferenceLat: 0,
+		ReferenceLon: 179.5,
+		CoverageNM:   150,
+		Viewport:     Viewport{80, 24},
+		Layers:       LayerBoundaries,
+	})
+	if err != nil {
+		t.Fatalf("Render() antimeridian error = %v", err)
+	}
+	counts := roleCounts(frame)
+	if counts[RoleBoundaryInside] == 0 {
+		t.Fatalf("legitimate antimeridian boundary missing: %v", counts)
+	}
+}
+
+func TestRenderStaticEmbeddedLegitimateFeaturesRemainIntact(t *testing.T) {
+	tests := []struct {
+		name                                      string
+		lat, lon, coverage                        float64
+		boundaryOutside, coastOutside             int
+		boundaryInside, coastInside, ring, marker int
+	}{
+		{"malmo50", 55.6050, 13.0038, 50, 0, 317, 0, 171, 125, 1},
+		{"europe150", 52.5, 10.0, 150, 166, 188, 21, 102, 125, 1},
+		{"fiji120", -17.8, 179.5, 120, 0, 16, 0, 155, 125, 1},
+		{"svalbard100", 78.22, 15.63, 100, 0, 73, 0, 292, 125, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			frame, err := RenderStatic(StaticOptions{
+				ReferenceLat: tc.lat,
+				ReferenceLon: tc.lon,
+				CoverageNM:   tc.coverage,
+				Viewport:     Viewport{120, 32},
+			})
+			if err != nil {
+				t.Fatalf("RenderStatic() error = %v", err)
+			}
+			counts := roleCounts(frame)
+			got := [7]int{
+				counts[RoleNone], counts[RoleBoundaryOutside], counts[RoleCoastlineOutside],
+				counts[RoleBoundaryInside], counts[RoleCoastlineInside], counts[RoleCoverageRing],
+				counts[RoleReference],
+			}
+			want := [7]int{
+				120*32 - tc.boundaryOutside - tc.coastOutside - tc.boundaryInside -
+					tc.coastInside - tc.ring - tc.marker,
+				tc.boundaryOutside, tc.coastOutside, tc.boundaryInside,
+				tc.coastInside, tc.ring, tc.marker,
+			}
+			if got != want {
+				t.Fatalf("role counts = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestSegmentMayTouchViewport(t *testing.T) {
+	if segmentMayTouchViewport(math.NaN(), 0, 1, 1, 10, 10) {
+		t.Fatal("NaN endpoint reported as touching viewport")
+	}
+	if segmentMayTouchViewport(0, 0, math.Inf(1), 1, 10, 10) {
+		t.Fatal("infinite endpoint reported as touching viewport")
+	}
+	if segmentMayTouchViewport(-5, -5, -1, -1, 10, 10) {
+		t.Fatal("offscreen segment reported as touching viewport")
+	}
+	if !segmentMayTouchViewport(-1, 2, 5, 4, 10, 10) {
+		t.Fatal("viewport-crossing segment reported as offscreen")
 	}
 }

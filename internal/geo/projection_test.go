@@ -167,3 +167,97 @@ func BenchmarkProjectAzimuthalEquidistant(b *testing.B) {
 		_, _, _ = ProjectAzimuthalEquidistant(59.6519, 17.9186, 55.605, 13.0038)
 	}
 }
+
+func antipodeOf(lat, lon float64) (float64, float64) {
+	antipodeLon := lon - 180
+	if lon < 0 {
+		antipodeLon = lon + 180
+	}
+	return -lat, antipodeLon
+}
+
+func offsetFromAntipode(originLat, originLon, deltaRadians float64) (float64, float64) {
+	antipodeLat, antipodeLon := antipodeOf(originLat, originLon)
+	return antipodeLat + deltaRadians*180/math.Pi, antipodeLon
+}
+
+func TestProjectAzimuthalEquidistantRobustAntipodes(t *testing.T) {
+	origins := []struct {
+		name     string
+		lat, lon float64
+	}{
+		{"equator", 0, 0},
+		{"non-equatorial east", 10, -160},
+		{"malmo", 55.605, 13.0038},
+		{"high latitude west", -88.9, -90},
+		{"high latitude east", 88.9, 90},
+		{"southern hemisphere", -33.8, 151.2},
+		{"dateline", 45, 170},
+	}
+	for _, origin := range origins {
+		t.Run(origin.name+" exact antipode", func(t *testing.T) {
+			antipodeLat, antipodeLon := antipodeOf(origin.lat, origin.lon)
+			east, north, ok := ProjectAzimuthalEquidistant(antipodeLat, antipodeLon, origin.lat, origin.lon)
+			if ok || east != 0 || north != 0 {
+				t.Fatalf("exact antipode projection = (%v, %v, %v), want rejected", east, north, ok)
+			}
+		})
+
+		for _, fraction := range []float64{0.1, 0.5, 0.9, 0.999} {
+			t.Run(origin.name+" near antipode inside tolerance", func(t *testing.T) {
+				lat, lon := offsetFromAntipode(origin.lat, origin.lon, antipodalToleranceRadians*fraction)
+				if _, _, ok := ProjectAzimuthalEquidistant(lat, lon, origin.lat, origin.lon); ok {
+					t.Fatalf("near-antipode off=%g tolerance accepted", fraction)
+				}
+			})
+		}
+
+		for _, multiple := range []float64{1.5, 2, 10} {
+			t.Run(origin.name+" just outside tolerance", func(t *testing.T) {
+				lat, lon := offsetFromAntipode(origin.lat, origin.lon, antipodalToleranceRadians*multiple)
+				east, north, ok := ProjectAzimuthalEquidistant(lat, lon, origin.lat, origin.lon)
+				if !ok {
+					t.Fatalf("valid point %gx tolerance beyond antipode rejected", multiple)
+				}
+				if math.IsNaN(east) || math.IsNaN(north) || math.IsInf(east, 0) || math.IsInf(north, 0) {
+					t.Fatalf("projection = (%v, %v), want finite", east, north)
+				}
+				distance := DistanceNM(origin.lat, origin.lon, lat, lon)
+				if math.Abs(math.Hypot(east, north)-distance) > 1e-9 {
+					t.Fatalf("radial distance = %v, want %v", math.Hypot(east, north), distance)
+				}
+			})
+		}
+	}
+}
+
+func TestProjectAzimuthalEquidistantHighLatitudeNearAntipodeAccepted(t *testing.T) {
+	for _, origin := range [][2]float64{{55.605, 13.0038}, {-88.9, -90}, {45, 170}} {
+		for _, delta := range []float64{1e-4, 1e-3} {
+			lat, lon := offsetFromAntipode(origin[0], origin[1], delta)
+			east, north, ok := ProjectAzimuthalEquidistant(lat, lon, origin[0], origin[1])
+			if !ok {
+				t.Fatalf("origin %v near-antipode delta=%g rejected", origin, delta)
+			}
+			distance := DistanceNM(origin[0], origin[1], lat, lon)
+			if math.Abs(math.Hypot(east, north)-distance) > 1e-9 {
+				t.Fatalf("origin %v radial distance = %v, want %v", origin, math.Hypot(east, north), distance)
+			}
+		}
+	}
+}
+
+func TestIsAntipodalDirect(t *testing.T) {
+	if !isAntipodal(88.9, 90, -88.9, -90) {
+		t.Fatal("reported high-latitude antipode not detected")
+	}
+	if !isAntipodal(0, 180, 0, 0) {
+		t.Fatal("equatorial antipode not detected")
+	}
+	if isAntipodal(0, 0, 0, 0) {
+		t.Fatal("origin classified as antipodal")
+	}
+	if isAntipodal(0, 179.999, 0, 0) {
+		t.Fatal("ordinary near-antipode classified as antipodal")
+	}
+}

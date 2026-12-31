@@ -55,7 +55,7 @@ func Decode(data []byte) (*Dataset, error) {
 	}
 	lines := make([]Line, len(encoded))
 	for i, line := range encoded {
-		lines[i] = Line{layer: line.layer, coords: line.coords}
+		lines[i] = Line(line)
 	}
 	return &Dataset{lines: lines, pointCount: pointCount}, nil
 }

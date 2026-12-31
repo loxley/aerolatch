@@ -168,7 +168,9 @@ func renderDatasetLine(mask *staticMask, metrics rasterMetrics, opts StaticOptio
 		return RoleBoundaryOutside
 	}
 
+	antipode := antipodeVector(opts.ReferenceLat, opts.ReferenceLon)
 	var prev Point
+	var prevLat, prevLon float64
 	havePrev := false
 	arc := 0.0
 	for i := 0; i < line.Len(); i++ {
@@ -190,11 +192,17 @@ func renderDatasetLine(mask *staticMask, metrics rasterMetrics, opts StaticOptio
 		if havePrev {
 			x0, y0 := metrics.gridFromProjected(prev, opts.Camera)
 			x1, y1 := metrics.gridFromProjected(current, opts.Camera)
-			arc += mask.rasterizeClippedSegment(metrics, x0, y0, x1, y1, arc, pattern, roleAt)
+			if segmentMayTouchViewport(x0, y0, x1, y1, float64(metrics.unitsX), float64(metrics.unitsY)) &&
+				segmentApproachesAntipode(prevLat, prevLon, lat, lon, antipode) {
+				arc = 0
+			} else {
+				arc += mask.rasterizeClippedSegment(metrics, x0, y0, x1, y1, arc, pattern, roleAt)
+			}
 		} else {
 			arc = 0
 		}
 		prev = current
+		prevLat, prevLon = lat, lon
 		havePrev = true
 	}
 }
@@ -241,4 +249,94 @@ func renderReferenceMarker(mask *staticMask, metrics rasterMetrics, opts StaticO
 		return
 	}
 	mask.roles[index] = RoleReference
+}
+
+// projectionDiscontinuityToleranceRadians bounds how close a geodesic segment
+// may approach the projection antipode before the polyline is broken. The
+// azimuthal-equidistant projection is singular at the antipode; straight
+// chords between nearby projected endpoints can otherwise cross the map.
+const projectionDiscontinuityToleranceRadians = 2e-2
+
+type unitVector struct {
+	x float64
+	y float64
+	z float64
+}
+
+func unitVectorFromLatLon(lat, lon float64) unitVector {
+	const radians = math.Pi / 180
+	sinLat, cosLat := math.Sincos(lat * radians)
+	sinLon, cosLon := math.Sincos(lon * radians)
+	return unitVector{
+		x: cosLat * cosLon,
+		y: cosLat * sinLon,
+		z: sinLat,
+	}
+}
+
+func antipodeVector(originLat, originLon float64) unitVector {
+	origin := unitVectorFromLatLon(originLat, originLon)
+	return unitVector{x: -origin.x, y: -origin.y, z: -origin.z}
+}
+
+func dotProduct(a, b unitVector) float64 {
+	return a.x*b.x + a.y*b.y + a.z*b.z
+}
+
+func crossProduct(a, b unitVector) unitVector {
+	return unitVector{
+		x: a.y*b.z - a.z*b.y,
+		y: a.z*b.x - a.x*b.z,
+		z: a.x*b.y - a.y*b.x,
+	}
+}
+
+func vectorNorm(v unitVector) float64 {
+	return math.Hypot(math.Hypot(v.x, v.y), v.z)
+}
+
+func segmentMayTouchViewport(x0, y0, x1, y1, maxX, maxY float64) bool {
+	if !finite(x0) || !finite(y0) || !finite(x1) || !finite(y1) {
+		return false
+	}
+	return math.Max(x0, x1) >= 0 && math.Min(x0, x1) <= maxX &&
+		math.Max(y0, y1) >= 0 && math.Min(y0, y1) <= maxY
+}
+
+// segmentApproachesAntipode reports whether the shorter great-circle arc
+// between two coordinates passes within projectionDiscontinuityToleranceRadians
+// of the projection antipode. It uses unit vectors so the decision is
+// independent of geographic region or asset features.
+func segmentApproachesAntipode(lat0, lon0, lat1, lon1 float64, antipode unitVector) bool {
+	p0 := unitVectorFromLatLon(lat0, lon0)
+	p1 := unitVectorFromLatLon(lat1, lon1)
+	cross := crossProduct(p0, p1)
+	crossNorm := vectorNorm(cross)
+	dot := dotProduct(p0, p1)
+	theta := math.Atan2(crossNorm, dot)
+	threshold := math.Cos(projectionDiscontinuityToleranceRadians)
+	if theta <= 1e-15 || crossNorm <= 1e-15 {
+		endpoint0 := dotProduct(p0, antipode)
+		endpoint1 := dotProduct(p1, antipode)
+		return math.Max(endpoint0, endpoint1) >= threshold
+	}
+	tangent := unitVector{
+		x: p1.x - dot*p0.x,
+		y: p1.y - dot*p0.y,
+		z: p1.z - dot*p0.z,
+	}
+	c0 := dotProduct(antipode, p0)
+	s0 := dotProduct(antipode, tangent) / crossNorm
+	maxDot := math.Max(c0, dotProduct(antipode, p1))
+	amplitude := math.Hypot(c0, s0)
+	if amplitude > 0 {
+		phi := math.Atan2(s0, c0)
+		if phi < 0 {
+			phi += 2 * math.Pi
+		}
+		if phi <= theta {
+			maxDot = math.Max(maxDot, amplitude)
+		}
+	}
+	return maxDot >= threshold
 }
