@@ -904,6 +904,7 @@ func nearbyHelpDescriptions() []string {
 		"Selected aircraft is followed by hex, not its changing callsign.",
 		"Reference routes resolve in the background; not confirmed dated flights.",
 		"[T] Opens the theme picker; [Enter] applies and saves, [Esc] restores.",
+		"Nearby list never requests or shows photos; --photo applies in detail.",
 	}
 }
 

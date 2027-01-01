@@ -53,6 +53,7 @@ GeoNames credit with a link to https://www.geonames.org
 | `--provider` | `adsb.lol` | `adsb.lol` or `adsb.fi` |
 | `--swedavia` | `auto` | Optional selected-aircraft airport enrichment; `auto` or `off` |
 | `--tui` | off | Interactive nearby list and detailed tracking |
+| `--photo` | off | Opt-in Airport-Data.com photo in selected-aircraft detail; requires `--tui`; the nearby list never shows or requests photos |
 | `--once` | off | One area response and exit |
 | `--json` | off | Newline-delimited JSON snapshots |
 | `--gnss-monitor` | off | Experimental cross-aircraft navigation-degradation monitor |
@@ -304,6 +305,38 @@ picker, and restart rules; invalid files produce stderr warnings and saved
 missing or invalid custom themes fall back to `auto`. See
 [TUI themes](themes.md) for the config path table, persistence safety, custom
 schema and examples, and picker details.
+
+## Aircraft photos
+
+`--photo` is opt-in for selected-aircraft detail in the Nearby TUI and requires
+`--tui`. The nearby list itself never displays photographs and makes no
+Airport-Data.com requests. When an aircraft’s detail view has a stable
+registration or mode-s hex, the layout is wide enough, and the terminal
+supports a real image protocol (Kitty, Sixel, or iTerm2; never HalfBlocks), the
+shared Track detail view looks up one Airport-Data.com thumbnail using
+registration first and falling back to mode-s hex. Narrow/short layouts,
+unsupported protocols, loading/failure/stale states, Help/picker/scrolled
+views, and leaving detail omit the image.
+
+The caption beneath a displayed image reads
+`Photo: <photographer> · airport-data.com` (falling back to
+`Unknown photographer`), and Help includes the sanitized attribution and
+original photo page link. Results and failures are cached in memory for up to
+eight identities within the same Nearby TUI session and are not shared across
+CLI invocations; returning to the list or selecting another aircraft removes
+the previous image and ignores pending/late results. Photo lookup does not
+change adsbdb behavior, JSON, recordings, or polling.
+
+```sh
+./aerolatch nearby --city Stockholm --country SE --tui --photo
+./aerolatch nearby --lat 59.33 --lon 18.07 --tui --photo
+```
+
+The list shows no photo; press Enter on an aircraft to open Track detail and
+load its photo, and Esc to return to the list (the photo is removed). A live
+aircraft whose Airport-Data.com record has a thumbnail and a supported terminal
+with enough width are required; see the README aircraft photo section for local
+usage and verification-status details.
 
 ## Swedavia airport information
 

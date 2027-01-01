@@ -1684,7 +1684,17 @@ func (m model) viewAvailableBody() int {
 	return bodyHeightFor(m.height, len(header), footerRows)
 }
 
+type trackBodyLayout struct {
+	lines       []string
+	metricStart int
+	metricRows  int
+}
+
 func (m model) trackBodyLines(width, available int) []string {
+	return m.trackBodyLayout(width, available).lines
+}
+
+func (m model) trackBodyLayout(width, available int) trackBodyLayout {
 	spaced := m.height >= 22
 	metrics := m.metricSection(width)
 	meta := []string{m.freshnessLine(width), m.positionLine(width)}
@@ -1729,6 +1739,7 @@ func (m model) trackBodyLines(width, available int) []string {
 	if gapBeforeMetrics {
 		lines = append(lines, "")
 	}
+	metricStart := len(lines)
 	lines = append(lines, metrics...)
 	if gapMetrics {
 		lines = append(lines, "")
@@ -1742,5 +1753,5 @@ func (m model) trackBodyLines(width, available int) []string {
 		lines = append(lines, "")
 	}
 	lines = append(lines, m.eventsSection(width, eventCount)...)
-	return lines
+	return trackBodyLayout{lines: lines, metricStart: metricStart, metricRows: len(metrics)}
 }

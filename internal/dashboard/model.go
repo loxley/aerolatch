@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -44,6 +45,17 @@ type model struct {
 	webSession                   webSessionID
 	webURL                       string
 	themeState                   themeState
+	photoEnabled                 bool
+	photoLoader                  PhotoLoader
+	photoContext                 context.Context
+	photoProtocol                tea.ImageProtocol
+	photoCellWidth               int
+	photoCellHeight              int
+	photoCache                   map[string]photoCacheEntry
+	photoCacheOrder              []string
+	photoStore                   *photoCacheStore
+	photoLoadingKey              string
+	photoSession                 uint64
 }
 
 func newModel(initial flight.Snapshot, interval time.Duration) model {
@@ -72,20 +84,31 @@ func tick() tea.Cmd {
 	return tea.Tick(time.Second, func(at time.Time) tea.Msg { return tickMsg(at) })
 }
 
-func (m model) Init() tea.Cmd { return tick() }
+func (m model) Init() tea.Cmd {
+	if m.photoEnabled && m.photoLoader != nil && !m.replay {
+		return tea.Batch(tick(), tea.RequestImageSupport)
+	}
+	return tick()
+}
 
 func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.bodyOffset = 0
+	case tea.ImageSupportMsg:
+		m.photoProtocol = msg.Protocol
+		m.photoCellWidth = msg.CellWidth
+		m.photoCellHeight = msg.CellHeight
+	case photoResultMsg:
+		m.acceptPhotoResult(msg)
 	case tea.KeyPressMsg:
 		if m.themeState.picker.open {
 			key := msg.String()
 			if key != "q" && key != "ctrl+c" {
 				m.themeState.handlePickerKey(key)
 				m.styles = m.themeState.palette()
-				return m, nil
+				return m, m.maybePhotoCommand()
 			}
 		}
 		switch msg.String() {
@@ -179,7 +202,7 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 	}
-	return m, nil
+	return m, m.maybePhotoCommand()
 }
 
 func (m *model) toggleRecording() error {

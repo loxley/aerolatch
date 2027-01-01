@@ -20,7 +20,7 @@ func altScreenView(content string) tea.View {
 
 func clean(value string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return ' '
 		}
 		return r
@@ -126,6 +126,9 @@ func (m model) help(width int) string {
 			"No external requests are made until optional OpenFreeMap basemap opt-in.")
 	}
 	lines = append(lines, formatKeyHint("↑ / k", "Older events"), formatKeyHint("↓ / j", "Newer events"), formatKeyHint("PgUp/PgDn", "Scroll panels in short/narrow terminals"), formatKeyHint("Home / g", "Return to the top and newest events"), formatKeyHint("? / Esc", "Toggle / close this help"), "", "Colors: green = live/surface evidence; amber = stale or possible landing.", "Possible landing: airborne-to-surface transition, or approach + coverage loss.", "Likely landed: distinct fresh surface reports with a 3-second debounce.", "Charts show distinct fixes, not evenly spaced time samples; · marks gaps.", "Screen updates do not make API requests. Trend/event history is session-only.", "", "CURRENT DETAILS", "Route: "+m.routeSummary())
+	if photoLines := m.photoHelpLines(); len(photoLines) > 0 {
+		lines = append(lines, photoLines...)
+	}
 	for _, line := range m.airportHelpLines() {
 		lines = append(lines, wrapAirportHelpLine(line, width-4)...)
 	}
@@ -292,6 +295,10 @@ func (m model) help(width int) string {
 	return m.panel("HELP / EVIDENCE DETAILS", wrapped, width)
 }
 
+func (m model) effectiveBodyOffset(totalLines, available int) int {
+	return min(max(0, m.bodyOffset), max(0, totalLines-available))
+}
+
 func (m model) View() tea.View {
 	if m.width < 38 || m.height < 12 {
 		return m.styles.themedView(bounded("AEROLATCH / TRACK\nResize terminal to at least 38×12.\nq / Ctrl+C to quit", m.width, m.height), m.width, m.height)
@@ -308,14 +315,41 @@ func (m model) View() tea.View {
 		footerLines = append(footerLines, pickerKeyLines(viewport, m.styles)...)
 	} else if m.showHelp {
 		allLines := strings.Split(m.help(bodyWidth), "\n")
-		offset := min(m.bodyOffset, max(0, len(allLines)-available))
+		offset := m.effectiveBodyOffset(len(allLines), available)
 		bodyLines = append([]string(nil), allLines[offset:min(len(allLines), offset+available)]...)
 		footerLines = []string{m.footerLine(viewport), m.helpKeysLine(viewport, len(allLines) > available, offset, len(allLines))}
 	} else {
-		allLines := m.trackBodyLines(bodyWidth, available)
-		offset := min(m.bodyOffset, max(0, len(allLines)-available))
+		layout := m.trackBodyLayout(bodyWidth, available)
+		allLines := layout.lines
+		offset := m.effectiveBodyOffset(len(allLines), available)
+		bodyFrameWidth := bodyWidth
+		var photoImage *tea.Image
+		if panel, ok := m.photoPanelAt(layout.metricRows, offset); ok {
+			metrics := allLines[layout.metricStart : layout.metricStart+layout.metricRows]
+			combined := joinColumns([][]string{metrics, panel.lines}, []int{bodyWidth, panel.width}, photoGutter)
+			updated := make([]string, 0, len(allLines)+len(combined)-len(metrics))
+			updated = append(updated, allLines[:layout.metricStart]...)
+			updated = append(updated, combined...)
+			updated = append(updated, allLines[layout.metricStart+layout.metricRows:]...)
+			allLines = updated
+			bodyFrameWidth = bodyWidth + photoGutter + panel.width
+			photoImage = &tea.Image{
+				Image:  panel.image.Image,
+				Key:    "photo:" + panel.key,
+				X:      1 + bodyWidth + photoGutter,
+				Y:      len(headerLines) + layout.metricStart,
+				Width:  panel.width,
+				Height: panel.imageHeight,
+			}
+		}
 		bodyLines = append([]string(nil), allLines[offset:min(len(allLines), offset+available)]...)
 		footerLines = []string{m.footerLine(viewport), m.keysLine(viewport, len(allLines) > available, offset, len(allLines))}
+		rows := composeViewport(headerLines, bodyLines, footerLines, viewport, bodyFrameWidth, m.height)
+		view := m.styles.themedView(strings.Join(rows, "\n"), m.width, m.height)
+		if photoImage != nil {
+			view.Images = []tea.Image{*photoImage}
+		}
+		return view
 	}
 	rows := composeViewport(headerLines, bodyLines, footerLines, viewport, bodyWidth, m.height)
 	return m.styles.themedView(strings.Join(rows, "\n"), m.width, m.height)
