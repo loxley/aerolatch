@@ -36,6 +36,10 @@ const (
 	RoleReference
 	RoleTrackVector
 	RoleCountryLabel
+	RoleObservedFlightPath
+	RoleReferenceRoute
+	RoleRouteEndpoint
+	RoleRouteLabel
 	RoleAircraftRetained
 	RoleAircraftCurrent
 	RoleAircraftSelected
