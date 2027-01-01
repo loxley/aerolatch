@@ -627,6 +627,63 @@ func TestLiveServerProviderAttribution(t *testing.T) {
 }
 
 func TestLiveServerSSEInitialStateUpdatesCoalescingAndResync(t *testing.T) {
+	// Coalescing itself is opportunistic at the HTTP subscriber boundary:
+	// verify revision progression and coalesced delta construction directly
+	// without relying on subscriber scheduling.
+	t.Run("deterministic coalesced state and delta construction", func(t *testing.T) {
+		options := liveTestOptions()
+		options.MaxFixes = 3
+		base := time.Date(2026, 12, 26, 16, 0, 0, 0, time.UTC)
+		now := base.Add(time.Second)
+		initial := newLiveState(options, flight.Snapshot{}, base)
+		state1 := nextLiveState(initial, options, liveTestSnapshot(base, base, "abc001", 50, 10), now)
+		state2 := nextLiveState(state1, options, liveTestSnapshot(base.Add(10*time.Second), base.Add(10*time.Second), "abc001", 50.1, 10.1), now.Add(10*time.Second))
+		state3 := nextLiveState(state2, options, liveTestSnapshot(base.Add(20*time.Second), base.Add(20*time.Second), "abc001", 50.2, 10.2), now.Add(20*time.Second))
+		if state1.Revision != 1 || state2.Revision != 2 || state3.Revision != 3 {
+			t.Fatalf("state revisions = %d/%d/%d, want 1/2/3", state1.Revision, state2.Revision, state3.Revision)
+		}
+		fixIDs := func(fixes []liveFix) []int {
+			ids := make([]int, len(fixes))
+			for i, fix := range fixes {
+				ids[i] = fix.ID
+			}
+			return ids
+		}
+		if got := fixIDs(state1.Fixes); len(got) != 1 || got[0] != 1 {
+			t.Fatalf("state1 fixes = %v", got)
+		}
+		if got := fixIDs(state2.Fixes); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+			t.Fatalf("state2 fixes = %v", got)
+		}
+		if got := fixIDs(state3.Fixes); len(got) != 3 || got[0] != 1 || got[1] != 2 || got[2] != 3 {
+			t.Fatalf("state3 fixes = %v", got)
+		}
+		// A subscriber that last observed revision 1 receives both new fixes
+		// in one coalesced delta when it reads after both publishes.
+		coalesced := buildLiveUpdate(latestFixID(state1.Fixes), state3)
+		if coalesced.Revision != 3 || len(coalesced.Fixes) != 2 ||
+			coalesced.Fixes[0].ID != 2 || coalesced.Fixes[1].ID != 3 ||
+			coalesced.Segments == nil || coalesced.Gaps == nil || coalesced.Projection == nil ||
+			!coalesced.Projection.Fitted || coalesced.Telemetry.CurrentFixID != 3 {
+			t.Fatalf("deterministic coalesced delta = %+v", coalesced)
+		}
+		// The split delta path (revision 2 then revision 3) delivers the same
+		// ordered fixes with full view payloads for each new fix.
+		second := buildLiveUpdate(latestFixID(state1.Fixes), state2)
+		third := buildLiveUpdate(latestFixID(state2.Fixes), state3)
+		if second.Revision != 2 || len(second.Fixes) != 1 || second.Fixes[0].ID != 2 ||
+			second.Segments == nil || second.Gaps == nil || second.Projection == nil {
+			t.Fatalf("deterministic revision-2 delta = %+v", second)
+		}
+		if third.Revision != 3 || len(third.Fixes) != 1 || third.Fixes[0].ID != 3 ||
+			third.Segments == nil || third.Gaps == nil || third.Projection == nil {
+			t.Fatalf("deterministic revision-3 delta = %+v", third)
+		}
+		if got := append(fixIDs(second.Fixes), fixIDs(third.Fixes)...); len(got) != 2 || got[0] != 2 || got[1] != 3 {
+			t.Fatalf("split delta fix progression = %v, want [2 3]", got)
+		}
+	})
+
 	options := liveTestOptions()
 	options.MaxFixes = 3
 	server, baseURL, _ := startLiveTestServer(t, options)
@@ -661,13 +718,37 @@ func TestLiveServerSSEInitialStateUpdatesCoalescingAndResync(t *testing.T) {
 		t.Fatalf("update status = %q", update.Status)
 	}
 
-	// Coalesce multiple publishes before the subscriber reads without losing fixes.
+	// Publish two fixes back-to-back. Depending on subscriber scheduling the
+	// HTTP stream may legitimately deliver either one coalesced revision-3
+	// update or a rev-2 fix-2 update followed by a rev-3 fix-3 update.
 	server.Publish(liveTestSnapshot(base.Add(10*time.Second), base.Add(10*time.Second), "abc001", 50.1, 10.1))
 	server.Publish(liveTestSnapshot(base.Add(20*time.Second), base.Add(20*time.Second), "abc001", 50.2, 10.2))
 	coalesced := readLiveUpdateEvent(t, reader)
-	if coalesced.Revision != 3 || len(coalesced.Fixes) != 2 ||
-		coalesced.Fixes[0].ID != 2 || coalesced.Fixes[1].ID != 3 {
-		t.Fatalf("coalesced update = revision %d fixes %+v", coalesced.Revision, coalesced.Fixes)
+	var coalescedFixes []int
+	switch coalesced.Revision {
+	case 2:
+		if len(coalesced.Fixes) != 1 || coalesced.Fixes[0].ID != 2 ||
+			coalesced.Segments == nil || coalesced.Gaps == nil || coalesced.Projection == nil {
+			t.Fatalf("intermediate coalesced update = revision %d fixes %+v", coalesced.Revision, coalesced.Fixes)
+		}
+		coalescedFixes = append(coalescedFixes, coalesced.Fixes[0].ID)
+		coalesced = readLiveUpdateEvent(t, reader)
+		if coalesced.Revision != 3 || len(coalesced.Fixes) != 1 || coalesced.Fixes[0].ID != 3 ||
+			coalesced.Segments == nil || coalesced.Gaps == nil || coalesced.Projection == nil {
+			t.Fatalf("resumed coalesced update = revision %d fixes %+v", coalesced.Revision, coalesced.Fixes)
+		}
+		coalescedFixes = append(coalescedFixes, coalesced.Fixes[0].ID)
+	case 3:
+		if len(coalesced.Fixes) != 2 || coalesced.Fixes[0].ID != 2 || coalesced.Fixes[1].ID != 3 ||
+			coalesced.Segments == nil || coalesced.Gaps == nil || coalesced.Projection == nil {
+			t.Fatalf("coalesced update = revision %d fixes %+v", coalesced.Revision, coalesced.Fixes)
+		}
+		coalescedFixes = append(coalescedFixes, coalesced.Fixes[0].ID, coalesced.Fixes[1].ID)
+	default:
+		t.Fatalf("unexpected coalesced revision %d fixes %+v", coalesced.Revision, coalesced.Fixes)
+	}
+	if len(coalescedFixes) != 2 || coalescedFixes[0] != 2 || coalescedFixes[1] != 3 {
+		t.Fatalf("coalesced fix progression = %v, want [2 3]", coalescedFixes)
 	}
 
 	// Telemetry-only duplicate update has no new fixes and no full view payload.
@@ -702,7 +783,8 @@ func TestLiveServerSSEInitialStateUpdatesCoalescingAndResync(t *testing.T) {
 	assertLiveSecurityHeaders(t, reconnectResponse.Header, true)
 	reconnected := readLiveStateEvent(t, reconnectReader)
 	if reconnected.Revision != 6 || len(reconnected.Fixes) != 3 ||
-		reconnected.Fixes[0].ID != 2 || reconnected.Fixes[2].ID != 4 {
+		reconnected.Fixes[0].ID != 2 || reconnected.Fixes[1].ID != 3 || reconnected.Fixes[2].ID != 4 ||
+		!reconnected.HistoryTruncated || reconnected.EvictedBeforeFixID != 2 {
 		t.Fatalf("reconnected state = revision %d fixes %+v", reconnected.Revision, reconnected.Fixes)
 	}
 }
