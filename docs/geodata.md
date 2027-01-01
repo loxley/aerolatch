@@ -213,6 +213,37 @@ reference-centre crosshair with no on-map reference-location text. The
 dashboard's separate `Scale` line reflects current camera zoom and is distinct
 from the fixed provider search radius.
 
+## Track map route primitives (Phase 3A)
+
+Phase 3A adds reusable route/overlay primitives without wiring Track UI:
+
+- `geo.SampleGreatCircleRoute` samples shortest great-circle arcs with bounded
+  distance steps and exact endpoints, including antimeridian and high-latitude
+  routes; antipodal/ambiguous, invalid and absurdly fine requests are rejected.
+  `geo.GreatCircleMidpoint` provides the spherical route focus for long-haul
+  framing and prefers the same antipodal guards.
+- `mapview.FitBounds` and `mapview.FitPoints` fit projected bounds/points with
+  the existing Braille cell-aspect margin, normalising reversed bounds and
+  handling degenerate/invalid inputs deterministically without changing
+  `FitCamera`/coverage behavior.
+- `SceneOptions.Paths` accepts `PathOverlay` values: `PathReferenceRoute` is a
+  dashed reference route (`RoleReferenceRoute`) while `PathObservedFlight` is a
+  continuous observed flight path (`RoleObservedFlightPath`). `SceneOptions.Markers`
+  accepts `MarkerOverlay` endpoint/origin/destination glyphs and labels
+  (`RoleRouteEndpoint`/`RoleRouteLabel`). Paths break on projection antipodes,
+  invalid points and oversized unsampled gaps; overlays remain below aircraft
+  markers/callsigns and above collision-suppressed country labels, and never
+  overwrite the `⊕` reference crosshair. These roles are additive; Nearby scenes
+  without paths/markers render identically.
+- `mapview.FitScaleBar`/`ScaleBar` provide pure exact/approximate scale wording
+  (`Scale 20 nm` vs `Scale ~20 nm`) and help metadata noting AEQD scale is exact
+  radially at the projection origin and approximate elsewhere, including when
+  panned or on long-haul tangential distortion. Existing Nearby scale styling is
+  unchanged.
+- Environment-gated preview tests can write deterministic Track Map scenes under
+  an external directory for text/ANSI/PNG inspection; no Track UI behavior or
+  recording/replay format changes are included in this phase.
+
 ## Terminal rendering requirements
 
 - Static map rendering uses Unicode Braille Patterns (`U+2800`–`U+28FF`) with a

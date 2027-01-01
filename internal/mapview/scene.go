@@ -30,6 +30,8 @@ type Aircraft struct {
 type SceneOptions struct {
 	StaticOptions
 	Aircraft []Aircraft
+	Paths    []PathOverlay
+	Markers  []MarkerOverlay
 }
 
 // SceneRenderer renders dynamic scenes on top of cached static masks and
@@ -104,7 +106,16 @@ func (r *SceneRenderer) Render(opts SceneOptions) (Frame, error) {
 	projected := projectAircraft(metrics, normalized, opts.Aircraft)
 	antipode := antipodeVector(normalized.ReferenceLat, normalized.ReferenceLon)
 	renderTrackVectors(canvas, metrics, normalized, projected, antipode)
+	if len(opts.Paths) > 0 {
+		renderPathOverlays(canvas, metrics, normalized, opts.Paths, antipode)
+	}
 	placeAircraft(canvas, projected)
+	if len(opts.Markers) > 0 {
+		renderMarkerOverlays(canvas, metrics, normalized, opts.Markers)
+	}
+	if len(opts.Paths) > 0 {
+		canvas.blockPathCellsFromLabels()
+	}
 
 	labelKey := makeCountryLabelKey(countries, normalized, metrics)
 	plan, ok := r.labels.get(labelKey)
@@ -219,7 +230,8 @@ func (c *sceneCanvas) plotGridDot(metrics rasterMetrics, x, y float64, role Role
 	if index < 0 || index >= len(c.roles) {
 		return
 	}
-	if role == RoleTrackVector && c.roles[index] == RoleReference && c.glyphs[index] == referenceGlyph {
+	if (role == RoleTrackVector || role == RoleObservedFlightPath || role == RoleReferenceRoute) &&
+		c.roles[index] == RoleReference && c.glyphs[index] == referenceGlyph {
 		return
 	}
 	if role.Priority() > c.roles[index].Priority() {
@@ -229,6 +241,14 @@ func (c *sceneCanvas) plotGridDot(metrics rasterMetrics, x, y float64, role Role
 	if c.glyphs[index] != 0 {
 		c.glyphs[index] = 0
 		c.occupied[index] = false
+	}
+}
+
+func (c *sceneCanvas) blockPathCellsFromLabels() {
+	for index, role := range c.roles {
+		if role == RoleObservedFlightPath || role == RoleReferenceRoute {
+			c.occupied[index] = true
+		}
 	}
 }
 

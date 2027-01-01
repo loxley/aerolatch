@@ -75,11 +75,11 @@ func monochromeANSI(frame Frame) string {
 			}
 			style := ""
 			switch cell.Role {
-			case RoleReference, RoleAircraftSelected:
+			case RoleReference, RoleAircraftSelected, RoleRouteEndpoint:
 				style = "\x1b[1;7m"
-			case RoleCoverageRing, RoleAircraftCurrent:
+			case RoleCoverageRing, RoleAircraftCurrent, RoleObservedFlightPath:
 				style = "\x1b[1m"
-			case RoleCoastlineOutside, RoleBoundaryOutside, RoleCountryLabel, RoleAircraftRetained:
+			case RoleCoastlineOutside, RoleBoundaryOutside, RoleCountryLabel, RoleAircraftRetained, RoleReferenceRoute, RoleRouteLabel:
 				style = "\x1b[2m"
 			}
 			if style == "" {
