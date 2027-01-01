@@ -254,10 +254,14 @@ func (m nearbyModel) nearbyAttribution(width int) string {
 }
 
 func (m nearbyModel) nearbyKeys(width int) string {
+	if m.mapMode {
+		return m.nearbyMapKeys(width)
+	}
 	hints := []keyHint{
 		{Key: "↑↓", Label: "Select", Tone: toneMuted, Priority: 100},
 		{Key: "Enter", Label: "Track", Tone: toneMuted, Priority: 70},
 		{Key: "T", Label: "Theme", Tone: toneMuted, Priority: 80},
+		{Key: "m", Label: "Map", Tone: toneMuted, Priority: 74},
 		{Key: "?", Label: "Help", Tone: toneMuted, Priority: 90},
 		{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 90},
 	}
@@ -274,6 +278,7 @@ func (m nearbyModel) nearbyKeys(width int) string {
 	return renderKeyHints(m.styles, width, []keyHint{
 		{Key: "↑↓", Label: "Replay", Tone: toneMuted, Priority: 100},
 		{Key: "T", Label: "Theme", Tone: toneMuted, Priority: 80},
+		{Key: "m", Label: "Map", Tone: toneMuted, Priority: 74},
 		{Key: "?", Label: "Help", Tone: toneMuted, Priority: 90},
 		{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 90},
 	})
@@ -839,11 +844,15 @@ func (m nearbyModel) helpFooterLines(width int) []string {
 }
 
 func (m nearbyModel) helpControlHints() []keyHint {
+	if m.mapMode {
+		return m.mapHelpControlHints()
+	}
 	hints := []keyHint{
 		{Key: "↑↓ / j k", Label: "Select", Tone: toneMuted, Priority: 100},
 		{Key: "PgUp/PgDn", Label: "Page", Tone: toneMuted, Priority: 70},
 		{Key: "Enter", Label: "Track", Tone: toneMuted, Priority: 80},
 		{Key: "T", Label: "Theme", Tone: toneMuted, Priority: 85},
+		{Key: "m", Label: "Map", Tone: toneMuted, Priority: 75},
 		{Key: "q / Ctrl+C", Label: "Quit", Tone: toneMuted, Priority: 95},
 	}
 	if m.detailDisabled {
@@ -930,7 +939,11 @@ func (m nearbyModel) nearbyHelpLines(width int, bodyHeight int) []string {
 		fixed++
 	}
 	slots := max(0, capacity-fixed-len(urls))
-	selected := nearbyHelpSelection(slots, details, nearbyHelpDescriptions())
+	descriptions := nearbyHelpDescriptions()
+	if m.mapMode {
+		descriptions = append(nearbyMapHelpDescriptions(), descriptions...)
+	}
+	selected := nearbyHelpSelection(slots, details, descriptions)
 	content := append([]string{}, controls...)
 	if replayLine != "" {
 		content = append(content, renderInlineSpans(m.styles, width, inlineSpan{text: replayLine, tone: toneMuted}))
@@ -949,6 +962,9 @@ func (m nearbyModel) nearbyHelpLines(width int, bodyHeight int) []string {
 }
 
 func (m nearbyModel) nearbyBodyLines(width, bodyHeight int, rows []flight.NearbyAircraft, index int) []string {
+	if m.mapMode {
+		return m.nearbyMapBodyLines(width, bodyHeight, rows, index)
+	}
 	var body []string
 	switch m.layoutKind() {
 	case nearbyWide:

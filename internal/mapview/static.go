@@ -67,20 +67,29 @@ func (r *StaticRenderer) Render(opts StaticOptions) (Frame, error) {
 	if err != nil {
 		return Frame{}, err
 	}
+	mask, err := r.renderNormalizedMask(normalized, metrics)
+	if err != nil {
+		return Frame{}, err
+	}
+	return mask.frame(), nil
+}
+
+func (r *StaticRenderer) renderNormalizedMask(normalized StaticOptions, metrics rasterMetrics) (staticMask, error) {
 	key := makeStaticKey(normalized)
 	if mask, ok := r.cache.get(key); ok {
-		return mask.frame(), nil
+		return mask, nil
 	}
 	dataset := r.dataset
 	if dataset == nil {
+		var err error
 		dataset, err = embedded.Load()
 		if err != nil {
-			return Frame{}, fmt.Errorf("mapview: load geodata: %w", err)
+			return staticMask{}, fmt.Errorf("mapview: load geodata: %w", err)
 		}
 	}
 	mask := renderStaticMask(dataset, normalized, metrics)
 	r.cache.put(key, mask)
-	return mask.frame(), nil
+	return *mask, nil
 }
 
 func normalizeStaticOptions(opts StaticOptions) (StaticOptions, rasterMetrics, error) {

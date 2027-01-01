@@ -1340,7 +1340,7 @@ func TestNearbyFooterAnchorsAcrossModesAndMinimumWidths(t *testing.T) {
 						t.Fatalf("help footer = %q", keys)
 					}
 				case "replay":
-					if size.width >= 80 && keys != "[↑↓] Select   [Enter] Unavailable   [T] Theme   [?] Help   [q] Quit" {
+					if size.width >= 80 && keys != "[↑↓] Select   [Enter] Unavailable   [T] Theme   [m] Map   [?] Help   [q] Quit" {
 						t.Fatalf("wide replay footer = %q", keys)
 					}
 					if size.width == 60 {
@@ -1354,13 +1354,13 @@ func TestNearbyFooterAnchorsAcrossModesAndMinimumWidths(t *testing.T) {
 						}
 					}
 				default:
-					if size.width >= 80 && keys != "[↑↓] Select   [Enter] Track   [T] Theme   [?] Help   [q] Quit" {
+					if size.width >= 80 && keys != "[↑↓] Select   [Enter] Track   [T] Theme   [m] Map   [?] Help   [q] Quit" {
 						t.Fatalf("wide normal footer = %q", keys)
 					}
 					if size.width == 38 && keys != "[↑↓] Select   [?] Help   [q] Quit" {
 						t.Fatalf("minimum normal footer = %q", keys)
 					}
-					if size.width == 60 && keys != "[↑↓] Select   [T] Theme   [?] Help   [q] Quit" {
+					if size.width == 60 && keys != "[↑↓] Select   [T] Theme   [m] Map   [?] Help   [q] Quit" {
 						t.Fatalf("60-column normal footer = %q", keys)
 					}
 				}

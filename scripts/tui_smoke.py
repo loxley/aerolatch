@@ -478,6 +478,89 @@ def scenario(binary, name, mode, cycles=1, returns=True, quit_key=b"q"):
         terminal.close()
 
 
+
+def nearby_map_scenario(binary, name):
+    terminal = Terminal(binary, "nearby-cli-map", cycles=1, sessions=2)
+    try:
+        terminal.wait(b"CHOOSE LOCATION")
+        terminal.queries_allowed = False
+        start = terminal.send(b"j\r")
+        terminal.wait(b"AEROLATCH / NEARBY", start)
+        terminal.wait(b"TEST123", start)
+        terminal.wait(b"AIRCRAFT / NEAREST FIRST", start)
+        assert b"Map \xc2\xb7 25 nm search radius" not in terminal.output[start:], "Map rendered before toggle"
+        assert b"[m] Map" in terminal.output[start:], "List footer missing Map hint"
+
+        start = terminal.send(b"m")
+        terminal.wait(b"Map \xc2\xb7 25 nm search radius", start)
+        terminal.wait(b"[m] List", start)
+        terminal.wait(b"TEST123", start)
+        terminal.wait(b"Scale ", start)
+        assert b"Cambridge \xc2\xb7 reference" not in terminal.output[start:], "on-map reference label rendered"
+
+        for keys in (b"l", b"h", b"k", b"j", b"+", b"-", b"+", b"0"):
+            start = terminal.send(keys)
+            terminal.wait(b"Map \xc2\xb7 25 nm search radius", start)
+
+        start = terminal.send(b"\t")
+        terminal.wait(b"[TEST456]", start)
+        start = terminal.send(b"\x1b[Z")
+        terminal.wait(b"[TEST123]", start)
+
+        start = terminal.send(b"?")
+        terminal.wait(b"NEARBY HELP", start)
+        terminal.wait(b"Natural Earth", start)
+        terminal.wait(b"Scale reflects current zoom", start)
+        terminal.wait(b"Nerd Fonts are not required", start)
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"Map \xc2\xb7 25 nm search radius", start)
+
+        start = terminal.send(b"\r")
+        terminal.wait(b"AEROLATCH / TRACK", start)
+        terminal.wait(b"TEST123", start)
+        terminal.wait(b"ARN", start)
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"Map \xc2\xb7 25 nm search radius", start)
+        terminal.wait(b"TEST123", start)
+        start = terminal.send(b"m")
+        terminal.wait(b"AIRCRAFT / NEAREST FIRST", start)
+        terminal.wait(b"[m] Map", start)
+        terminal.finish()
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
+def replay_map_scenario(binary, name):
+    terminal = Terminal(binary, "nearby-replay", sessions=1)
+    try:
+        terminal.wait(b"AEROLATCH / NEARBY")
+        terminal.queries_allowed = False
+        terminal.wait(b"REPLAY1")
+        start = terminal.send(b"m")
+        terminal.wait(b"Map \xc2\xb7 25 nm search radius", start)
+        terminal.wait(b"Scale ", start)
+        terminal.wait(b"REPLAY1", start)
+        assert b"Replay fixture \xc2\xb7 reference" not in terminal.output[start:], "replay on-map reference label rendered"
+        start = terminal.send(b"+")
+        terminal.wait(b"Map \xc2\xb7 25 nm search radius", start)
+        terminal.wait(b"Scale ", start)
+        start = terminal.send(b"0")
+        terminal.wait(b"Map \xc2\xb7 25 nm search radius", start)
+        start = terminal.send(b"?")
+        terminal.wait(b"Enter unavailable in replay", start)
+        terminal.wait(b"Scale reflects current zoom", start)
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"Map \xc2\xb7 25 nm search radius", start)
+        start = terminal.send(b"m")
+        terminal.wait(b"AIRCRAFT / NEAREST FIRST", start)
+        terminal.send(b"r")
+        terminal.finish()
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
 def nearby_web_scenario(binary, name):
     terminal = Terminal(binary, "nearby-cli-web", sessions=2, test_name="TestNearbyCLITerminalHelper")
     try:
@@ -773,7 +856,7 @@ def nearby_picker_scenario(binary, name):
             cols = terminal.screen.cols
             assert frame[0].lstrip().startswith("AEROLATCH / NEARBY"), f"nearby header missing: {frame[0]!r}"
             assert len(frame[0]) == cols - 1 and frame[0].endswith("FRESH"), f"nearby badge alignment changed: {frame[0]!r}"
-            assert frame[-1].lstrip() == "[↑↓] Select   [Enter] Track   [T] Theme   [?] Help   [q] Quit", f"nearby keys not anchored: {frame[-1]!r}"
+            assert frame[-1].lstrip() == "[↑↓] Select   [Enter] Track   [T] Theme   [m] Map   [?] Help   [q] Quit", f"nearby keys not anchored: {frame[-1]!r}"
             assert frame[-2].lstrip().startswith("https://"), f"nearby attribution not anchored: {frame[-2]!r}"
             start = terminal.send(b"T")
             terminal.wait(b"THEME PICKER", start)
@@ -936,6 +1019,8 @@ def main():
     scenario(binary, "SFT/ARN airport arrival after ADS-B loss; shared board cache", "nearby-cli-swedavia", cycles=2)
     scenario(binary, "Esc during a stalled authenticated airport request", "nearby-cli-swedavia-slow")
     scenario(binary, "exported key with explicit Swedavia opt-out", "nearby-cli-swedavia-off")
+    nearby_map_scenario(binary, "nearby Map controls, selection, help, detail handoff and return")
+    replay_map_scenario(binary, "recorded nearby replay Map controls and help")
     nearby_web_scenario(binary, "nearby detail w launches live web view, closes on Esc and gets a new session")
     nearby_record_scenario(binary, "nearby list and detail interactive recordings stay independent")
     replay_scenario(binary, "recorded nearby replay without network access")

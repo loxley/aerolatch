@@ -301,7 +301,7 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 	themeMode := mode == "nearby-cli-theme"
 	pickerMode := mode == "nearby-cli-picker"
 	swedavia := mode == "nearby-cli-swedavia" || mode == "nearby-cli-swedavia-slow" || mode == "nearby-cli-swedavia-off"
-	if mode != "nearby-cli" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && mode != "nearby-cli-record" && !themeMode && !pickerMode && !swedavia && !webMode {
+	if mode != "nearby-cli" && mode != "nearby-cli-map" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && mode != "nearby-cli-record" && !themeMode && !pickerMode && !swedavia && !webMode {
 		t.Skip("PTY CLI smoke helper")
 	}
 	recordDir := ""
@@ -379,6 +379,8 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		if body == "" {
 			if swedavia {
 				body = fmt.Sprintf(`{"ac":[{"hex":"4ab566","flight":"SAS1021","r":"SE-MKF","t":"AT76","lat":59.63319,"lon":17.91165,"alt_baro":300,"gs":107,"track":10,"baro_rate":-640,"seen":0,"seen_pos":0}],"now":%d}`, time.Now().UnixMilli())
+			} else if mode == "nearby-cli-map" {
+				body = fmt.Sprintf(`{"ac":[{"hex":"abc001","flight":"TEST123","t":"A320","lat":60.01,"lon":18,"alt_baro":8000,"gs":200,"track":240,"baro_rate":-640,"seen":0,"seen_pos":0},{"hex":"abc002","flight":"TEST456","t":"B738","lat":60.02,"lon":18.02,"alt_baro":10000,"gs":210,"track":90,"baro_rate":0,"seen":0,"seen_pos":0}],"now":%d,"msg":"No error"}`, time.Now().UnixMilli())
 			} else {
 				body = fmt.Sprintf(`{"ac":[{"hex":"abc001","flight":"TEST123","t":"A320","lat":60.01,"lon":18,"alt_baro":8000,"gs":200,"track":240,"baro_rate":-640,"seen":0,"seen_pos":0}],"now":%d,"msg":"No error"}`, time.Now().UnixMilli())
 			}
@@ -454,7 +456,7 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		wantAreas = 1
 		expectedDetails = 0
 	}
-	exactRoute := mode == "nearby-cli" || mode == "nearby-cli-record" || webMode || themeMode
+	exactRoute := mode == "nearby-cli" || mode == "nearby-cli-map" || mode == "nearby-cli-record" || webMode || themeMode
 	if counts["search"] != 1 || counts["area"] != wantAreas || counts["hex"] != expectedDetails || counts["route"] > expectedDetails || (exactRoute && counts["route"] != expectedDetails) {
 		t.Fatalf("incorrect location or navigation requests: %v", requests)
 	}

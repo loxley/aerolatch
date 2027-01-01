@@ -61,7 +61,7 @@ func TestStaticMaskMarkClampsAndFrame(t *testing.T) {
 	}
 	reference := newStaticMask(Viewport{1, 1})
 	reference.roles[0] = RoleReference
-	if got := reference.frame().Cells[0]; got.Rune != '@' || got.Role != RoleReference {
+	if got := reference.frame().Cells[0]; got.Rune != referenceGlyph || got.Role != RoleReference {
 		t.Fatalf("reference cell = %+v", got)
 	}
 }

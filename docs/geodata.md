@@ -11,10 +11,13 @@ and the reference marker from this dataset without network access.
   deterministic generation logic. It has no `go:embed` dependency and can be
   imported by tools without compiling the embedded asset.
 - `internal/geodata/embedded` is a normal, untagged package that embeds
-  `assets/ne_50m_v5_1_2.bin` and exposes lazy immutable `Load`.
-- `internal/geodata/cmd/gen_asset` is a normal, untagged generator command. It
-  imports only the pure `internal/geodata` package, not the embedded package,
-  so it can regenerate the asset even when the existing asset file is absent.
+  `assets/ne_50m_v5_1_2.bin` for coastlines/boundaries and
+  `assets/ne_50m_admin_0_countries_v5_1_2.bin` for country labels, exposing
+  lazy immutable `Load` and `LoadCountries`.
+- `internal/geodata/cmd/gen_asset` and `internal/geodata/cmd/gen_countries`
+  are normal, untagged generator commands. They import only the pure
+  `internal/geodata` package, not the embedded package, so they can regenerate
+  their assets even when the existing asset files are absent.
 - `internal/geodata/testdata` contains small synthetic GeoJSON fixtures used by
   tests; raw Natural Earth GeoJSON is not committed.
 
@@ -28,11 +31,13 @@ SHA-256 before parsing and fails closed on any mismatch.
 | --- | --- | ---: | --- |
 | Land polygons | `ne_50m_land.geojson` | 1,636,166 | `e874b27a51d146452be360cafb3cc50c86001074a67d534113e6534682f9826b` |
 | Land country boundaries | `ne_50m_admin_0_boundary_lines_land.geojson` | 760,189 | `2faac4f6b34386f3d21b6e018cf151f241f00e5c936d44dd17d7d9bfb147fa48` |
+| Country polygons and labels | `ne_50m_admin_0_countries.geojson` | 3,083,490 | `3e458fc036ad0a66411f2c1e6cac49c5d7bfb81cb1123bc513b22511a2b7fdeb` |
 
 Pinned source URLs:
 
 - `https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_50m_land.geojson`
 - `https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_50m_admin_0_boundary_lines_land.geojson`
+- `https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_50m_admin_0_countries.geojson`
 
 Natural Earth data is in the **public domain**. Credit is not required, but the
 canonical courtesy credit is: **"Made with Natural Earth. Free vector and
@@ -49,13 +54,17 @@ go run ./internal/geodata/cmd/gen_asset \
   -land /path/to/ne_50m_land.geojson \
   -boundaries /path/to/ne_50m_admin_0_boundary_lines_land.geojson \
   -out internal/geodata/embedded/assets/ne_50m_v5_1_2.bin
+
+go run ./internal/geodata/cmd/gen_countries \
+  -countries /path/to/ne_50m_admin_0_countries.geojson \
+  -out internal/geodata/embedded/assets/ne_50m_admin_0_countries_v5_1_2.bin
 ```
 
-The command imports only the pure `internal/geodata` codec and generator code,
-so it does not compile `go:embed` and can regenerate the asset even if
-`assets/ne_50m_v5_1_2.bin` is absent or deleted. The command performs source
-size and SHA-256 verification by default and exits with an error on mismatch;
-it makes no network requests. Output is deterministic for the pinned inputs and
+Both commands import only the pure `internal/geodata` codec and generator code,
+so they do not compile `go:embed` and can regenerate their assets even if the
+existing asset files are absent or deleted. They perform source size and
+SHA-256 verification by default and exit with an error on mismatch; they make
+no network requests. Output is deterministic for the pinned inputs and
 toolchain.
 
 ## Compact asset format
@@ -94,6 +103,40 @@ lazily through `sync.Once` in `embedded.Load`. The resulting `geodata.Dataset`
 and `geodata.Line` values expose no mutable backing storage; coordinate access
 returns decoded values rather than the internal quantized slices.
 
+## Compact country asset format
+
+`internal/geodata/embedded/assets/ne_50m_admin_0_countries_v5_1_2.bin` uses a
+separate 40-byte little-endian header followed by a zlib-compressed payload
+(`zlib.BestCompression`):
+
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 8 | Magic `AEROCY01` |
+| 8 | 2 | Format version (`1`) |
+| 10 | 2 | Flags (`0`) |
+| 12 | 4 | Quantization scale (`10000`, i.e. 1e-4 degrees) |
+| 16 | 4 | Country count |
+| 20 | 4 | Polygon count |
+| 24 | 4 | Ring count |
+| 28 | 4 | Total point count |
+| 32 | 4 | Uncompressed payload byte length |
+| 36 | 4 | Compressed payload byte length |
+
+Each country record stores its stable ID (`ADM0_A3`, falling back to
+`ISO_A3`), sanitized display name (`NAME`, falling back to `ADMIN`, with control
+characters/whitespace collapsed while preserving diacritics), quantized default
+label anchor (`LABEL_X`/`LABEL_Y`), polygon count, ring count per polygon, and
+closed ring vertex lists as delta zigzag varints. Ring coordinates are
+quantized to 1e-4 degrees. Holes are retained as rings and interpreted with the
+even-odd rule. Ring longitude sequences crossing the antimeridian are unwrapped
+and clipped into closed canonical rings within `[-180, 180]` so visible-region
+tests remain accurate without distorting the dateline. The decoder validates
+magic/version/flags/scale, count and length bounds, zlib integrity and trailing
+bytes, string UTF-8/length/control constraints, duplicate IDs, ring closure,
+nonzero area, coordinate ranges, totals and trailing payload bytes. Decoding is
+lazy via `sync.Once` in `embedded.LoadCountries`; the returned `CountryDataset`
+is immutable and safe for concurrent readers.
+
 ### Generation rules
 
 - Supports GeoJSON `Polygon`/`MultiPolygon` rings for coastlines and
@@ -127,16 +170,45 @@ Generated from the pinned Natural Earth v5.1.2 inputs above:
 The compact asset is about 11.8% of the raw GeoJSON source size and 88.6% of
 the uncompressed payload size.
 
+### Country asset
+
+| Measurement | Value |
+| --- | ---: |
+| Raw GeoJSON source bytes | 3,083,490 |
+| Compact country asset size | 353,152 bytes |
+| Uncompressed country payload size | 397,895 bytes |
+| Countries | 242 |
+| Polygons | 1,620 |
+| Rings (including holes and split pieces) | 1,632 |
+| Points | 99,613 |
+| Country asset SHA-256 | `5b9b9dd7678d46617de665a788ad16d048f8e50472b5b228f5bfb2a8608912db` |
+| Decode benchmark | ~4.1 ms/op, ~2.06 MB/op, 4,323 allocs/op (`BenchmarkDecodeCountryAsset`) |
+
 ## Offline guarantees
 
-- The asset is compiled into the binary with `go:embed` in the normal
-  `internal/geodata/embedded` package; runtime rendering performs no network
-  access and no filesystem reads for geodata.
+- Both coastline/boundary and country assets are compiled into the binary with
+  `go:embed` in the normal `internal/geodata/embedded` package; runtime
+  rendering performs no network access and no filesystem reads for geodata.
 - No raw Natural Earth GeoJSON is committed; tests use the embedded asset and
   small synthetic GeoJSON fixtures under `internal/geodata/testdata/`.
 - Source verification, decoding and rendering use only the Go standard library.
 - The dataset is effectively immutable after lazy decoding and is safe for
   concurrent readers.
+
+## Map labels and dynamic scenes
+
+Country labels use the embedded country dataset for visible-region polygon
+intersection, default-anchor preference and deterministic fallback candidate
+ranking/clearance. Country polygons that contain the projection antipode are
+suppressed instead of being rasterized as a false label across unrelated
+visible cells. No country names, coordinates or regional exceptions are
+hardcoded in production rendering code; aircraft markers/callsigns, reported
+track vectors, and the `⊕` reference crosshair are rendered by the pure Braille
+scene renderer in `internal/mapview`. The nearby dashboard keeps the location
+name and coordinates in its header lines; the map itself shows only the `⊕`
+reference-centre crosshair with no on-map reference-location text. The
+dashboard's separate `Scale` line reflects current camera zoom and is distinct
+from the fixed provider search radius.
 
 ## Terminal rendering requirements
 
@@ -144,6 +216,8 @@ the uncompressed payload size.
   2x4 dot grid per terminal cell.
 - The terminal and font must support Unicode Braille glyphs. **Nerd Fonts are
   not required**; any terminal/font with Braille Patterns coverage works.
-- Phase 1 renders Braille only and has no glyph-mode toggle or forced map mode.
-  The existing aircraft list remains available for terminals or users that
-  cannot display Braille.
+- The map renders Braille only and has no glyph-mode toggle or forced map mode.
+  In the nearby TUI the List view remains the default; **m** toggles an opt-in
+  Map view, and List remains available for terminals or users that cannot
+  display Braille. Map coverage text keeps the distinction between the
+  configured search radius and sampled observations explicit.
