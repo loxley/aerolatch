@@ -56,18 +56,25 @@ type swedaviaAirportInfo struct {
 	gate       string
 }
 
+func (m model) effectiveRoute() flight.EffectiveRoute {
+	return flight.ResolveEffectiveRoute(m.snapshot, flight.RouteResolutionOptions{Stale: m.state() == "STALE"})
+}
+
 func (m model) matchedSwedaviaAirport() (swedaviaAirportInfo, bool) {
-	r := m.snapshot.AirportReport
-	if r == nil || r.Match != "matched" || r.Source != "Swedavia" || r.Stale || m.state() == "STALE" || r.Flight == nil {
+	if !m.effectiveRoute().MatchedSwedavia {
 		return swedaviaAirportInfo{}, false
 	}
-	f := r.Flight
+	report := m.snapshot.AirportReport
+	if report == nil || report.Flight == nil {
+		return swedaviaAirportInfo{}, false
+	}
+	f := report.Flight
 	info := swedaviaAirportInfo{
 		flight:   f,
 		movement: "Arrival", actualVerb: "Arrived",
 		terminal: clean(f.Terminal), gate: clean(f.Gate),
 	}
-	if r.Direction == "departures" {
+	if report.Direction == "departures" {
 		info.movement = "Departure"
 		info.actualVerb = "Departed"
 		info.scheduled = f.Departure.Scheduled
@@ -374,38 +381,42 @@ func (m model) airlineLine(width int) string {
 
 func (m model) routeState() routePresentation {
 	s := m.snapshot
-	if info, ok := m.matchedSwedaviaAirport(); ok {
+	resolved := m.effectiveRoute()
+	if resolved.MatchedSwedavia {
 		rp := routePresentation{
 			label:              "AIRPORT ROUTE · SWEDAVIA",
-			origin:             airport(info.flight.Origin),
-			destination:        airport(info.flight.Destination),
-			originAirport:      info.flight.Origin,
-			destinationAirport: info.flight.Destination,
+			origin:             airport(resolved.Origin.Airport),
+			destination:        airport(resolved.Destination.Airport),
+			originAirport:      resolved.Origin.Airport,
+			destinationAirport: resolved.Destination.Airport,
 		}
-		if s.Route != nil && (s.Route.Origin.IATA != info.flight.Origin.IATA || s.Route.Destination.IATA != info.flight.Destination.IATA) {
-			rp.sourceDetail = "ref " + airport(s.Route.Origin) + "→" + airport(s.Route.Destination)
+		details := []string{}
+		if resolved.DestinationOverridden {
+			details = append(details, resolved.Destination.TrackSourceLabel())
+		}
+		if resolved.MatchedReferenceMismatch && resolved.ReferenceRouteOrigin != nil && resolved.ReferenceRouteDestination != nil {
+			details = append(details, "ref "+airport(resolved.ReferenceRouteOrigin.Airport)+"→"+airport(resolved.ReferenceRouteDestination.Airport))
+		}
+		if len(details) > 0 {
+			rp.sourceDetail = strings.Join(details, " · ")
 		}
 		return rp
 	}
 	rp := routePresentation{label: "REFERENCE ROUTE"}
-	if s.Route != nil {
+	if resolved.RoutePresent {
 		switch {
 		case s.RouteSource == "Swedavia":
 			rp.label = "DATED ROUTE"
 		case s.Inspection != nil && (s.Callsign == "" || m.state() != "LIVE" || s.Inspection.RouteStatus != "available"):
 			rp.label = "LAST-KNOWN ROUTE"
 		}
-		rp.origin = airport(s.Route.Origin)
-		rp.destination = airport(s.Route.Destination)
-		rp.originAirport, rp.destinationAirport = s.Route.Origin, s.Route.Destination
-		if s.Destination != nil {
-			label := "adsbdb reference"
-			if s.Destination.Source == "user_override" {
-				label = "override"
-			}
-			if s.Destination.Source == "swedavia" {
-				label = "Swedavia"
-			}
+		rp.origin = airport(resolved.Origin.Airport)
+		rp.destination = airport(resolved.Destination.Airport)
+		rp.originAirport, rp.destinationAirport = resolved.Origin.Airport, resolved.Destination.Airport
+		if resolved.DestinationOverridden {
+			rp.sourceDetail = resolved.Destination.TrackSourceLabel()
+		} else if s.Destination != nil {
+			label := resolved.Destination.TrackSourceLabel()
 			if airport(s.Destination.Airport) != rp.destination {
 				rp.sourceDetail = "Using " + airport(s.Destination.Airport) + " · " + label
 			} else {
@@ -415,17 +426,11 @@ func (m model) routeState() routePresentation {
 		return rp
 	}
 	if s.Destination != nil {
-		label := "adsbdb reference"
-		if s.Destination.Source == "user_override" {
-			label = "override"
-		}
-		if s.Destination.Source == "swedavia" {
-			label = "Swedavia"
-		}
+		label := resolved.Destination.TrackSourceLabel()
 		rp.label = "DESTINATION"
-		rp.fallback = "Destination: " + airport(s.Destination.Airport) + " (" + label + ")"
+		rp.fallback = "Destination: " + airport(resolved.Destination.Airport) + " (" + label + ")"
 		rp.sourceDetail = label
-		rp.destinationAirport = s.Destination.Airport
+		rp.destinationAirport = resolved.Destination.Airport
 		return rp
 	}
 	rp.label = "ROUTE"
@@ -524,6 +529,7 @@ func (m model) routeLine(width int, rp routePresentation) string {
 
 func (m model) routeSummary() string {
 	s := m.snapshot
+	resolved := m.effectiveRoute()
 	route := "Destination unavailable; use --destination to enable arrival estimates"
 	if m.canReturn {
 		route = "Physical aircraft tracking · route/destination not resolved"
@@ -541,7 +547,7 @@ func (m model) routeSummary() string {
 			}
 		}
 	}
-	if s.Route != nil {
+	if resolved.RoutePresent {
 		label := "Reference: "
 		if s.Inspection != nil && (s.Callsign == "" || m.state() != "LIVE" || s.Inspection.RouteStatus != "available") {
 			label = "Last-known reference: "
@@ -549,26 +555,20 @@ func (m model) routeSummary() string {
 		if s.RouteSource == "Swedavia" {
 			label = "Dated route: "
 		}
-		route = label + airport(s.Route.Origin) + " → " + airport(s.Route.Destination)
-	}
-	if r := s.AirportReport; r != nil && r.Match == "matched" && !r.Stale && r.Flight != nil {
-		route = "Airport route: " + airport(r.Flight.Origin) + " → " + airport(r.Flight.Destination)
-		if s.Route != nil && (s.Route.Origin.IATA != r.Flight.Origin.IATA || s.Route.Destination.IATA != r.Flight.Destination.IATA) {
-			route += " | ref " + airport(s.Route.Origin) + " → " + airport(s.Route.Destination)
+		if resolved.MatchedSwedavia {
+			label = "Airport route: "
 		}
+		route = label + airport(resolved.Origin.Airport) + " → " + airport(resolved.Destination.Airport)
+		if resolved.MatchedReferenceMismatch && resolved.ReferenceRouteOrigin != nil && resolved.ReferenceRouteDestination != nil {
+			route += " | ref " + airport(resolved.ReferenceRouteOrigin.Airport) + " → " + airport(resolved.ReferenceRouteDestination.Airport)
+		}
+		if s.Destination != nil {
+			route += " | Using " + airport(resolved.Destination.Airport) + " (" + resolved.Destination.TrackSourceLabel() + ")"
+		}
+		return route
 	}
 	if s.Destination != nil {
-		label := "adsbdb reference"
-		if s.Destination.Source == "user_override" {
-			label = "override"
-		}
-		if s.Destination.Source == "swedavia" {
-			label = "Swedavia"
-		}
-		route += " | Using " + airport(s.Destination.Airport) + " (" + label + ")"
-		if s.Route == nil {
-			route = "Destination: " + airport(s.Destination.Airport) + " (" + label + ")"
-		}
+		route = "Destination: " + airport(resolved.Destination.Airport) + " (" + resolved.Destination.TrackSourceLabel() + ")"
 	}
 	return route
 }

@@ -104,10 +104,22 @@ func SampleGreatCircleRoute(lat1, lon1, lat2, lon2, maxStepNM float64) ([]RouteP
 	if !finiteFloat(distanceNM) {
 		return nil, false
 	}
-	steps := int(math.Ceil(distanceNM / maxStepNM))
-	if steps < 1 {
-		steps = 1
+	ratio := distanceNM / maxStepNM
+	if !finiteFloat(ratio) {
+		return nil, false
 	}
+	maxSteps := float64(MaxRouteSamples - 1)
+	if ratio > maxSteps {
+		return nil, false
+	}
+	stepsFloat := math.Ceil(ratio)
+	if !finiteFloat(stepsFloat) || stepsFloat > maxSteps {
+		return nil, false
+	}
+	if stepsFloat < 1 {
+		stepsFloat = 1
+	}
+	steps := int(stepsFloat)
 	if steps+1 > MaxRouteSamples {
 		return nil, false
 	}
