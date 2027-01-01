@@ -306,6 +306,41 @@ class Terminal:
                 f"Missing {token!r}: raw={bytes(self.output)!r} screen={screen_now!r}"
             )
 
+    def mark(self):
+        self.pump()
+        return (len(self.output), self.screen.text())
+
+    def wait_after(self, token, mark, forbidden=None, timeout=4):
+        needle = token.decode()
+        forbidden_needle = forbidden.decode() if forbidden is not None else None
+        output_offset, previous_screen = mark
+        deadline = time.monotonic() + timeout
+        while True:
+            self.pump()
+            screen_now = self.screen.text()
+            fresh_output = bytes(self.output[output_offset:])
+            screen_allowed = forbidden_needle is None or forbidden_needle not in screen_now
+            fresh_ok = token in fresh_output and screen_allowed
+            screen_ok = needle in screen_now and screen_now != previous_screen and screen_allowed
+            if fresh_ok or screen_ok:
+                return
+            assert self.status is None and time.monotonic() < deadline, (
+                f"Missing fresh {token!r} after output offset {output_offset} "
+                f"(forbidden={forbidden!r}): raw={fresh_output!r} screen={screen_now!r}"
+            )
+
+    def wait_absent(self, token, start=0):
+        needle = token.decode()
+        deadline = time.monotonic() + 4
+        while True:
+            self.pump()
+            screen_now = self.screen.text()
+            if needle not in screen_now:
+                return
+            assert self.status is None and time.monotonic() < deadline, (
+                f"Still present {token!r}: screen={screen_now!r}"
+            )
+
     def send(self, keys):
         offset = len(self.output)
         self.screen_before_send[offset] = self.screen.text()
@@ -556,6 +591,257 @@ def replay_map_scenario(binary, name):
         terminal.wait(b"AIRCRAFT / NEAREST FIRST", start)
         terminal.send(b"r")
         terminal.finish()
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
+def track_map_live_scenario(binary, name, mode="track-map-live", photo=False):
+    terminal = Terminal(binary, mode, sessions=1, test_name="TestTrackCLITerminalHelper")
+    try:
+        terminal.wait(b"AEROLATCH / TRACK")
+        terminal.queries_allowed = False
+        terminal.wait(b"TEST123")
+        terminal.wait(b"CPH")
+        terminal.wait(b"ARN")
+        assert b"MAP STATUS" not in terminal.output, "Track Map rendered before m toggle"
+        start = terminal.send(b"?")
+        terminal.wait(b"[m] Switch to Map view", start)
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"AEROLATCH / TRACK", start)
+        start = terminal.send(b"m")
+        terminal.wait(b"MAP STATUS", start)
+        terminal.wait(b"[m] Track", start)
+        terminal.wait(b"[\xe2\x86\x90\xe2\x86\x91\xe2\x86\x93\xe2\x86\x92] Pan", start)
+        terminal.wait(b"[+/-] Zoom", start)
+        terminal.wait(b"Scale ", start)
+        terminal.wait(b"Dashed = reference", start)
+        assert b"\xe2\x8a\x95" not in terminal.output[start:], "Track Map rendered reference crosshair"
+        start = terminal.send(b"f")
+        terminal.wait(b"FOLLOWING", start)
+        start = terminal.send(b"+")
+        terminal.wait(b"MAP STATUS", start)
+        start = terminal.send(b"l")
+        terminal.wait_absent(b"FOLLOWING", start)
+        start = terminal.send(b"f")
+        terminal.wait(b"FOLLOWING", start)
+        start = terminal.send(b"0")
+        terminal.wait_absent(b"FOLLOWING", start)
+        for keys in (b"l", b"h", b"k", b"j", b"+", b"-", b"+", b"0"):
+            start = terminal.send(keys)
+            terminal.wait(b"MAP STATUS", start)
+        start = terminal.send(b"?")
+        terminal.wait(b"TRACK MAP", start)
+        terminal.wait(b"[m] Switch to Track view", start)
+        terminal.wait(b"Pan map", start)
+        terminal.wait(b"Scale: AEQD scale is exact radially", start)
+        terminal.wait(b"not a flown or historical", start)
+        terminal.wait(b"[f] Follow aircraft", start)
+        assert b"\xe2\x8a\x95" not in terminal.output[start:], "Track Map help rendered crosshair"
+        start = terminal.send(b"m")
+        terminal.send(b"\x1b")
+        terminal.wait(b"MAP STATUS", start)
+        start = terminal.send(b"m")
+        terminal.wait(b"RECENT EVENTS", start)
+        terminal.wait(b"[m] Map", start)
+        start = terminal.send(b"m")
+        terminal.wait(b"MAP STATUS", start)
+        if photo:
+            start = terminal.send(b"?")
+            terminal.wait(b"TRACK MAP", start)
+            assert b"AIRCRAFT PHOTO" not in terminal.output[start:], "Map help showed photo section with --photo"
+            start = terminal.send(b"\x1b")
+            terminal.wait(b"MAP STATUS", start)
+        else:
+            start = terminal.send(b"r")
+            terminal.wait(b"REC TEST123.ndjson", start)
+            terminal.wait(b"[r] Stop Recording", start)
+            start = terminal.send(b"r")
+            terminal.wait(b"[r] Record", start)
+            terminal.wait_absent(b"REC TEST123.ndjson", start)
+            start = terminal.send(b"w")
+            start = terminal.send(b"m")
+            terminal.wait(b"Web view: http://127.0.0.1", start)
+            terminal.wait(b"RECENT EVENTS", start)
+            start = terminal.send(b"m")
+            terminal.wait(b"MAP STATUS", start)
+        terminal.finish(marker=b"CLI_TRACK_MAP_OK")
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
+def track_map_return_record_web_scenario(binary, name):
+    terminal = Terminal(binary, "nearby-cli-map-record", cycles=1, sessions=2)
+    try:
+        terminal.wait(b"CHOOSE LOCATION")
+        terminal.queries_allowed = False
+        start = terminal.send(b"j\r")
+        terminal.wait(b"AEROLATCH / NEARBY", start)
+        terminal.wait(b"TEST123", start)
+        start = terminal.send(b"\r")
+        terminal.wait(b"AEROLATCH / TRACK", start)
+        terminal.wait(b"TEST123", start)
+        terminal.wait(b"ARN", start)
+        start = terminal.send(b"m")
+        terminal.wait(b"MAP STATUS", start)
+        terminal.wait(b"[m] Track", start)
+        terminal.wait(b"Scale ", start)
+        assert b"\xe2\x8a\x95" not in terminal.output[start:], "Track detail Map rendered crosshair"
+        start = terminal.send(b"r")
+        terminal.wait(b"REC abc001.ndjson", start)
+        start = terminal.send(b"r")
+        terminal.wait_absent(b"REC abc001.ndjson", start)
+        start = terminal.send(b"w")
+        start = terminal.send(b"m")
+        terminal.wait(b"Web view: http://127.0.0.1", start)
+        terminal.wait(b"RECENT EVENTS", start)
+        start = terminal.send(b"m")
+        terminal.wait(b"MAP STATUS", start)
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"AEROLATCH / NEARBY", start)
+        terminal.wait(b"AIRCRAFT / NEAREST FIRST", start)
+        terminal.wait(b"TEST123", start)
+        terminal.finish()
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
+def track_map_replay_scenario(binary, name, extra_env=None, expect_canvas=False, expect_no_color=False):
+    terminal = Terminal(binary, "track-map-replay", sessions=1, test_name="TestTrackCLITerminalHelper", extra_env=extra_env)
+    try:
+        terminal.wait(b"AEROLATCH / TRACK")
+        terminal.queries_allowed = False
+        terminal.wait(b"REPLAY1")
+        terminal.wait(b"CPH")
+        terminal.wait(b"ARN")
+        if expect_canvas:
+            assert re.search(rb"\x1b\[[0-9;]*48;", terminal.output), "replay Map theme did not emit canvas background"
+        start = terminal.send(b"?")
+        terminal.wait(b"[m] Switch to Map view", start)
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"AEROLATCH / TRACK", start)
+        start = terminal.send(b"m")
+        terminal.wait(b"MAP STATUS", start)
+        terminal.wait(b"[m] Track", start)
+        terminal.wait(b"Scale ", start)
+        terminal.wait(b"Dashed = reference", start)
+        assert b"\xe2\x8a\x95" not in terminal.output[start:], "replay Track Map rendered crosshair"
+        for keys in (b"l", b"j", b"+", b"0"):
+            start = terminal.send(keys)
+            terminal.wait(b"MAP STATUS", start)
+        start = terminal.send(b"?")
+        terminal.wait(b"TRACK MAP", start)
+        terminal.wait(b"[m] Switch to Track view", start)
+        terminal.wait(b"[f] Follow aircraft", start)
+        terminal.wait(b"Scale: AEQD scale is exact radially", start)
+        if expect_no_color:
+            assert not re.search(rb"\x1b\[[0-9;]*(?:38|48);", terminal.output[start:]), "NO_COLOR replay Map leaked color SGR"
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"MAP STATUS", start)
+        if expect_canvas:
+            start = terminal.send(b"T")
+            terminal.wait(b"THEME PICKER", start)
+            terminal.wait(b"Applied: Dracula", start)
+            start = terminal.send(b"\x1b")
+            terminal.wait(b"MAP STATUS", start)
+        terminal.finish(marker=b"CLI_TRACK_LIFECYCLE_OK")
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
+def track_map_follow_replay_scenario(binary, name, extra_env=None, expect_no_color=False):
+    terminal = Terminal(binary, "track-map-follow-replay", sessions=1, test_name="TestTrackCLITerminalHelper", extra_env=extra_env)
+    try:
+        terminal.wait(b"AEROLATCH / TRACK")
+        terminal.queries_allowed = False
+        terminal.wait(b"REPLAY1")
+        terminal.wait(b"CPH")
+        terminal.wait(b"ARN")
+        start = terminal.send(b"?")
+        terminal.wait(b"[m] Switch to Map view", start)
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"AEROLATCH / TRACK", start)
+        map_start = terminal.send(b"m")
+        terminal.wait(b"MAP STATUS", map_start)
+        terminal.wait(b"[f] Follow", map_start)
+        terminal.wait(b"Dashed = reference", map_start)
+        start = terminal.send(b"f")
+        terminal.wait(b"FOLLOWING", start)
+        terminal.wait(b"[f] Following", start)
+        active_mark = terminal.mark()
+        assert "[f] Following" in active_mark[1], "active follow footer missing before pause"
+        # Fixture snapshots 2-3 temporarily remove the aircraft position, then
+        # resume. Observe both paused tokens as fresh output after active follow.
+        terminal.wait_after(b"FOLLOWING PAUSED", active_mark)
+        terminal.wait_after(b"[f] Paused", active_mark)
+        paused_mark = terminal.mark()
+        assert "[f] Following" in active_mark[1], "resume token missing from earlier active screen"
+        assert "[f] Following" not in paused_mark[1], "paused screen still showed active follow footer"
+        assert "[f] Paused" in paused_mark[1], "paused screen missing paused follow footer"
+        assert "FOLLOWING" in paused_mark[1], "paused screen missing FOLLOWING substring check"
+        assert b"[f] Following" not in terminal.output[paused_mark[0]:], "stale token present after paused mark"
+        # Resume waits require output produced after paused_mark (or a fresh
+        # screen transition from the paused screen); earlier active output and
+        # the paused FOLLOWING substring must not satisfy them.
+        terminal.wait_after(b"FOLLOWING", paused_mark, forbidden=b"FOLLOWING PAUSED")
+        resumed_mark = terminal.mark()
+        assert resumed_mark[0] > paused_mark[0], "resume wait matched without fresh output"
+        assert "FOLLOWING PAUSED" not in resumed_mark[1], "paused state persisted on resumed screen"
+        terminal.wait_after(b"[f] Following", paused_mark, forbidden=b"FOLLOWING PAUSED")
+        resumed_mark = terminal.mark()
+        assert resumed_mark[0] > paused_mark[0], "resume footer matched without fresh output"
+        assert "[f] Following" in resumed_mark[1] and "FOLLOWING PAUSED" not in resumed_mark[1]
+        start = terminal.send(b"+")
+        terminal.wait(b"MAP STATUS", start)
+        start = terminal.send(b"?")
+        terminal.wait(b"[f] Follow aircraft", start)
+        terminal.wait(b"[m] Switch to Track view", start)
+        if expect_no_color:
+            assert not re.search(rb"\x1b\[[0-9;]*(?:38|48);", terminal.output[map_start:]), "NO_COLOR follow replay Map leaked color SGR"
+        start = terminal.send(b"\x1b")
+        terminal.wait(b"MAP STATUS", start)
+        start = terminal.send(b"l")
+        terminal.wait(b"[f] Follow", start)
+        terminal.wait_absent(b"FOLLOWING", start)
+        start = terminal.send(b"f")
+        terminal.wait(b"FOLLOWING", start)
+        terminal.wait(b"[f] Following", start)
+        start = terminal.send(b"0")
+        terminal.wait(b"[f] Follow", start)
+        terminal.wait_absent(b"FOLLOWING", start)
+        terminal.finish(marker=b"CLI_TRACK_LIFECYCLE_OK")
+        print(f"PASS foreground PTY: {name}")
+    finally:
+        terminal.close()
+
+
+def track_map_resize_scenario(binary, name):
+    terminal = Terminal(binary, "track-map-resize", sessions=1, test_name="TestTrackCLITerminalHelper")
+    try:
+        terminal.wait(b"AEROLATCH / TRACK")
+        terminal.queries_allowed = False
+        terminal.wait(b"TEST123")
+        start = terminal.send(b"m")
+        terminal.wait(b"MAP STATUS", start)
+        terminal.resize(38, 12)
+        terminal.wait(b"[m] Track")
+        terminal.wait(b"[?] Help")
+        terminal.send(b"l")
+        terminal.resize(60, 18)
+        terminal.wait(b"ALT 8,000 ft")
+        terminal.resize(120, 32)
+        terminal.wait(b"MAP STATUS")
+        terminal.wait(b"Scale ")
+        terminal.resize(30, 10)
+        terminal.wait(b"Resize terminal to at least 38")
+        terminal.resize(110, 32)
+        terminal.wait(b"MAP STATUS")
+        terminal.wait(b"TEST123")
+        terminal.send(b"0")
+        terminal.finish(marker=b"CLI_TRACK_MAP_OK")
         print(f"PASS foreground PTY: {name}")
     finally:
         terminal.close()
@@ -1028,6 +1314,15 @@ def main():
     track_interactive_record_scenario(binary, "track TUI r records, stops, and rejects overwrite")
     track_web_scenario(binary, "track TUI w launches live web view and closes server on quit")
     track_replay_scenario(binary, "recorded track replay renders final frame and exits without network access")
+    track_map_live_scenario(binary, "Track Map live toggle, controls, help, recording, web and Track return")
+    track_map_live_scenario(binary, "Track Map photo opt-in hides photo in Map mode", mode="track-map-photo", photo=True)
+    track_map_return_record_web_scenario(binary, "Track detail Map recording, web, toggle and Esc return")
+    track_map_replay_scenario(binary, "recorded Track Map replay controls and help")
+    track_map_replay_scenario(binary, "Track Map explicit theme canvas and picker in replay", extra_env={"AEROLATCH_THEME": "dracula"}, expect_canvas=True)
+    track_map_replay_scenario(binary, "Track Map NO_COLOR replay has no color SGR leaks", extra_env={"AEROLATCH_THEME": "dracula", "NO_COLOR": "1"}, expect_no_color=True)
+    track_map_follow_replay_scenario(binary, "recorded Track Map follow pause/resume, zoom, pan, reset and Help")
+    track_map_follow_replay_scenario(binary, "recorded Track Map follow NO_COLOR has no color SGR leaks", extra_env={"AEROLATCH_THEME": "dracula", "NO_COLOR": "1"}, expect_no_color=True)
+    track_map_resize_scenario(binary, "Track Map responsive resize across compact, wide and minimum sizes")
     theme_scenario(binary, "explicit dracula nearby replay canvas", {"AEROLATCH_THEME": "dracula"}, True)
     theme_scenario(binary, "explicit nord theme Ctrl+C restores terminal", {"AEROLATCH_THEME": "nord"}, True, quit_key=b"\x03")
     theme_scenario(binary, "NO_COLOR explicit theme has no SGR leaks", {"AEROLATCH_THEME": "dracula", "NO_COLOR": "1"}, False)

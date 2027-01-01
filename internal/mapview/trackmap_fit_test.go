@@ -41,6 +41,50 @@ func TestFitBoundsRegionalAndCellAspect(t *testing.T) {
 	}
 }
 
+func TestFitBoundsAndPointsWithCellAspect(t *testing.T) {
+	viewport := Viewport{120, 32}
+	bounds := [4]float64{-100, -100, 100, 100}
+	if got := FitBoundsWithCellAspect(viewport, bounds[0], bounds[1], bounds[2], bounds[3], DefaultCellAspect); got != FitBounds(viewport, bounds[0], bounds[1], bounds[2], bounds[3]) {
+		t.Fatalf("default aspect FitBoundsWithCellAspect = %+v, want FitBounds", got)
+	}
+	if got := FitCameraWithCellAspect(viewport, 50, DefaultCellAspect); got != FitCamera(viewport, 50) {
+		t.Fatalf("default aspect FitCameraWithCellAspect = %+v, want FitCamera", got)
+	}
+	points := []Point{{EastNM: -120, NorthNM: -80}, {EastNM: 120, NorthNM: 80}}
+	if got := FitPointsWithCellAspect(viewport, points, DefaultCellAspect); got != FitPoints(viewport, points) {
+		t.Fatalf("default aspect FitPointsWithCellAspect = %+v, want FitPoints", got)
+	}
+	for _, aspect := range []float64{1.5, 2.4} {
+		got := FitBoundsWithCellAspect(viewport, bounds[0], bounds[1], bounds[2], bounds[3], aspect)
+		want := fitBounds(viewport, bounds[0], bounds[1], bounds[2], bounds[3], aspect)
+		if got != want || !got.valid() {
+			t.Fatalf("aspect %.1f FitBoundsWithCellAspect = %+v, want %+v", aspect, got, want)
+		}
+		metrics := metricsFor(viewport, aspect)
+		for _, point := range points {
+			x, y := metrics.gridFromProjected(point, got)
+			if x < 0 || x > float64(metrics.unitsX) || y < 0 || y > float64(metrics.unitsY) {
+				t.Fatalf("aspect %.1f point %+v outside viewport at (%v,%v)", aspect, point, x, y)
+			}
+		}
+		fitPoints := FitPointsWithCellAspect(viewport, points, aspect)
+		if !fitPoints.valid() || fitPoints.CenterEastNM != 0 || fitPoints.CenterNorthNM != 0 {
+			t.Fatalf("aspect %.1f FitPointsWithCellAspect = %+v", aspect, fitPoints)
+		}
+		camera := FitCameraWithCellAspect(viewport, 50, aspect)
+		if !camera.valid() || camera != fitCamera(viewport, 50, aspect) {
+			t.Fatalf("aspect %.1f FitCameraWithCellAspect = %+v", aspect, camera)
+		}
+	}
+	defaultCamera := FitCamera(viewport, 50)
+	if fit15 := FitCameraWithCellAspect(viewport, 50, 1.5); fit15.Scale == defaultCamera.Scale {
+		t.Fatal("aspect 1.5 did not change FitCamera scale")
+	}
+	if fit24 := FitCameraWithCellAspect(viewport, 50, 2.4); fit24.Scale == defaultCamera.Scale {
+		t.Fatal("aspect 2.4 did not change FitCamera scale")
+	}
+}
+
 func TestFitPointsLongHaulAndAntimeridianProjectedBounds(t *testing.T) {
 	viewport := Viewport{120, 32}
 	points := []Point{

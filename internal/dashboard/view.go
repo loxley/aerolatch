@@ -104,10 +104,27 @@ func (m model) navigationDetails(n *flight.NavigationIntegrity, retained bool) [
 }
 
 func (m model) help(width int) string {
-	lines := []string{
+	lines := []string{}
+	if m.mapMode {
+		lines = append(lines,
+			formatKeyHint("m", "Switch to Track view"),
+			formatKeyHint("←↑↓→ / h j k l", "Pan map"),
+			formatKeyHint("+ / =", "Zoom in"),
+			formatKeyHint("- / _", "Zoom out"),
+			formatKeyHint("0", "Reset map camera"),
+			formatKeyHint("f", "Follow aircraft (keep zoom; pauses if current position unavailable or STALE; pan or 0 exits)"),
+		)
+	} else {
+		lines = append(lines, formatKeyHint("m", "Switch to Map view"))
+	}
+	lines = append(lines,
 		formatKeyHint("q / Ctrl+C", "Quit and cancel tracking"),
 		formatKeyHint("T", "Choose, preview, and save TUI theme"),
 		formatKeyHint("a", "Toggle airport names"),
+	)
+	if m.mapMode {
+		lines = append(lines, "TRACK MAP")
+		lines = append(lines, m.trackMapHelpLines(max(1, width-4))...)
 	}
 	if m.recorder != nil {
 		recordingHelp := formatKeyHint("r", "Start/stop recording")
@@ -288,6 +305,11 @@ func (m model) help(width int) string {
 		}
 	}
 	lines = append(lines, "Trend span: "+trendRange(m.points))
+	if !m.mapMode {
+		lines = append(lines, "", "TRACK MAP")
+		lines = append(lines, trackMapOverviewLines()...)
+		lines = append(lines, trackMapFollowHelp)
+	}
 	var wrapped []string
 	for _, line := range lines {
 		wrapped = append(wrapped, strings.Split(ansi.Hardwrap(line, width-4, true), "\n")...)
@@ -305,6 +327,9 @@ func (m model) View() tea.View {
 	}
 	viewport := viewportWidth(m.width)
 	bodyWidth := trackContentWidth(m.width)
+	if m.mapMode {
+		bodyWidth = trackMapContentWidth(m.width)
+	}
 	headerLines := m.headerLines(viewport)
 	available := m.viewAvailableBody()
 	var bodyLines []string
@@ -318,6 +343,12 @@ func (m model) View() tea.View {
 		offset := m.effectiveBodyOffset(len(allLines), available)
 		bodyLines = append([]string(nil), allLines[offset:min(len(allLines), offset+available)]...)
 		footerLines = []string{m.footerLine(viewport), m.helpKeysLine(viewport, len(allLines) > available, offset, len(allLines))}
+	} else if m.mapMode {
+		allLines := m.trackMapBodyLines(bodyWidth, available)
+		bodyLines = append([]string(nil), allLines[:min(len(allLines), available)]...)
+		footerLines = []string{m.footerLine(viewport), m.trackMapKeysLine(viewport)}
+		rows := composeViewport(headerLines, bodyLines, footerLines, viewport, bodyWidth, m.height)
+		return m.styles.themedView(strings.Join(rows, "\n"), m.width, m.height)
 	} else {
 		layout := m.trackBodyLayout(bodyWidth, available)
 		allLines := layout.lines

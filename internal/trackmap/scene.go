@@ -23,6 +23,10 @@ type BuildOptions struct {
 	// ScaleBodyHeight supplies the map layout body height used for scale
 	// visibility. Zero or invalid values fall back to viewport.Height.
 	ScaleBodyHeight int
+	// CellAspect supplies the terminal cell height/width ratio used for map
+	// fitting and exact/approximate scale classification. Zero or invalid
+	// values use mapview.DefaultCellAspect.
+	CellAspect float64
 }
 
 // AircraftStatus describes the authoritative unique-aircraft match state.
@@ -279,7 +283,11 @@ func BuildScene(snapshot flight.Snapshot, viewport mapview.Viewport, camera mapv
 	if scaleBodyHeight <= 0 {
 		scaleBodyHeight = viewport.Height
 	}
-	if bar, ok := mapview.FitScaleBarForLayout(focus.camera, viewport, scaleBodyHeight); ok {
+	aspect := cellAspect(options)
+	if aspect != mapview.DefaultCellAspect {
+		scene.SceneOptions.StaticOptions.CellAspect = aspect
+	}
+	if bar, ok := mapview.FitScaleBarForLayoutWithCellAspect(focus.camera, viewport, scaleBodyHeight, aspect); ok {
 		scene.Scale.Available = true
 		scene.Scale.Bar = bar
 		scene.Scale.Wording = bar.Wording()

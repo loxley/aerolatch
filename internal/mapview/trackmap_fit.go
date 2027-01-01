@@ -15,6 +15,20 @@ func FitBounds(viewport Viewport, minEast, minNorth, maxEast, maxNorth float64) 
 	return fitBounds(viewport, minEast, minNorth, maxEast, maxNorth, DefaultCellAspect)
 }
 
+// FitBoundsWithCellAspect returns FitBounds using an explicit terminal cell
+// aspect (height/width). Non-positive or non-finite values use
+// DefaultCellAspect, preserving the default FitBounds output.
+func FitBoundsWithCellAspect(viewport Viewport, minEast, minNorth, maxEast, maxNorth, cellAspect float64) Camera {
+	return fitBounds(viewport, minEast, minNorth, maxEast, maxNorth, cellAspect)
+}
+
+// FitCameraWithCellAspect returns a coverage-circle fit using an explicit
+// terminal cell aspect. Non-positive or non-finite values use
+// DefaultCellAspect.
+func FitCameraWithCellAspect(viewport Viewport, coverageNM, cellAspect float64) Camera {
+	return fitCamera(viewport, coverageNM, cellAspect)
+}
+
 func fitBounds(viewport Viewport, minEast, minNorth, maxEast, maxNorth, cellAspect float64) Camera {
 	if !viewport.Valid() {
 		return Camera{}
@@ -62,6 +76,13 @@ func fitBounds(viewport Viewport, minEast, minNorth, maxEast, maxNorth, cellAspe
 // or invalid point sets return the zero Camera; one-point or coincident sets
 // return a deterministic valid camera centered on that point.
 func FitPoints(viewport Viewport, points []Point) Camera {
+	return FitPointsWithCellAspect(viewport, points, DefaultCellAspect)
+}
+
+// FitPointsWithCellAspect returns FitPoints using an explicit terminal cell
+// aspect (height/width). Non-positive or non-finite values use
+// DefaultCellAspect.
+func FitPointsWithCellAspect(viewport Viewport, points []Point, cellAspect float64) Camera {
 	if len(points) == 0 || !viewport.Valid() {
 		return Camera{}
 	}
@@ -85,5 +106,5 @@ func FitPoints(viewport Viewport, points []Point) Camera {
 			maxNorth = point.NorthNM
 		}
 	}
-	return FitBounds(viewport, minEast, minNorth, maxEast, maxNorth)
+	return FitBoundsWithCellAspect(viewport, minEast, minNorth, maxEast, maxNorth, cellAspect)
 }

@@ -8,8 +8,6 @@ import (
 
 	"aerolatch/internal/flight"
 	"aerolatch/internal/mapview"
-
-	"charm.land/lipgloss/v2"
 )
 
 const (
@@ -389,33 +387,6 @@ func (m nearbyModel) mapSceneOptions(pane mapview.Viewport, rows []flight.Nearby
 	}
 }
 
-func (m nearbyModel) mapRoleStyle(role mapview.Role) lipgloss.Style {
-	switch role {
-	case mapview.RoleCoastlineInside:
-		return m.styles.defaultTone(toneNeutral, false)
-	case mapview.RoleCoastlineOutside, mapview.RoleBoundaryOutside:
-		return m.styles.defaultTone(toneSubtle, false)
-	case mapview.RoleBoundaryInside:
-		return m.styles.defaultTone(toneMuted, false)
-	case mapview.RoleCoverageRing:
-		return m.styles.defaultTone(toneAccent, false)
-	case mapview.RoleReference:
-		return m.styles.defaultTone(toneAccent, true)
-	case mapview.RoleTrackVector:
-		return m.styles.defaultTone(toneGood, true)
-	case mapview.RoleCountryLabel:
-		return m.styles.defaultTone(toneSubtle, false)
-	case mapview.RoleAircraftRetained:
-		return m.styles.defaultTone(toneMuted, false)
-	case mapview.RoleAircraftCurrent:
-		return m.styles.defaultTone(toneGood, true)
-	case mapview.RoleAircraftSelected:
-		return m.styles.defaultTone(toneAccent, true)
-	default:
-		return m.styles.defaultTone(toneNeutral, false)
-	}
-}
-
 func (m nearbyModel) renderMapPane(pane mapview.Viewport, rows []flight.NearbyAircraft) ([]string, bool) {
 	if !pane.Valid() || pane.Width < nearbyMapMinWidth || pane.Height < nearbyMapMinHeight {
 		return nil, false
@@ -424,34 +395,7 @@ func (m nearbyModel) renderMapPane(pane mapview.Viewport, rows []flight.NearbyAi
 	if err != nil {
 		return nil, false
 	}
-	lines := make([]string, pane.Height)
-	for row := 0; row < pane.Height && row < frame.Height; row++ {
-		var builder strings.Builder
-		lastRole := mapview.Role(255)
-		var run strings.Builder
-		flush := func() {
-			if run.Len() == 0 {
-				return
-			}
-			builder.WriteString(m.mapRoleStyle(lastRole).Render(run.String()))
-			run.Reset()
-		}
-		for col := 0; col < pane.Width && col < frame.Width; col++ {
-			cell := frame.CellAt(col, row)
-			glyph := cell.Rune
-			if glyph == 0 {
-				glyph = ' '
-			}
-			if cell.Role != lastRole {
-				flush()
-				lastRole = cell.Role
-			}
-			run.WriteRune(glyph)
-		}
-		flush()
-		lines[row] = builder.String()
-	}
-	return lines, true
+	return renderMapFrame(m.styles, frame, pane.Width, pane.Height), true
 }
 
 func (m nearbyModel) mapPlaceholderLines(width, maxHeight int) []string {

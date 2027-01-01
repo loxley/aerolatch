@@ -626,8 +626,15 @@ The example is illustrative. The actual view adapts to terminal dimensions:
 | `r` | Start/stop interactive recording to `<query>.ndjson` (omitted when `--record` or replay owns/limits recording) |
 | `w` | Open the loopback live browser view for this session (omitted in replay and without a web launcher) |
 | `T` | Open the shared runtime theme picker to preview, apply, and save the TUI theme (not available in the place picker) |
-| ↑ / `k`, ↓ / `j` | Scroll older/newer events |
-| Page Up / Page Down | Scroll dashboard panels |
+| `m` | Toggle Track / Map view (Map state is session-only; Track remains the default) |
+| `a` | Toggle airport names in Track and Map views |
+| ↑/↓/←/→ or `h`/`j`/`k`/`l` | Pan the Map camera (Map view; Track view keeps event scrolling for ↑/↓/k/j) |
+| `+` / `=` | Zoom in (Map view) |
+| `-` / `_` | Zoom out (Map view) |
+| `f` | Toggle Follow Aircraft in Map view (keep zoom; pauses when current position is unavailable or STALE; `0` or panning exits follow) |
+| `0` | Reset the Map camera to auto-fit and disable follow (Map view) |
+| ↑ / `k`, ↓ / `j` | Scroll older/newer events (Track view) |
+| Page Up / Page Down | Scroll dashboard/help panels |
 | Home / `g` | Return to the top and newest events |
 | `?`, Esc | Toggle help / close help |
 
@@ -640,6 +647,122 @@ presses do not trigger API calls: the existing tracker controls polling and retr
 After a fatal tracking error the dashboard displays **STOPPED** for inspection;
 press `q` to exit and return the error status. Exiting, cancellation, and signals
 restore the terminal's normal screen, cursor, and input settings.
+
+### Track Map
+
+Press **`m`** in the Track dashboard (including recorded replay) to toggle an
+interactive Track Map while Track remains the default. Map mode is session-only
+and is not persisted to configuration; pressing **`m`** again restores the full
+Track metrics/trends/events body. The Track header (identity, airline, route
+line/progress, airport names and matched Swedavia block) stays continuous in
+both modes. **`a`** toggles airport names in either mode; **`r`**, **`w`**,
+**`T`**, **`?`**, **`q`**/Ctrl+C and **`Esc`** keep their Track/return meanings.
+Help and theme-picker precedence are preserved: while Help or the picker is
+open, Map navigation keys and **`m`**/`f` do not change the camera or mode, and
+**`Esc`** closes Help first. Help in both modes documents **`m`** and the Track
+Map overview (including **`f`** follow behavior); the Track footer shows
+**`[m] Map`** where space permits, and the Map footer shows **`[m] Track`** plus
+**`[f] Follow`**/**`[f] Following`**/**`[f] Paused`** where space permits.
+
+```text
+ AEROLATCH / TRACK                                                     ● LIVE
+
+ SAS123  A320 · SE-ABC
+ Scandinavian Airlines
+
+ REFERENCE ROUTE
+ CPH ━━━━━●────── ARN ~43%  ·  adsbdb reference
+
+ ⣴     ⢀⡊                     ⡠▲ ARN                MAP STATUS ─────────────────
+ ...Braille map with dashed │  ALTITUDE 8,000 ft
+ reference route, endpoints │  GROUND SPEED 200 kt
+ and current aircraft...    │  REPORTED TRACK 035°
+                            │  Scale 50 nm ├──────┤
+
+ ADSB.fi · https://adsb.fi · fetched 0s ago · poll 30s
+ [m] Track   [←↑↓→] Pan   [+/-] Zoom   [0] Reset   [T] Theme   [?] Help   [q] Quit
+```
+
+- **Map contents:** only the dashed **reference route**, resolved origin and
+  destination endpoints/labels, the current aircraft marker and its **reported**
+  ground-track vector are drawn. Historical/observed flight paths are never
+  drawn and Map mode never populates the observed-flight path layer. Static
+  layers are coastlines and boundaries only; there is no Nearby search-radius
+  ring, coverage ring or reference `⊕` crosshair. Missing route/aircraft data
+  never fabricates geometry: missing/partial endpoints, missing destination
+  coordinates, missing aircraft position, multiple/no unique aircraft, retained
+  observations, stale matched Swedavia fallback, near-antipode exclusions and
+  the neutral 50 nm aircraft-local fallback (not provider coverage) are surfaced
+  in Map status and Help.
+- **Layout:** wide terminals (`>=100×24`) use a roughly 66% Braille map column
+  plus a compact Map status sidebar with complementary fields only (altitude,
+  ground speed, vertical rate, reported-track status, fix/contact, position
+  state, warnings/messages, scale, and a concise `Dashed = reference, not flown
+  path` note); route/identity/airline/airport content stays in the shared header
+  instead of being duplicated. The persistent technical legend (Braille/font
+  requirements, no search ring/crosshair, reported-track details, projection
+  and theme notes) lives in Help rather than the sidebar/strip. Narrower/short
+  layouts use a full-width map with a minimal metrics/status strip where space
+  permits; essential warnings take priority over metrics/scale on tight strips,
+  and unavailable warnings are not duplicated between the map pane and
+  sidebar/strip (with zero-height strips the map placeholder carries the
+  warnings). Below the minimum pane size the Map shows
+  `Map pane too small · resize terminal`. Map mode uses the wider Nearby-style
+  content cap rather than the 78-column Track body cap. Scale wording comes
+  from the Phase 3A scale helper: exact (`Scale 20 nm`) or approximate
+  (`Scale ~50 nm`) with `ScaleHelpText` in Help; short/compact layouts hide it.
+- **Camera:** entering Map mode auto-fits the route/projection; `0` resets the
+  user adjustment (and disables follow). Pan/zoom use the same 10-dot pan step
+  and 1.25 zoom factor as Nearby Map, with safe clamping. Camera state survives
+  Track/Map toggles, ordinary polling, callsign changes and freshness ticks
+  while the effective route/projection signature is unchanged. Route/override
+  or stale-route fallback changes (for example a stale matched Swedavia route
+  falling back to the snapshot route), unavailable→available transitions, and
+  `0` refit; resize refits an untouched camera and preserves/clamps a
+  user-adjusted one.
+- **Follow Aircraft (`f`):** follow is off by default and route overview is
+  unchanged until enabled. In Map mode `f` toggles session-only follow state
+  (preserved across Track/Map `m` toggles): enabling centers immediately on the
+  current aircraft while keeping the current zoom; disabling preserves the
+  current center/zoom and does not auto-restore the route overview. Snapshot
+  updates recenter on the aircraft even when the route/projection signature is
+  unchanged, preserving zoom. Zoom stays available while following (scale is
+  clamped within fit bounds but the aircraft center is not route-extent clamped).
+  Manual panning or `0` disables follow (`0` restores the route overview).
+  Follow pauses automatically without changing the camera when the current
+  aircraft position is missing/invalid/retained/ambiguous/near-antipode or the
+  map is unavailable, and when overall Track state is `STALE`; stale airport
+  route data alone does not pause follow if a valid current position remains and
+  the overall state is not `STALE`. While paused `FOLLOWING PAUSED` is shown and
+  zoom may still be adjusted; a valid position resumes follow automatically,
+  recentering with the preserved zoom. Route/override changes, resize and
+  airport-name header changes preserve follow/zoom and recenter/clamp safely
+  relative to the new projection origin. Map status uses subtle `FOLLOWING` /
+  `FOLLOWING PAUSED` wording without displacing essential warnings.
+- **Theme and NO_COLOR:** Map uses the existing palette semantic tones with no
+  new theme tokens. The reference route uses the semantic accent when color is
+  enabled and remains distinct by its dashed Braille pattern in
+  monochrome/`NO_COLOR`; airport labels keep the semantic accent in regular
+  weight while route markers and current/selected aircraft markers and callsigns
+  remain bold; endpoints and labels sit above geography,
+  coastlines/boundaries/country labels stay subdued, retained aircraft is muted,
+  and the reported track vector is distinct from the reference route.
+  Theme-picker preview/apply and `NO_COLOR` work in Map mode.
+- **Compatibility:** `--photo` is Track-only for display; Map mode hides the
+  photo panel and does not start new photo requests (in-flight results may
+  cache and appear when returning to Track). `r`, `w`, `Esc` return/recording
+  cleanup, replay and resize behavior remain available in Map mode. No
+  recording format, replay schema, CLI flag or web behavior changes.
+- **Local testing:** run `go test ./internal/dashboard -run TrackMap`,
+  `go test -race ./internal/trackmap ./internal/dashboard`, and the foreground
+  PTY smoke suite (`go test -c -o /tmp/aerolatch-cli.test ./internal/cli` then
+  `python3 scripts/tui_smoke.py --binary /tmp/aerolatch-cli.test`). For manual
+  offline use, replay a recorded Track flight with
+  `./aerolatch replay RECORDING.ndjson --tui --speed 10`, then press `m` and
+  exercise pan, zoom, reset, `f` follow/pause, Help, themes and resizing without
+  network access. Deterministic offline Track fixtures can include reference
+  route/override, stale matched Swedavia, retained and missing-aircraft
+  snapshots.
 
 ### Aircraft photo
 

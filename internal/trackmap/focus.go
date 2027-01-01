@@ -121,6 +121,13 @@ func routeStepNM(options BuildOptions) float64 {
 	return DefaultRouteSampleStepNM
 }
 
+func cellAspect(options BuildOptions) float64 {
+	if finiteFloat(options.CellAspect) && options.CellAspect > 0 {
+		return options.CellAspect
+	}
+	return mapview.DefaultCellAspect
+}
+
 func localExtentNM(options BuildOptions) float64 {
 	if finiteFloat(options.LocalExtentNM) && options.LocalExtentNM > 0 {
 		return options.LocalExtentNM
@@ -279,16 +286,18 @@ func computeFocus(route RouteState, aircraft AircraftState, viewport mapview.Vie
 			break
 		}
 	}
+	coincident := len(projected) > 1 && !unique
+	aspect := cellAspect(options)
 	if len(projected) == 1 || !unique {
 		result.neutralLocal = true
 		result.extentNM = localExtentNM(options)
-		result.camera = mapview.FitCamera(viewport, result.extentNM)
+		result.camera = mapview.FitCameraWithCellAspect(viewport, result.extentNM, aspect)
 	} else {
-		fitted := mapview.FitPoints(viewport, projected)
+		fitted := mapview.FitPointsWithCellAspect(viewport, projected, aspect)
 		if !validTrackMapCamera(fitted) {
 			result.neutralLocal = true
 			result.extentNM = localExtentNM(options)
-			result.camera = mapview.FitCamera(viewport, result.extentNM)
+			result.camera = mapview.FitCameraWithCellAspect(viewport, result.extentNM, aspect)
 			result.messages = appendFocusMessage(result.messages, "unable to fit map points; using neutral local extent")
 		} else {
 			result.camera = fitted
@@ -329,7 +338,7 @@ func computeFocus(route RouteState, aircraft AircraftState, viewport mapview.Vie
 		result.messages = appendFocusMessage(result.messages,
 			"only one safe route endpoint available; using neutral "+localNM+" nm local extent")
 	case result.mode == FocusEndpointAircraft:
-		if len(projected) == 1 {
+		if coincident {
 			result.messages = appendFocusMessage(result.messages,
 				"endpoint and aircraft coincide; using neutral local extent")
 		}

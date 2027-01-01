@@ -227,21 +227,31 @@ Phase 3A adds reusable route/overlay primitives without wiring Track UI:
 - `mapview.FitBounds` and `mapview.FitPoints` fit projected bounds/points with
   the existing Braille cell-aspect margin, normalising reversed bounds and
   handling degenerate/invalid inputs deterministically without changing
-  `FitCamera`/coverage behavior.
+  `FitCamera`/coverage behavior. Aspect-aware exported variants
+  (`FitBoundsWithCellAspect`, `FitPointsWithCellAspect`,
+  `FitCameraWithCellAspect`) let callers match `SceneOptions.StaticOptions.CellAspect`
+  while the default functions retain `DefaultCellAspect` output.
 - `SceneOptions.Paths` accepts `PathOverlay` values: `PathReferenceRoute` is a
   dashed reference route (`RoleReferenceRoute`) while `PathObservedFlight` is a
   continuous observed flight path (`RoleObservedFlightPath`). `SceneOptions.Markers`
   accepts `MarkerOverlay` endpoint/origin/destination glyphs and labels
   (`RoleRouteEndpoint`/`RoleRouteLabel`). Paths break on projection antipodes,
-  invalid points and oversized unsampled gaps; overlays remain below aircraft
+  invalid points, oversized unsampled gaps, and segments whose projected
+  separation is disproportionate to their geographic length (for example a
+  ~486 NM chord straddling the projection antipode), preventing misleading
+  cross-map chords; overlays remain below aircraft
   markers/callsigns and above collision-suppressed country labels, and never
   overwrite the `⊕` reference crosshair. These roles are additive; Nearby scenes
   without paths/markers render identically.
 - `mapview.FitScaleBar`/`ScaleBar` provide pure exact/approximate scale wording
   (`Scale 20 nm` vs `Scale ~20 nm`) and help metadata noting AEQD scale is exact
   radially at the projection origin and approximate elsewhere, including when
-  panned or on long-haul tangential distortion. Existing Nearby scale styling is
-  unchanged.
+  panned or on long-haul tangential distortion. `FitScaleBarWithCellAspect` and
+  `FitScaleBarForLayoutWithCellAspect` accept the scene cell aspect for
+  classification while default wrappers preserve existing output. Extreme
+  finite camera scales are formatted safely (scientific notation for very
+  large/small quanta) without int64 overflow, negative wording or `0 nm`.
+  Existing Nearby scale styling is unchanged.
 - Environment-gated preview tests can write deterministic Track Map scenes under
   an external directory for text/ANSI/PNG inspection; no Track UI behavior or
   recording/replay format changes are included in this phase.
@@ -280,6 +290,80 @@ dashboard dependencies and does not change replay formats.
   body height through `BuildOptions.ScaleBodyHeight` (zero/invalid falls back
   to the viewport height).
 
+## Track map view (Phase 3C)
+
+Phase 3C wires the Phase 3B adapter into the Track TUI without changing the
+Nearby Map or replay formats:
+
+- Track remains the default; `m` toggles a session-only Map view in live and
+  replay modes. The shared Track header (identity, airline, route/progress,
+  airport names and matched Swedavia block) remains visible; `a` toggles airport
+  names in both modes. Help and theme-picker precedence are preserved (`Esc`
+  closes help first; `m`/pan/zoom do not act while Help or the picker is open).
+- Track Map calls `trackmap.BuildScene` with
+  `BuildOptions{Stale: state == "STALE", ScaleBodyHeight: bodyHeight}`. Layers
+  remain `LayerCoastlines | LayerBoundaries` only; paths remain
+  `PathReferenceRoute` only (no observed/historical trail); the aircraft marker
+  and reported `Track` vector are never substituted with calculated headings.
+  There is no search-radius/coverage ring or reference crosshair.
+- Map controls match Nearby Map: arrow keys and `h/j/k/l` pan (10-dot step),
+  `+`/`=` and `-`/`_` zoom (1.25 factor), `0` resets the fit, and `m` toggles
+  Track/Map. `f` toggles session-only Follow Aircraft in Map mode (ignored while
+  Help/theme picker is open and inert in Track mode): enabling keeps current
+  zoom and centers on a valid current aircraft; position updates recenter even
+  when the route/projection signature is unchanged; zoom while following
+  preserves follow/aircraft center and clamps scale without route-extent center
+  clamping; panning or `0` disables follow (with `0` restoring route overview)
+  and `f` off preserves current camera/zoom. Follow pauses without resetting the
+  camera when the current position is missing/invalid/retained/ambiguous/near-
+  antipode/map-unavailable or overall Track state is `STALE`; stale airport
+  route data alone does not pause if a valid current position remains and state
+  is not `STALE`. Pause preserves zoom (including zoom changes made while
+  paused) and resumes automatically on a valid position. Route/projection/
+  override changes, resize and airport-name header changes preserve follow/zoom
+  and recenter/clamp relative to the new projection origin. A subtle `FOLLOWING`
+  / `FOLLOWING PAUSED` indicator is shown in Map status/sidebar/strip without
+  displacing essential warnings, with `[f]` Help/footer discoverability.
+  Camera state is preserved across polling/callsign/freshness updates using a
+  stable route/projection signature that excludes volatile fields; effective
+  route/override changes, stale matched-Swedavia fallback, unavailable→available
+  transitions and `0` refit when follow is off. Resize refits an untouched
+  camera and clamps a user-adjusted one. Unavailable scenes and undersized
+  panes show explicit placeholders/messages without fabricated geometry or stale
+  camera metadata.
+- Wide layouts (`>=100×24`) use a ~66% Braille map column plus a compact Map
+  status sidebar with complementary fields only (altitude, ground speed,
+  vertical rate, reported-track status, fix/contact, position/retained state,
+  warnings/messages, scale and a concise `Dashed = reference, not flown path`
+  note); route/identity/airline/route-progress/airport header content is not
+  duplicated. The persistent technical legend (Braille/font requirements, no
+  search ring/crosshair, reported-track details, projection and theme notes)
+  lives in Help. Narrower/short layouts use a full-width map with a minimal
+  metrics/status strip where space permits; essential warnings precede metrics/
+  scale on tight strips. Unavailable warnings appear once (concise map
+  placeholder plus sidebar, or placeholder plus strip, or in the placeholder
+  when the strip height is zero/tiny) and are never repeated across map pane and
+  sidebar/strip. Scale metadata is displayed from `Scene.Scale.Wording`/`Bar`
+  when available (exact vs approximate) and hidden on short/compact layouts;
+  Help includes `ScaleHelpText`. Neutral 50 nm aircraft-local fallback, missing
+  endpoints/coordinates, retained/ambiguous/missing aircraft and near-antipode
+  exclusions are surfaced in Map status and Help.
+- Map role styling is centralized in the dashboard palette:
+  `RoleReferenceRoute` uses the semantic accent color when color is enabled and
+  remains distinguished by dashed Braille in monochrome/`NO_COLOR`;
+  `RoleRouteLabel` uses the semantic accent in regular weight while
+  `RoleRouteEndpoint` keeps accent emphasis and aircraft markers/callsigns remain
+  bold; endpoints and labels sit above geography; `RoleCoastline*`/
+  `RoleBoundary*`/`RoleCountryLabel` stay subdued; aircraft current/selected
+  have the highest emphasis, retained is muted, and `RoleTrackVector` is
+  distinct from the reference route. Help documents color vs NO_COLOR wording
+  and the technical map/legend explanations. Nearby Map role styling/output is
+  unchanged. No new theme tokens were added.
+- `--photo` remains an opt-in Track-mode feature: Map mode hides the photo
+  panel and does not start new photo lookups; in-flight results may cache and
+  appear after returning to Track. `r` recording, `w` live web view, `Esc`
+  return/cleanup, replay and resize behavior remain compatible in Map mode.
+
 ## Terminal rendering requirements
 
 - Static map rendering uses Unicode Braille Patterns (`U+2800`–`U+28FF`) with a
@@ -288,6 +372,8 @@ dashboard dependencies and does not change replay formats.
   not required**; any terminal/font with Braille Patterns coverage works.
 - The map renders Braille only and has no glyph-mode toggle or forced map mode.
   In the nearby TUI the List view remains the default; **m** toggles an opt-in
-  Map view, and List remains available for terminals or users that cannot
-  display Braille. Map coverage text keeps the distinction between the
-  configured search radius and sampled observations explicit.
+  Map view. In the Track TUI the Track view remains the default; **m** toggles
+  the opt-in Track Map view. List/Track remain available for terminals or users
+  that cannot display Braille. Nearby Map coverage text keeps the distinction
+  between the configured search radius and sampled observations explicit;
+  Track Map never draws a search-radius/coverage ring or reference crosshair.
