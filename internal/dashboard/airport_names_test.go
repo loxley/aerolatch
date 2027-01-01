@@ -462,33 +462,49 @@ func TestAirportNamesModesDedupeAndEffectiveAirports(t *testing.T) {
 		s := namedRouteSnapshot(at)
 		s.Destination = &flight.Destination{Airport: flight.Airport{IATA: "ALC", Name: "Alicante Airport"}, Source: "user_override"}
 		m := airportModel(t, s, 120, 32)
+		rp := m.routeState()
+		if rp.destination != "ALC" || rp.destinationAirport.IATA != "ALC" || rp.sourceDetail != "override" {
+			t.Fatalf("route+override routeState = %+v", rp)
+		}
+		if line := strings.TrimSpace(ansi.Strip(m.routeLine(78, rp))); !strings.Contains(line, "VCE") || !strings.Contains(line, "ALC") || !strings.Contains(line, "override") {
+			t.Fatalf("route+override route line = %q", line)
+		}
+		if summary := m.routeSummary(); !strings.Contains(summary, "VCE → ALC") || !strings.Contains(summary, "override") {
+			t.Fatalf("route+override summary = %q", summary)
+		}
 		m = apply(m, airportKey())
-		if got := airportExpandedLines(t, m); strings.Join(got, "|") != "VCE · Venice Marco Polo Airport|ARN · Stockholm-Arlanda Airport|Using destination: ALC · Alicante Airport" {
+		if got := airportExpandedLines(t, m); strings.Join(got, "|") != "VCE · Venice Marco Polo Airport|ALC · Alicante Airport" {
 			t.Fatalf("route+override expanded lines = %q", got)
 		}
 		help := airportHelpReconstruct(m.help(110))
 		for _, want := range []string{
 			"Origin airport: VCE · Venice Marco Polo Airport",
-			"Destination airport: ARN · Stockholm-Arlanda Airport",
-			"Using destination: ALC · Alicante Airport",
+			"Destination airport: ALC · Alicante Airport",
+			"Reference destination airport: ARN · Stockholm-Arlanda Airport",
 		} {
 			if !strings.Contains(help, want) {
 				t.Fatalf("route+override help missing %q:\n%s", want, help)
 			}
 		}
+		if strings.Contains(help, "Using destination:") {
+			t.Fatalf("route+override help retained obsolete using-destination entry:\n%s", help)
+		}
 	})
 
-	t.Run("same code override dedupes and prefers active route name", func(t *testing.T) {
+	t.Run("same code override wins effective destination name and dedupes", func(t *testing.T) {
 		s := namedRouteSnapshot(at)
 		s.Destination = &flight.Destination{Airport: flight.Airport{IATA: "ARN", Name: "Override Arlanda"}, Source: "user_override"}
 		m := airportModel(t, s, 120, 32)
 		m = apply(m, airportKey())
-		if got := airportExpandedLines(t, m); strings.Join(got, "|") != "VCE · Venice Marco Polo Airport|ARN · Stockholm-Arlanda Airport" {
+		if got := airportExpandedLines(t, m); strings.Join(got, "|") != "VCE · Venice Marco Polo Airport|ARN · Override Arlanda" {
 			t.Fatalf("same-code override expanded lines = %q", got)
 		}
 		help := airportHelpReconstruct(m.help(110))
-		if strings.Contains(help, "Override Arlanda") || strings.Contains(help, "Using destination:") {
-			t.Fatalf("same-code override was not deduped/preferred:\n%s", help)
+		if !strings.Contains(help, "Destination airport: ARN · Override Arlanda") || strings.Contains(help, "Using destination:") {
+			t.Fatalf("same-code override help = %s", help)
+		}
+		if strings.Contains(help, "Reference destination airport:") {
+			t.Fatalf("same-code reference destination was not deduped:\n%s", help)
 		}
 		if strings.Count(help, "Destination airport: ARN") != 1 {
 			t.Fatalf("destination airport help not deduped:\n%s", help)
@@ -650,7 +666,7 @@ func TestAirportNamesPresentationHelpAndFooter(t *testing.T) {
 		}
 	})
 
-	t.Run("semantic styles code separator name and override prefix", func(t *testing.T) {
+	t.Run("semantic styles code separator name and effective override destination", func(t *testing.T) {
 		t.Setenv("COLORFGBG", "15;0")
 		p := newPalette()
 		s := namedRouteSnapshot(at)
@@ -660,8 +676,8 @@ func TestAirportNamesPresentationHelpAndFooter(t *testing.T) {
 		m = apply(m, snapshotMsg(s))
 		m.showAirportNames = true
 		lines := m.airportNameLines(viewportWidth(120), m.routeState())
-		if len(lines) != 3 {
-			t.Fatalf("expanded semantic lines = %d, want 3", len(lines))
+		if len(lines) != 2 {
+			t.Fatalf("expanded semantic lines = %d, want 2", len(lines))
 		}
 		routeLine := lines[0]
 		for _, want := range []string{
@@ -673,16 +689,18 @@ func TestAirportNamesPresentationHelpAndFooter(t *testing.T) {
 				t.Fatalf("route airport line missing semantic style %q: %q", ansi.Strip(want), routeLine)
 			}
 		}
-		overrideLine := lines[2]
+		destinationLine := lines[1]
 		for _, want := range []string{
-			p.defaultTone(toneMuted, false).Render("Using destination: "),
 			p.defaultTone(toneNeutral, true).Render("ALC"),
 			p.defaultTone(toneSubtle, false).Render(" · "),
 			p.defaultTone(toneMuted, false).Render("Alicante Airport"),
 		} {
-			if !strings.Contains(overrideLine, want) {
-				t.Fatalf("override line missing semantic style %q: %q", ansi.Strip(want), overrideLine)
+			if !strings.Contains(destinationLine, want) {
+				t.Fatalf("override destination line missing semantic style %q: %q", ansi.Strip(want), destinationLine)
 			}
+		}
+		if strings.Contains(destinationLine, "Using destination:") {
+			t.Fatalf("override destination line retained obsolete prefix: %q", ansi.Strip(destinationLine))
 		}
 	})
 

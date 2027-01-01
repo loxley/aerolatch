@@ -162,6 +162,50 @@ func TestSampleGreatCircleRouteDegenerateInvalidAndAntipodal(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		name string
+		step float64
+	}{
+		{"smallest nonzero step", math.SmallestNonzeroFloat64},
+		{"underflowing tiny step", 1e-300},
+		{"very small step", 1e-20},
+		{"infinity step", math.Inf(1)},
+		{"negative infinity step", math.Inf(-1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if points, ok := SampleGreatCircleRoute(0, 0, 0, 179, tc.step); ok {
+				t.Fatalf("unsafe tiny step accepted as %d points", len(points))
+			}
+		})
+	}
+
+	t.Run("max sample boundary", func(t *testing.T) {
+		distance := DistanceNM(0, 0, 0, 90)
+		maxSteps := float64(MaxRouteSamples - 1)
+		allowedStep := distance / maxSteps * (1 + 1e-9)
+		points, ok := SampleGreatCircleRoute(0, 0, 0, 90, allowedStep)
+		if !ok || len(points) != MaxRouteSamples {
+			t.Fatalf("allowed boundary sample = %d, %v; want %d, true", len(points), ok, MaxRouteSamples)
+		}
+		if points[0] != (RoutePoint{Lat: 0, Lon: 0}) || points[len(points)-1] != (RoutePoint{Lat: 0, Lon: 90}) {
+			t.Fatalf("boundary endpoints changed: first=%+v last=%+v", points[0], points[len(points)-1])
+		}
+		rejectedStep := distance / maxSteps * (1 - 1e-9)
+		if points, ok := SampleGreatCircleRoute(0, 0, 0, 90, rejectedStep); ok {
+			t.Fatalf("over-bound sample accepted as %d points", len(points))
+		}
+	})
+
+	t.Run("huge step stays a single valid segment", func(t *testing.T) {
+		points, ok := SampleGreatCircleRoute(0, 0, 0, 90, 1e300)
+		if !ok || len(points) != 2 {
+			t.Fatalf("huge step route = %d, %v; want 2, true", len(points), ok)
+		}
+		if points[0] != (RoutePoint{Lat: 0, Lon: 0}) || points[1] != (RoutePoint{Lat: 0, Lon: 90}) {
+			t.Fatalf("huge step endpoints changed: %+v", points)
+		}
+	})
+
 	if _, ok := SampleGreatCircleRoute(0, 0, 0, 180, 25); ok {
 		t.Fatal("exact antipodal route accepted")
 	}

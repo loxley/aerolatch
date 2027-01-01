@@ -417,13 +417,7 @@ func (m model) state() string {
 }
 
 func (m model) aircraft() (*flight.Aircraft, bool) {
-	if len(m.snapshot.Aircraft) == 1 {
-		return &m.snapshot.Aircraft[0], false
-	}
-	if len(m.snapshot.Aircraft) == 0 && len(m.snapshot.LastObserved) == 1 {
-		return &m.snapshot.LastObserved[0], true
-	}
-	return nil, false
+	return m.snapshot.UniqueAircraft()
 }
 
 func human(value string) string {

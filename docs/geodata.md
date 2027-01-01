@@ -219,9 +219,11 @@ Phase 3A adds reusable route/overlay primitives without wiring Track UI:
 
 - `geo.SampleGreatCircleRoute` samples shortest great-circle arcs with bounded
   distance steps and exact endpoints, including antimeridian and high-latitude
-  routes; antipodal/ambiguous, invalid and absurdly fine requests are rejected.
-  `geo.GreatCircleMidpoint` provides the spherical route focus for long-haul
-  framing and prefers the same antipodal guards.
+  routes; antipodal/ambiguous, invalid and absurdly fine requests are rejected,
+  including underflowing/very small step values that would exceed the sample
+  bound before integer conversion. `geo.GreatCircleMidpoint` provides the
+  spherical route focus for long-haul framing and prefers the same antipodal
+  guards.
 - `mapview.FitBounds` and `mapview.FitPoints` fit projected bounds/points with
   the existing Braille cell-aspect margin, normalising reversed bounds and
   handling degenerate/invalid inputs deterministically without changing
@@ -243,6 +245,40 @@ Phase 3A adds reusable route/overlay primitives without wiring Track UI:
 - Environment-gated preview tests can write deterministic Track Map scenes under
   an external directory for text/ANSI/PNG inspection; no Track UI behavior or
   recording/replay format changes are included in this phase.
+
+## Track map scene adapter (Phase 3B)
+
+Phase 3B adds the pure `internal/trackmap` adapter that maps an unchanged
+`flight.Snapshot` plus viewport/camera/options into `mapview.SceneOptions` and
+metadata for the future Track Map view. It has no terminal, theme, network, or
+dashboard dependencies and does not change replay formats.
+
+- Route resolution is shared with Track presentation through
+  `flight.ResolveEffectiveRoute`: active matched Swedavia scheduled flights
+  supply the airport route when fresh, otherwise the snapshot route supplies
+  origin/destination, destination-only snapshots use the destination, and
+  explicit user destination overrides always win for the effective destination
+  while retaining reference destination metadata. Missing coordinates stay
+  explicitly unavailable instead of fabricating geometry, and route source
+  metadata stays empty when no effective route exists. Callers supply overall
+  freshness through `BuildOptions.Stale`; stale matched Swedavia data is
+  ignored with an explicit metadata message.
+- Focus uses AEQD route-midpoint framing (`geo.GreatCircleMidpoint` and
+  `mapview.FitPoints`), fits both endpoints and aircraft where safe, and
+  excludes near-antipode points from framing and overlays with metadata
+  messages. With no route endpoints and a valid aircraft position it centers on
+  the aircraft with a neutral 50 nm local extent; with neither it returns
+  explicit unavailable metadata.
+- Aircraft mapping reuses the authoritative unique-aircraft and retained
+  `LastObserved` semantics. Reported `Track` values alone may draw the track
+  vector; calculated headings are never substituted.
+- Static layers are always `LayerCoastlines | LayerBoundaries` (no coverage
+  ring or reference crosshair); paths contain only `PathReferenceRoute` (no
+  observed or historical trail). Scale metadata uses the Phase 3A
+  `FitScaleBarForLayout`/`ScaleHelpText` exact/approximate wording, including
+  width and body-height visibility; callers can pass an explicit map layout
+  body height through `BuildOptions.ScaleBodyHeight` (zero/invalid falls back
+  to the viewport height).
 
 ## Terminal rendering requirements
 
