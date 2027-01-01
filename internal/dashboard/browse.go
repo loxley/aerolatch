@@ -366,12 +366,11 @@ func (m browserModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.detail.returnToNearby {
 			m.closeDetailWeb()
 			m.detachDetailPhoto()
-			selected := m.nearby.selected
-			width, height := m.nearby.width, m.nearby.height
-			disabled := m.nearby.detailDisabled
+			previous := m.nearby
 			m.nearby = newNearbyWithThemeState(m.initial, m.interval, m.detail.themeState, m.detail.styles)
-			m.nearby.selected, m.nearby.width, m.nearby.height = selected, width, height
-			m.nearby.detailDisabled = disabled
+			m.nearby.selected, m.nearby.width, m.nearby.height = previous.selected, previous.width, previous.height
+			m.nearby.detailDisabled = previous.detailDisabled
+			m.nearby.copyMapStateFrom(previous)
 			m.detailMode = false
 			m.generation++
 			return m, m.transition(browserRequest{generation: m.generation})

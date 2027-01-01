@@ -148,15 +148,20 @@ controls remain available, with narrow fallbacks when full URLs do not fit.
 Attribution and keyboard footer rows are anchored at the bottom, with body rows
 padded or truncated above them. Footer and help controls use bracketed Title
 Case key hints with three-space separators and width-prioritized fallbacks.
-Normal footer is
-`[↑↓] Select   [Enter] Track   [T] Theme   [?] Help   [q] Quit`, and help
-footer is `[? / Esc] Close Help   [q] Quit`. Where space permits, replay footer
-is `[↑↓] Select   [Enter] Unavailable   [T] Theme   [?] Help   [q] Quit`, with
-`[Enter] Unavailable` in the subtle unavailable tone; at 60 columns the
+Normal List footer is
+`[↑↓] Select   [Enter] Track   [T] Theme   [m] Map   [?] Help   [q] Quit`; at
+60 columns it is `[↑↓] Select   [T] Theme   [m] Map   [?] Help   [q] Quit`, and
+at 38×14 `[↑↓] Select   [?] Help   [q] Quit`. Map footer is
+`[m] List   [←↑↓→] Pan   [+/-] Zoom   [0] Reset   [Tab] Aircraft   [Enter] Track   [T] Theme   [?] Help   [q] Quit`
+where width permits; at 60 columns it is
+`[m] List   [←↑↓→] Pan   [+/-] Zoom   [?] Help   [q] Quit`, and at 38×14
+`[m] List   [?] Help   [q] Quit`. Help footer is
+`[? / Esc] Close Help   [q] Quit`. Where space permits, replay footer is
+`[↑↓] Select   [Enter] Unavailable   [T] Theme   [m] Map   [?] Help   [q] Quit`,
+with `[Enter] Unavailable` in the subtle unavailable tone; at 60 columns the
 unavailable action falls back to subtle `Replay` metadata
 (`[↑↓] Select   [T] Theme   [?] Help   [q] Quit   Replay`), and at 38×14 to
-`[↑↓] Replay   [?] Help   [q] Quit`. At 38×14, normal mode retains
-`[↑↓] Select   [?] Help   [q] Quit`, and help retains arrow/j/k and Ctrl+C
+`[↑↓] Replay   [?] Help   [q] Quit`. Help retains arrow/j/k and Ctrl+C
 aliases plus `Enter unavailable in replay` guidance.
 
 - **↑↓ / j k:** select an aircraft; **Page Up/Down**, **Home/End:** navigate rows.
@@ -168,6 +173,66 @@ aliases plus `Enter unavailable in replay` guidance.
   first.
 - **? / Esc:** open/close nearby help.
 - **q / Ctrl+C:** quit from either screen and restore the terminal.
+
+### Map view
+
+List remains the default nearby view. Press **m** to toggle between List and
+Map; the map footer starts with `[m] List` so the return action is always
+visible. The toggle is ignored while help or the theme picker is open. The map
+shows the same fixed search radius (`Map · <radius> nm search radius`) and
+explicitly states `outside search radius not sampled`: panning and zooming only
+change the viewport and never add observations or issue provider/detail
+requests. Coverage wording such as `observations may be incomplete` is kept in
+help where space permits. Map actions do not recompute dashboard freshness,
+distance, or bearing; the map uses each row's existing nearby fields, reported
+ground `track` only (never a calculated-heading fallback), and the shared
+selection/row order.
+
+The map reference marker **⊕** is the configured search-centre crosshair, not
+your position. The map itself shows no reference-location name text at any
+viewport size; the existing location name, coordinates, and city/coordinate
+disclaimer remain in the Nearby header lines above the map. Country labels come
+from the embedded Natural Earth public-domain dataset and avoid aircraft where
+possible.
+Braille marker precedence is selected **◉**, retained/non-current **○**,
+on-ground **■**, current **●**; callsigns suppress on collision but markers
+remain, and selected/retained/ground states are distinguishable without colour.
+Retained, error, stopped, and unavailable rows are never selectable; only fresh
+current rows can open detail with Enter under the same predicate as List. The
+map renders Unicode Braille Patterns `U+2800`–`U+28FF`; **Nerd Fonts are not
+required**, and no glyph-mode toggle or forced map mode is added — List remains
+available for terminals or users that cannot display Braille.
+
+A compact distance scale line (`Scale <nm> nm ├────┤`) appears in the map
+column/body where usable space permits: at 120×32, 80×24, and 60×18, and hidden
+on compact 38×14 to preserve map space. It reflects the current effective map
+camera zoom (nautical miles per horizontal Braille dot; one Braille cell is two
+dots) using a deterministic nice nautical-mile quantum and proportional bar
+length, and recomputes on zoom, reset, and resize. The `Scale` label is
+deliberately distinct from the fixed provider search radius (`Map · <radius> nm
+search radius` / outside-radius wording): zooming the scale does not change the
+provider query, coverage, or data.
+
+Wide terminals split the map beside the existing selected-aircraft detail
+preview and metric cards. Medium and compact terminals show a full-width map
+with a one-line selected-aircraft strip; if the map pane is too small, an
+explicit placeholder is shown while the footer stays anchored. Map mode and the
+map camera survive List/Map toggles and List/Map/detail returns. A resize refits
+an untouched camera and clamps a user-adjusted one; changing the reference
+point or radius resets the camera to fit. Map controls:
+
+- **←↑↓→ / h j k l:** pan the map.
+- **+ / =**, **- / _:** zoom in / out; **0:** reset to fit the search area.
+- **Tab / Shift+Tab:** cycle aircraft in shared List row order.
+- **Enter:** open the existing detail dashboard when available (unavailable in
+  replay, matching List).
+- **T:** theme picker; **? / Esc:** open/close map help; **q / Ctrl+C:** quit.
+
+There is no **g** toggle. Map help documents controls, aircraft priority,
+callsign suppression, country/Natural Earth credit, Braille/Unicode font
+requirements, search radius versus observation coverage, that the scale bar
+reflects current zoom while the search radius stays fixed, and that `⊕` is the
+configured search-centre crosshair, not the user's physical position.
 
 Selection follows the hex, not the row number, as distance sorting changes. When
 the selected aircraft disappears or expires, Enter cannot silently follow another

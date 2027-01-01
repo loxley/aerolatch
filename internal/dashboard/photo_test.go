@@ -1099,6 +1099,50 @@ func TestNearbyPhotoDetailTransitionAttributionHelpAndReturn(t *testing.T) {
 	}
 }
 
+func TestNearbyPhotoMapReturnDetachesPhotoAndPreservesMapState(t *testing.T) {
+	loader := &fakePhotoLoader{}
+	m := newNearbyPhotoBrowser(t, loader, 120, 32)
+	m, _ = updatePhotoBrowser(t, m, tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
+	m, _ = updatePhotoBrowser(t, m, tea.KeyPressMsg{Code: 'm', Text: "m"})
+	if !m.nearby.mapMode {
+		t.Fatal("m did not enter Map mode")
+	}
+	m, _ = updatePhotoBrowser(t, m, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	if !m.nearby.mapCameraUser {
+		t.Fatal("map pan did not mark user camera")
+	}
+	previousCamera := m.nearby.mapCamera
+	previousWidth, previousHeight := m.nearby.width, m.nearby.height
+	previousSelected := m.nearby.selected
+	m, cmd := enterNearbyPhotoDetail(t, m, previousSelected)
+	if !m.detailMode || !m.detail.photoEnabled || cmd == nil {
+		t.Fatalf("Map detail/photo setup = mode:%v enabled:%v cmd:%v", m.detailMode, m.detail.photoEnabled, cmd != nil)
+	}
+	detailCtx := m.detail.photoContext
+	if detailCtx == nil {
+		t.Fatal("detail photo context missing")
+	}
+	m, _ = updatePhotoBrowser(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.detailMode {
+		t.Fatal("Esc did not return to Map")
+	}
+	if detailCtx.Err() != context.Canceled || m.detail.photoEnabled || m.detail.photoContext != nil ||
+		m.detail.photoLoader != nil || m.detail.photoStore != nil || m.detail.photoSession != 0 {
+		t.Fatalf("return did not detach photo state: ctx=%v enabled=%v loader=%v store=%v session=%d",
+			detailCtx.Err(), m.detail.photoEnabled, m.detail.photoLoader, m.detail.photoStore, m.detail.photoSession)
+	}
+	if !m.nearby.mapMode || m.nearby.mapCamera != previousCamera || !m.nearby.mapCameraUser {
+		t.Fatalf("return lost map state: mode=%v camera=%+v user=%v want=%+v",
+			m.nearby.mapMode, m.nearby.mapCamera, m.nearby.mapCameraUser, previousCamera)
+	}
+	if m.nearby.selected != previousSelected || m.nearby.width != previousWidth || m.nearby.height != previousHeight {
+		t.Fatalf("return lost nearby selection/size: selected=%q size=%dx%d", m.nearby.selected, m.nearby.width, m.nearby.height)
+	}
+	if view := m.View(); len(view.Images) != 0 || strings.Contains(ansi.Strip(view.Content), "Photo:") {
+		t.Fatal("returned Map rendered detail photo state")
+	}
+}
+
 func TestNearbyPhotoSupportLearnedDuringDetail(t *testing.T) {
 	loader := &fakePhotoLoader{}
 	m := newNearbyPhotoBrowser(t, loader, 120, 32)
