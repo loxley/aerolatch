@@ -17,6 +17,16 @@ key.
 
 ![Aerolatch nearby-aircraft dashboard showing aircraft sorted by distance](aerolatch-nearby-tui.png)
 
+| Track Map view (`m`) — regional | Track Map view (`m`) — transatlantic |
+| --- | --- |
+| ![Aerolatch Track Map showing a regional reference route, coastline, and aircraft position](aerolatch-track-map.png) | ![Aerolatch Track Map showing a transatlantic JFK to LHR reference route and aircraft position](aerolatch-track-map-long-haul.png) |
+
+| Nearby Map view (`m`) — Malmö, 50 nm | Nearby Map view (`m`) — Europe, 150 nm |
+| --- | --- |
+| ![Aerolatch nearby-aircraft map for Malmö at 50 nm with selected-aircraft detail](aerolatch-nearby-map.png) | ![Aerolatch nearby-aircraft map for Europe at 150 nm with selected-aircraft detail](aerolatch-nearby-map-europe.png) |
+
+*Screenshots use demonstration and replay data.*
+
 ## Download
 
 Download a prebuilt archive from [GitHub Releases](https://github.com/loxley/aerolatch/releases).
