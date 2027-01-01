@@ -2006,3 +2006,126 @@ func TestTrackMapRecordedReplaySnapshotsUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackMapWarningStatusSpansPreserveWordTones(t *testing.T) {
+	messages := []string{
+		"route unavailable: no route endpoints",
+		"no route endpoints available; using neutral 50 nm local extent around aircraft",
+	}
+	for _, status := range []string{"FOLLOWING", "FOLLOWING PAUSED"} {
+		for _, width := range []int{36, 58, 78} {
+			lines := trackMapWarningStatusSpans(width, messages, status)
+			if len(lines) == 0 {
+				t.Fatalf("status %q width %d produced no spans", status, width)
+			}
+			var texts []string
+			following, paused := false, false
+			for _, line := range lines {
+				var lineText strings.Builder
+				for _, span := range line {
+					if ansiWidth(span.text) > width {
+						t.Fatalf("status %q width %d span too wide: %q", status, width, span.text)
+					}
+					lineText.WriteString(span.text)
+					switch {
+					case strings.Contains(span.text, "FOLLOWING"):
+						following = true
+						if span.tone != toneSubtle {
+							t.Fatalf("status %q width %d FOLLOWING tone = %v, want subtle: %+v", status, width, span.tone, span)
+						}
+					case strings.Contains(span.text, "PAUSED"):
+						paused = true
+						if span.tone != toneSubtle {
+							t.Fatalf("status %q width %d PAUSED tone = %v, want subtle: %+v", status, width, span.tone, span)
+						}
+					case strings.Contains(span.text, "route") || strings.Contains(span.text, "aircraft"):
+						if span.tone != toneWarn {
+							t.Fatalf("status %q width %d warning span tone = %v, want warn: %+v", status, width, span.tone, span)
+						}
+					}
+				}
+				if got := ansiWidth(lineText.String()); got > width {
+					t.Fatalf("status %q width %d line width = %d: %q", status, width, got, lineText.String())
+				}
+				texts = append(texts, lineText.String())
+			}
+			if !following || (strings.Contains(status, "PAUSED") && !paused) {
+				t.Fatalf("status %q width %d missing status spans: following=%v paused=%v lines=%q", status, width, following, paused, texts)
+			}
+			want := strings.Join(strings.Fields(strings.Join(messages, "; ")+"; "+status), " ")
+			got := strings.Join(strings.Fields(strings.Join(texts, " ")), " ")
+			if got != want {
+				t.Fatalf("status %q width %d text = %q, want %q", status, width, got, want)
+			}
+		}
+	}
+	only := trackMapWarningStatusSpans(36, nil, "FOLLOWING PAUSED")
+	if len(only) == 0 {
+		t.Fatal("status-only spans empty")
+	}
+	for _, line := range only {
+		for _, span := range line {
+			if span.tone != toneSubtle {
+				t.Fatalf("status-only span tone = %v, want subtle: %+v", span.tone, span)
+			}
+		}
+	}
+}
+
+func TestTrackMapStripAndOverlayWarningFollowSuffixStyling(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLORTERM", "truecolor")
+	t.Setenv("TTY_FORCE", "1")
+	t.Setenv("CLICOLOR_FORCE", "1")
+	t.Setenv("CLICOLOR", "")
+	at := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	snapshot := trackMapRegionalSnapshot(at)
+	snapshot.Route, snapshot.Destination = nil, nil
+	p := newPaletteFor(Theme{id: "nord"})
+	build := func(width, height int) model {
+		m := newModelWithPalette(snapshot, 30*time.Second, p)
+		m = apply(m, tea.WindowSizeMsg{Width: width, Height: height})
+		m = apply(m, snapshotMsg(snapshot))
+		m = apply(m, trackMapKey("m"))
+		return apply(m, trackMapKey("f"))
+	}
+	checkStyledLine := func(label string, lines []string, status string) {
+		t.Helper()
+		matched := false
+		for _, raw := range lines {
+			plain := ansi.Strip(raw)
+			if !strings.Contains(plain, status) {
+				continue
+			}
+			matched = true
+			if !strings.Contains(plain, "aircraft;") && !strings.Contains(plain, "route") {
+				t.Fatalf("%s line %q did not include warning text with status", label, plain)
+			}
+			if !strings.Contains(raw, sgrColor("38", p.tokens.warn)) {
+				t.Fatalf("%s line lost warning tone: %q", label, raw)
+			}
+			if !strings.Contains(raw, sgrColor("38", p.tokens.subtle)) {
+				t.Fatalf("%s line rendered status without subtle tone: %q", label, raw)
+			}
+			break
+		}
+		if !matched {
+			t.Fatalf("%s lines missing status line %q:\n%q", label, status, lines)
+		}
+	}
+
+	active := build(60, 18)
+	layout, scene, _ := trackMapSceneForTest(t, active)
+	strip := active.trackMapStripLines(layout.bodyWidth, layout.stripHeight, scene)
+	checkStyledLine("compact active strip", strip, "FOLLOWING")
+
+	paused := apply(active, tickMsg(at.Add(100*time.Second)))
+	layout, scene, _ = trackMapSceneForTest(t, paused)
+	strip = paused.trackMapStripLines(layout.bodyWidth, layout.stripHeight, scene)
+	checkStyledLine("compact paused strip", strip, "FOLLOWING PAUSED")
+
+	overlay := build(38, 12)
+	layout, scene, _ = trackMapSceneForTest(t, overlay)
+	mapLines := overlay.trackMapColumnLines(layout, scene)
+	checkStyledLine("zero-strip active overlay", mapLines, "FOLLOWING")
+}

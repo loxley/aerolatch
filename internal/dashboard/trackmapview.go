@@ -463,6 +463,71 @@ func trackMapCombinedMessageLines(width int, messages []string) []string {
 	return trackMapWrapText(strings.Join(messages, "; "), width)
 }
 
+type trackMapStyledWord struct {
+	text string
+	tone componentTone
+}
+
+// trackMapWarningStatusWords assigns warning tone to message words and subtle
+// tone to the follow status words (including multi-word FOLLOWING PAUSED),
+// keeping the same semicolon-joined text and word wrapping as the combined
+// warning block.
+func trackMapWarningStatusWords(messages []string, status string) []trackMapStyledWord {
+	words := make([]trackMapStyledWord, 0, len(messages)*4+4)
+	for i, message := range messages {
+		fields := strings.Fields(clean(message))
+		for j, field := range fields {
+			text := field
+			if (i < len(messages)-1 || status != "") && j == len(fields)-1 {
+				text += ";"
+			}
+			words = append(words, trackMapStyledWord{text: text, tone: toneWarn})
+		}
+	}
+	for _, field := range strings.Fields(clean(status)) {
+		words = append(words, trackMapStyledWord{text: field, tone: toneSubtle})
+	}
+	return words
+}
+
+func trackMapWrapStyledWords(width int, words []trackMapStyledWord) [][]inlineSpan {
+	if width <= 0 || len(words) == 0 {
+		return nil
+	}
+	lines := make([][]inlineSpan, 0, 1)
+	current := make([]inlineSpan, 0, 8)
+	used := 0
+	for _, word := range words {
+		text := word.text
+		if text == "" {
+			continue
+		}
+		if ansiWidth(text) > width {
+			text = ansiTruncate(text, width)
+		}
+		wordWidth := ansiWidth(text)
+		if len(current) > 0 && used+1+wordWidth > width {
+			lines = append(lines, current)
+			current = make([]inlineSpan, 0, 8)
+			used = 0
+		}
+		if len(current) > 0 {
+			current[len(current)-1].text += " "
+			used++
+		}
+		current = append(current, inlineSpan{text: text, tone: word.tone})
+		used += wordWidth
+	}
+	if len(current) > 0 {
+		lines = append(lines, current)
+	}
+	return lines
+}
+
+func trackMapWarningStatusSpans(width int, messages []string, status string) [][]inlineSpan {
+	return trackMapWrapStyledWords(width, trackMapWarningStatusWords(messages, status))
+}
+
 func trackMapReportedTrack(aircraft *flight.Aircraft) string {
 	if aircraft == nil || aircraft.Track == nil {
 		return "unavailable"
@@ -610,16 +675,8 @@ func (m model) trackMapStripLines(width, stripHeight int, scene trackmap.Scene) 
 	warningLines := trackMapCombinedMessageLines(width, scene.Messages)
 	status := m.trackMapFollowStatus()
 	if status != "" && len(warningLines) > 0 && len(warningLines)+1 > stripHeight {
-		combined := strings.Join(scene.Messages, "; ") + "; " + status
-		for i, line := range trackMapWrapText(combined, width) {
-			if i == len(warningLines) && strings.HasSuffix(line, status) {
-				prefix := strings.TrimSuffix(line, status)
-				add(renderInlineSpans(m.styles, width,
-					inlineSpan{text: prefix, tone: toneWarn},
-					inlineSpan{text: status, tone: toneSubtle}))
-				continue
-			}
-			add(renderInlineSpans(m.styles, width, inlineSpan{text: line, tone: toneWarn}))
+		for _, spans := range trackMapWarningStatusSpans(width, scene.Messages, status) {
+			add(renderInlineSpans(m.styles, width, spans...))
 		}
 	} else {
 		for _, line := range warningLines {
@@ -698,32 +755,18 @@ func (m model) trackMapOverlayWarnings(lines []string, width int, scene trackmap
 	if maxRows <= 0 {
 		return lines
 	}
-	type overlayLine struct {
-		prefix string
-		suffix string
-		tone   componentTone
-	}
-	overlays := make([]overlayLine, 0, len(scene.Messages)+1)
-	if len(scene.Messages) > 0 {
-		if status != "" {
-			// Pack the follow indicator into the warning block so tight
-			// zero-strip layouts never lose warnings or duplicate status.
-			combined := strings.Join(scene.Messages, "; ") + "; " + status
-			wrapped := trackMapWrapText(combined, width)
-			for i, line := range wrapped {
-				if i == len(wrapped)-1 && strings.HasSuffix(line, status) {
-					overlays = append(overlays, overlayLine{prefix: strings.TrimSuffix(line, status), suffix: status, tone: toneWarn})
-				} else {
-					overlays = append(overlays, overlayLine{prefix: line, tone: toneWarn})
-				}
-			}
-		} else {
-			for _, warning := range trackMapCombinedMessageLines(width, scene.Messages) {
-				overlays = append(overlays, overlayLine{prefix: warning, tone: toneWarn})
-			}
+	var overlays [][]inlineSpan
+	switch {
+	case len(scene.Messages) > 0 && status != "":
+		// Pack the follow indicator into the warning block so tight
+		// zero-strip layouts never lose warnings or duplicate status.
+		overlays = trackMapWarningStatusSpans(width, scene.Messages, status)
+	case len(scene.Messages) > 0:
+		for _, warning := range trackMapCombinedMessageLines(width, scene.Messages) {
+			overlays = append(overlays, []inlineSpan{{text: warning, tone: toneWarn}})
 		}
-	} else if status != "" {
-		overlays = append(overlays, overlayLine{prefix: status, tone: toneSubtle})
+	default:
+		overlays = trackMapWarningStatusSpans(width, nil, status)
 	}
 	if len(overlays) == 0 {
 		return lines
@@ -733,14 +776,8 @@ func (m model) trackMapOverlayWarnings(lines []string, width int, scene trackmap
 	}
 	out := append([]string(nil), lines...)
 	start := len(out) - len(overlays)
-	for i, item := range overlays {
-		if item.suffix != "" {
-			out[start+i] = renderInlineSpans(m.styles, width,
-				inlineSpan{text: item.prefix, tone: item.tone},
-				inlineSpan{text: item.suffix, tone: toneSubtle})
-			continue
-		}
-		out[start+i] = renderInlineSpans(m.styles, width, inlineSpan{text: item.prefix, tone: item.tone})
+	for i, spans := range overlays {
+		out[start+i] = renderInlineSpans(m.styles, width, spans...)
 	}
 	return out
 }

@@ -306,6 +306,29 @@ class Terminal:
                 f"Missing {token!r}: raw={bytes(self.output)!r} screen={screen_now!r}"
             )
 
+    def mark(self):
+        self.pump()
+        return (len(self.output), self.screen.text())
+
+    def wait_after(self, token, mark, forbidden=None, timeout=4):
+        needle = token.decode()
+        forbidden_needle = forbidden.decode() if forbidden is not None else None
+        output_offset, previous_screen = mark
+        deadline = time.monotonic() + timeout
+        while True:
+            self.pump()
+            screen_now = self.screen.text()
+            fresh_output = bytes(self.output[output_offset:])
+            screen_allowed = forbidden_needle is None or forbidden_needle not in screen_now
+            fresh_ok = token in fresh_output and screen_allowed
+            screen_ok = needle in screen_now and screen_now != previous_screen and screen_allowed
+            if fresh_ok or screen_ok:
+                return
+            assert self.status is None and time.monotonic() < deadline, (
+                f"Missing fresh {token!r} after output offset {output_offset} "
+                f"(forbidden={forbidden!r}): raw={fresh_output!r} screen={screen_now!r}"
+            )
+
     def wait_absent(self, token, start=0):
         needle = token.decode()
         deadline = time.monotonic() + 4
@@ -748,11 +771,29 @@ def track_map_follow_replay_scenario(binary, name, extra_env=None, expect_no_col
         start = terminal.send(b"f")
         terminal.wait(b"FOLLOWING", start)
         terminal.wait(b"[f] Following", start)
-        # Fixture snapshots 2-3 temporarily remove the aircraft position, then resume.
-        terminal.wait(b"FOLLOWING PAUSED")
-        terminal.wait(b"[f] Paused")
-        terminal.wait(b"[f] Following")
-        terminal.wait(b"FOLLOWING")
+        active_mark = terminal.mark()
+        assert "[f] Following" in active_mark[1], "active follow footer missing before pause"
+        # Fixture snapshots 2-3 temporarily remove the aircraft position, then
+        # resume. Observe both paused tokens as fresh output after active follow.
+        terminal.wait_after(b"FOLLOWING PAUSED", active_mark)
+        terminal.wait_after(b"[f] Paused", active_mark)
+        paused_mark = terminal.mark()
+        assert "[f] Following" in active_mark[1], "resume token missing from earlier active screen"
+        assert "[f] Following" not in paused_mark[1], "paused screen still showed active follow footer"
+        assert "[f] Paused" in paused_mark[1], "paused screen missing paused follow footer"
+        assert "FOLLOWING" in paused_mark[1], "paused screen missing FOLLOWING substring check"
+        assert b"[f] Following" not in terminal.output[paused_mark[0]:], "stale token present after paused mark"
+        # Resume waits require output produced after paused_mark (or a fresh
+        # screen transition from the paused screen); earlier active output and
+        # the paused FOLLOWING substring must not satisfy them.
+        terminal.wait_after(b"FOLLOWING", paused_mark, forbidden=b"FOLLOWING PAUSED")
+        resumed_mark = terminal.mark()
+        assert resumed_mark[0] > paused_mark[0], "resume wait matched without fresh output"
+        assert "FOLLOWING PAUSED" not in resumed_mark[1], "paused state persisted on resumed screen"
+        terminal.wait_after(b"[f] Following", paused_mark, forbidden=b"FOLLOWING PAUSED")
+        resumed_mark = terminal.mark()
+        assert resumed_mark[0] > paused_mark[0], "resume footer matched without fresh output"
+        assert "[f] Following" in resumed_mark[1] and "FOLLOWING PAUSED" not in resumed_mark[1]
         start = terminal.send(b"+")
         terminal.wait(b"MAP STATUS", start)
         start = terminal.send(b"?")
