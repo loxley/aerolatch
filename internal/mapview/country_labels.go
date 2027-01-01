@@ -13,6 +13,8 @@ import (
 const (
 	maxCountryLabelCandidates = 128
 	countryLabelMargin        = 1
+	countryLabelEarthRadiusNM = 3440.065
+	countryLabelCullMarginNM  = 1e-6
 )
 
 type countryLabelCandidate struct {
@@ -165,9 +167,10 @@ func projectToCell(ring geodata.CountryRing, index int, opts StaticOptions, metr
 	return projectedCellPoint{x: gx / float64(brailleDotsX), y: gy / float64(brailleDotsY)}, true
 }
 
-func countryVisibleMask(country geodata.Country, opts StaticOptions, metrics rasterMetrics) ([]bool, bool) {
+func countryVisibleMask(country geodata.Country, opts StaticOptions, metrics rasterMetrics, viewportRadiusNM float64) ([]bool, bool) {
 	width, height := opts.Viewport.Width, opts.Viewport.Height
-	mask := make([]bool, width*height)
+	var mask []bool
+	var points []projectedCellPoint
 	hasGeometry := false
 	for pi := 0; pi < country.PolygonCount(); pi++ {
 		polygon, ok := country.Polygon(pi)
@@ -179,7 +182,14 @@ func countryVisibleMask(country geodata.Country, opts StaticOptions, metrics ras
 			if !ok || ring.Len() < 4 {
 				return nil, false
 			}
-			points := make([]projectedCellPoint, ring.Len())
+			if ringOutsideViewportCap(ring, opts, viewportRadiusNM) {
+				continue
+			}
+			if cap(points) < ring.Len() {
+				points = make([]projectedCellPoint, ring.Len())
+			} else {
+				points = points[:ring.Len()]
+			}
 			for i := 0; i < ring.Len(); i++ {
 				point, ok := projectToCell(ring, i, opts, metrics)
 				if !ok {
@@ -187,11 +197,14 @@ func countryVisibleMask(country geodata.Country, opts StaticOptions, metrics ras
 				}
 				points[i] = point
 			}
+			if mask == nil {
+				mask = make([]bool, width*height)
+			}
 			rasterizeCountryRingMask(mask, width, height, points)
 			hasGeometry = true
 		}
 	}
-	if !hasGeometry {
+	if !hasGeometry || mask == nil {
 		return nil, false
 	}
 	return mask, true
@@ -374,6 +387,7 @@ func buildCountryLabelPlan(countries *geodata.CountryDataset, opts StaticOptions
 		return countryLabelPlan{}
 	}
 	width, height := opts.Viewport.Width, opts.Viewport.Height
+	viewportRadiusNM := viewportCapRadiusNM(metrics, opts.Camera)
 	var plan countryLabelPlan
 	for ci := 0; ci < countries.CountryCount(); ci++ {
 		country, ok := countries.Country(ci)
@@ -390,7 +404,7 @@ func buildCountryLabelPlan(countries *geodata.CountryDataset, opts StaticOptions
 		if labelWidth == 0 || labelWidth > width {
 			continue
 		}
-		mask, ok := countryVisibleMask(country, opts, metrics)
+		mask, ok := countryVisibleMask(country, opts, metrics, viewportRadiusNM)
 		if !ok {
 			continue
 		}

@@ -679,6 +679,20 @@ func nearbyRetainedPreviewMessages(width int, stopped, hasRows bool) []string {
 	return []string{title, detail}
 }
 
+func (m nearbyModel) selectAircraftPrompt() string {
+	if m.mapMode {
+		return "Select an aircraft with Tab / Shift+Tab"
+	}
+	return "Select an aircraft with ↑↓ / j k"
+}
+
+func (m nearbyModel) selectAgainPrompt() string {
+	if m.mapMode {
+		return "Use Tab / Shift+Tab to select again"
+	}
+	return "Use arrows to select again"
+}
+
 func (m nearbyModel) detailedPreviewLines(width int, rows []flight.NearbyAircraft, index int, includeRule bool) []string {
 	tall := m.detailTall()
 	lines := []string{}
@@ -690,9 +704,9 @@ func (m nearbyModel) detailedPreviewLines(width int, rows []flight.NearbyAircraf
 			nearbyPlaceholderRows(nearbyRetainedPreviewMessages(width, m.finished, len(rows) > 0)))...)
 	}
 	if index < 0 || index >= len(rows) {
-		messages := []string{"Select an aircraft with ↑↓ / j k"}
+		messages := []string{m.selectAircraftPrompt()}
 		if m.selectionLost {
-			messages = []string{"Selected aircraft left the fresh list", "Use arrows to select again"}
+			messages = []string{"Selected aircraft left the fresh list", m.selectAgainPrompt()}
 		} else if len(rows) == 0 {
 			if !m.received {
 				messages = []string{"Waiting for aircraft…"}
@@ -739,7 +753,7 @@ func (m nearbyModel) compactPreviewLines(width int, rows []flight.NearbyAircraft
 	if index < 0 || index >= len(rows) {
 		messages := []string{"Select an aircraft"}
 		if m.selectionLost {
-			messages = []string{"Selection lost", "Use arrows to select again"}
+			messages = []string{"Selection lost", m.selectAgainPrompt()}
 		} else if len(rows) == 0 {
 			if !m.received {
 				messages = []string{"Waiting for aircraft…"}

@@ -481,7 +481,7 @@ func (m nearbyModel) mapSelectedStrip(width int, rows []flight.NearbyAircraft, i
 		})
 	}
 	if index < 0 || index >= len(rows) {
-		message := "Select an aircraft"
+		message := "Select an aircraft with Tab / Shift+Tab"
 		if len(rows) == 0 {
 			switch {
 			case !m.received:
@@ -492,7 +492,7 @@ func (m nearbyModel) mapSelectedStrip(width int, rows []flight.NearbyAircraft, i
 				message = "No fresh positions in radius"
 			}
 		} else if m.selectionLost {
-			message = "Selection lost · use Tab to select again"
+			message = "Selection lost · use Tab / Shift+Tab to select again"
 		}
 		if m.finished && len(rows) > 0 {
 			message = "STOPPED · " + message

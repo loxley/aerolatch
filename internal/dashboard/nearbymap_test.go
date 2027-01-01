@@ -482,6 +482,57 @@ func TestNearbyMapRowsSharedStateAndRetainedSemantics(t *testing.T) {
 	}
 }
 
+func TestNearbyMapSelectionGuidanceUsesMapKeys(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
+	snapshot := nearbyMapMalmoSnapshot(now)
+	t.Run("wide Map absent selection", func(t *testing.T) {
+		m := nearbyMapModel(snapshot, 120, 32)
+		m.selected, m.selectionLost = "", false
+		view := ansi.Strip(m.View().Content)
+		assertNearbyFits(t, view, 120, 32)
+		if !strings.Contains(view, "Select an aircraft with Tab / Shift+Tab") {
+			t.Fatalf("wide Map absent selection missing Tab guidance:\n%s", view)
+		}
+		if strings.Contains(view, "Select an aircraft with ↑↓ / j k") || strings.Contains(view, "↑↓ / j k") {
+			t.Fatalf("wide Map absent selection reused List arrows:\n%s", view)
+		}
+	})
+	t.Run("wide Map lost selection", func(t *testing.T) {
+		m := nearbyMapModel(snapshot, 120, 32)
+		m.selected, m.selectionLost = "", true
+		view := ansi.Strip(m.View().Content)
+		assertNearbyFits(t, view, 120, 32)
+		for _, want := range []string{"Selected aircraft left the fresh list", "Use Tab / Shift+Tab to select again"} {
+			if !strings.Contains(view, want) {
+				t.Fatalf("wide Map lost selection missing %q:\n%s", want, view)
+			}
+		}
+		if strings.Contains(view, "Use arrows to select again") {
+			t.Fatalf("wide Map lost selection reused List arrows:\n%s", view)
+		}
+		m = pressNearby(m, tea.KeyPressMsg{Code: 'm', Text: "m"})
+		listView := ansi.Strip(m.View().Content)
+		if !strings.Contains(listView, "Use arrows to select again") ||
+			strings.Contains(listView, "Use Tab / Shift+Tab to select again") {
+			t.Fatalf("List lost selection wording changed:\n%s", listView)
+		}
+	})
+	t.Run("compact Map guidance", func(t *testing.T) {
+		m := nearbyMapModel(snapshot, 60, 18)
+		m.selected, m.selectionLost = "", true
+		view := ansi.Strip(m.View().Content)
+		assertNearbyFits(t, view, 60, 18)
+		if !strings.Contains(view, "Selection lost · use Tab / Shift+Tab to select again") {
+			t.Fatalf("compact Map lost selection missing Tab guidance:\n%s", view)
+		}
+		m.selected, m.selectionLost = "", false
+		view = ansi.Strip(m.View().Content)
+		if !strings.Contains(view, "Select an aircraft with Tab / Shift+Tab") {
+			t.Fatalf("compact Map absent selection missing Tab guidance:\n%s", view)
+		}
+	})
+}
+
 func TestNearbyMapLayoutsDetailSplitCompactAndPlaceholder(t *testing.T) {
 	now := time.Date(2026, 12, 27, 21, 9, 31, 0, time.UTC)
 	snapshot := nearbyMapMalmoSnapshot(now)

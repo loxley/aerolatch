@@ -219,6 +219,9 @@ func (c *sceneCanvas) plotGridDot(metrics rasterMetrics, x, y float64, role Role
 	if index < 0 || index >= len(c.roles) {
 		return
 	}
+	if role == RoleTrackVector && c.roles[index] == RoleReference && c.glyphs[index] == referenceGlyph {
+		return
+	}
 	if role.Priority() > c.roles[index].Priority() {
 		c.roles[index] = role
 	}

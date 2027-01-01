@@ -199,12 +199,15 @@ the uncompressed payload size.
 
 Country labels use the embedded country dataset for visible-region polygon
 intersection, default-anchor preference and deterministic fallback candidate
-ranking/clearance. Country polygons that contain the projection antipode are
-suppressed instead of being rasterized as a false label across unrelated
-visible cells. No country names, coordinates or regional exceptions are
+ranking/clearance. Cold label planning conservatively culls country rings whose
+geographic bounds cannot reach the viewport cap before projecting vertices;
+visible-region intersection, candidates and collision handling remain
+unchanged. Country polygons that contain the projection antipode are suppressed
+instead of being rasterized as a false label across unrelated visible cells. No country names, coordinates or regional exceptions are
 hardcoded in production rendering code; aircraft markers/callsigns, reported
 track vectors, and the `⊕` reference crosshair are rendered by the pure Braille
-scene renderer in `internal/mapview`. The nearby dashboard keeps the location
+scene renderer in `internal/mapview`; reported track-vector dots yield to the
+reference crosshair cell. The nearby dashboard keeps the location
 name and coordinates in its header lines; the map itself shows only the `⊕`
 reference-centre crosshair with no on-map reference-location text. The
 dashboard's separate `Scale` line reflects current camera zoom and is distinct

@@ -318,6 +318,38 @@ func TestRenderSceneTrackVectorRulesAndDirection(t *testing.T) {
 	}
 }
 
+func TestRenderSceneReferenceCrosshairSurvivesTrackVectorIntersection(t *testing.T) {
+	renderer := NewSceneRenderer(emptyBaseDataset(t), emptyCountryDataset(t), 4)
+	viewport := Viewport{40, 12}
+	frame, err := renderer.Render(SceneOptions{
+		StaticOptions: StaticOptions{
+			ReferenceLat: 0, ReferenceLon: 0, CoverageNM: 120,
+			Viewport: viewport, Layers: LayerReference,
+		},
+		Aircraft: []Aircraft{{
+			Hex: "TRK1", Label: "CROSS", Lat: 0, Lon: 0.5,
+			Track: float64Ptr(270), Current: true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	// Reference cell is the centre cell of the viewport; the westward track
+	// segment crosses it on its way past the aircraft's marker.
+	referenceCol, referenceRow := viewport.Width/2, viewport.Height/2
+	center := frame.CellAt(referenceCol, referenceRow)
+	if center.Rune != referenceGlyph || center.Role != RoleReference {
+		text := frame.String()
+		t.Fatalf("reference cell after track intersection = %+v, want glyph %q RoleReference; frame:\n%s", center, referenceGlyph, text)
+	}
+	if countRune(frame, referenceGlyph) != 1 || roleCounts(frame)[RoleReference] != 1 {
+		t.Fatalf("reference glyph/role counts = %d/%v", countRune(frame, referenceGlyph), roleCounts(frame))
+	}
+	if roleCounts(frame)[RoleTrackVector] == 0 {
+		t.Fatal("track vector dots disappeared around reference cell")
+	}
+}
+
 func TestRenderSceneCallsignPrioritySuppressionAndBounds(t *testing.T) {
 	renderer := NewSceneRenderer(emptyBaseDataset(t), emptyCountryDataset(t), 4)
 	frame, err := renderer.Render(SceneOptions{

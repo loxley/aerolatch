@@ -2,12 +2,15 @@ package mapview
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 
+	"aerolatch/internal/geo"
 	"aerolatch/internal/geodata"
+	"aerolatch/internal/geodata/embedded"
 )
 
 func labelPlanForTest(t *testing.T, dataset *geodata.CountryDataset, opts StaticOptions) countryLabelPlan {
@@ -78,6 +81,208 @@ func TestCountryLabelPlanDefaultAnchorAndVisibleRegion(t *testing.T) {
 	antipodalOpts.ReferenceLat, antipodalOpts.ReferenceLon = 40, 20
 	if plan := labelPlanForTest(t, antipodalDataset, antipodalOpts); len(plan.Countries) != 0 {
 		t.Fatalf("country with invalid projection produced plan: %+v", plan)
+	}
+}
+
+func TestCountryViewportCullingBoundsAndCandidates(t *testing.T) {
+	viewport := Viewport{80, 24}
+	opts := StaticOptions{
+		ReferenceLat: 0, ReferenceLon: 0, CoverageNM: 120,
+		Viewport: viewport,
+	}
+	normalized, metrics, err := normalizeStaticOptions(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capRadius := viewportCapRadiusNM(metrics, normalized.Camera)
+	if capRadius <= opts.CoverageNM {
+		t.Fatalf("viewport cap radius %v should cover map corners beyond %v", capRadius, opts.CoverageNM)
+	}
+
+	visible := syntheticCountryDataset(t, syntheticCountryJSON("Visible", "VIS",
+		[4]float64{-2, -2, 2, 2}, 0, 0))
+	hidden := syntheticCountryDataset(t, syntheticCountryJSON("Hidden", "HID",
+		[4]float64{100, 10, 102, 12}, 101, 11))
+	visibleOnly := labelPlanForTest(t, visible, opts)
+	if len(visibleOnly.Countries) != 1 || len(visibleOnly.Countries[0].Candidates) == 0 {
+		t.Fatalf("visible country plan = %+v", visibleOnly)
+	}
+	first := visibleOnly.Countries[0].Candidates[0]
+	if !first.Anchor || first.Col != 37 || first.Row != 12 {
+		t.Fatalf("visible candidate anchor placement changed: %+v", first)
+	}
+	mixed := syntheticCountryDataset(t,
+		syntheticCountryJSON("Visible", "VIS", [4]float64{-2, -2, 2, 2}, 0, 0),
+		syntheticCountryJSON("Hidden", "HID", [4]float64{100, 10, 102, 12}, 101, 11),
+	)
+	plan := labelPlanForTest(t, mixed, opts)
+	if len(plan.Countries) != 1 || plan.Countries[0].Name != "Visible" {
+		t.Fatalf("mixed plan should retain only visible country: %+v", plan)
+	}
+	if !reflect.DeepEqual(plan, visibleOnly) {
+		t.Fatalf("offscreen culling altered visible candidates: %+v vs %+v", plan, visibleOnly)
+	}
+
+	visibleRing := firstCountryRing(t, visible)
+	if ringOutsideViewportCap(visibleRing, normalized, capRadius) {
+		t.Fatal("visible country ring was culled")
+	}
+	hiddenRing := firstCountryRing(t, hidden)
+	if !ringOutsideViewportCap(hiddenRing, normalized, capRadius) {
+		t.Fatal("offscreen country ring was not culled")
+	}
+
+	// Antimeridian: nearest bbox longitude may be across the date line.
+	antimeridian := syntheticCountryDataset(t, syntheticCountryJSON("DateLine", "DLN",
+		[4]float64{179, -1, -179, 1}, 179.5, 0))
+	antiOpts := opts
+	antiOpts.ReferenceLon = 179.5
+	antiPlan := labelPlanForTest(t, antimeridian, antiOpts)
+	if len(antiPlan.Countries) != 1 || antiPlan.Countries[0].Name != "DateLine" {
+		t.Fatalf("antimeridian visible plan missing: %+v", antiPlan)
+	}
+	again := labelPlanForTest(t, antimeridian, antiOpts)
+	if !reflect.DeepEqual(antiPlan, again) {
+		t.Fatal("antimeridian plan is not deterministic")
+	}
+
+	// High latitude: accurate culling near the pole and rejection far south.
+	highLat := syntheticCountryDataset(t, syntheticCountryJSON("Highland", "HGH",
+		[4]float64{14, 77, 18, 79}, 16, 78))
+	highOpts := opts
+	highOpts.ReferenceLat, highOpts.ReferenceLon, highOpts.CoverageNM = 78.22, 15.63, 100
+	highOpts.Viewport = Viewport{120, 32}
+	highPlan := labelPlanForTest(t, highLat, highOpts)
+	if len(highPlan.Countries) != 1 || len(highPlan.Countries[0].Candidates) == 0 {
+		t.Fatalf("high-latitude visible plan missing: %+v", highPlan)
+	}
+	highNorm, highMetrics, err := normalizeStaticOptions(highOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	highRadius := viewportCapRadiusNM(highMetrics, highNorm.Camera)
+	if ringOutsideViewportCap(firstCountryRing(t, highLat), highNorm, highRadius) {
+		t.Fatal("high-latitude visible ring was culled")
+	}
+	highFar := syntheticCountryDataset(t, syntheticCountryJSON("FarSouth", "FAR",
+		[4]float64{14, -50, 18, -48}, 16, -49))
+	if plan := labelPlanForTest(t, highFar, highOpts); len(plan.Countries) != 0 {
+		t.Fatalf("far-from-high-latitude country was not culled: %+v", plan)
+	}
+}
+
+func firstCountryRing(t *testing.T, dataset *geodata.CountryDataset) geodata.CountryRing {
+	t.Helper()
+	country, ok := dataset.Country(0)
+	if !ok {
+		t.Fatal("missing synthetic country")
+	}
+	polygon, ok := country.Polygon(0)
+	if !ok {
+		t.Fatal("missing synthetic polygon")
+	}
+	ring, ok := polygon.Ring(0)
+	if !ok {
+		t.Fatal("missing synthetic ring")
+	}
+	return ring
+}
+
+func TestEmbeddedCountryLabelPlansPreserveVisibleRegions(t *testing.T) {
+	countries, err := embedded.LoadCountries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		lat, lon   float64
+		coverage   float64
+		viewport   Viewport
+		wantLabels []string
+		forbid     []string
+	}{
+		{"malmo-50", 55.605, 13.0038, 50, Viewport{120, 32}, []string{"Sweden", "Denmark"}, nil},
+		{"europe-150", 52.5, 10.0, 150, Viewport{120, 32}, []string{"Germany", "Netherlands"}, nil},
+		{"fiji-120", -17.8, 179.5, 120, Viewport{120, 32}, []string{"Fiji"}, []string{"Mali"}},
+		{"svalbard-100", 78.22, 15.63, 100, Viewport{120, 32}, []string{"Norway"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := StaticOptions{
+				ReferenceLat: tc.lat, ReferenceLon: tc.lon,
+				CoverageNM: tc.coverage, Viewport: tc.viewport,
+			}
+			normalized, metrics, err := normalizeStaticOptions(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := buildCountryLabelPlan(countries, normalized, metrics)
+			names := map[string]countryLabelCountryPlan{}
+			for _, country := range plan.Countries {
+				names[country.Name] = country
+				if len(country.Candidates) == 0 {
+					t.Fatalf("country %q has no candidates", country.Name)
+				}
+			}
+			for _, want := range tc.wantLabels {
+				if _, ok := names[want]; !ok {
+					t.Fatalf("visible country %q missing from plan: %v", want, planNames(plan))
+				}
+			}
+			for _, forbidden := range tc.forbid {
+				if _, ok := names[forbidden]; ok {
+					t.Fatalf("forbidden country %q present in plan: %v", forbidden, planNames(plan))
+				}
+			}
+			again := buildCountryLabelPlan(countries, normalized, metrics)
+			if !reflect.DeepEqual(plan, again) {
+				t.Fatal("embedded plan is not deterministic")
+			}
+		})
+	}
+}
+
+func planNames(plan countryLabelPlan) []string {
+	names := make([]string, 0, len(plan.Countries))
+	for _, country := range plan.Countries {
+		names = append(names, country.Name)
+	}
+	return names
+}
+
+func TestMinimumDistanceToRectNMBounds(t *testing.T) {
+	const radians = math.Pi / 180
+	oneDegreeNM := countryLabelEarthRadiusNM * radians
+	if got := minimumDistanceToRectNM(55.605, 13.0038, 12, 55, 14, 56); got != 0 {
+		t.Fatalf("inside rectangle distance = %v, want 0", got)
+	}
+	if got := minimumDistanceToRectNM(0, 0, -1, 10, 1, 20); math.Abs(got-10*oneDegreeNM) > 1e-6 {
+		t.Fatalf("south rectangle distance = %v, want %v", got, 10*oneDegreeNM)
+	}
+	if got := minimumDistanceToRectNM(0, 0, 90, -10, 100, 10); math.Abs(got-90*oneDegreeNM) > 1e-6 {
+		t.Fatalf("quarter-globe rectangle distance = %v, want %v", got, 90*oneDegreeNM)
+	}
+	// Dateline wrapping must use the short way around.
+	anti := minimumDistanceToRectNM(0, -179.5, 179, -1, 180, 1)
+	wantAnti := 0.5 * oneDegreeNM
+	if math.Abs(anti-wantAnti) > 1e-6 {
+		t.Fatalf("antimeridian rectangle distance = %v, want %v", anti, wantAnti)
+	}
+	// Computed distance must be a conservative lower bound versus dense samples.
+	refLat, refLon := 55.605, 13.0038
+	minLon, minLat, maxLon, maxLat := 8.0, 52.0, 12.0, 58.0
+	lower := minimumDistanceToRectNM(refLat, refLon, minLon, minLat, maxLon, maxLat)
+	sampledMin := math.Inf(1)
+	for lat := minLat; lat <= maxLat+1e-9; lat += 0.25 {
+		for lon := minLon; lon <= maxLon+1e-9; lon += 0.25 {
+			d := geo.DistanceNM(refLat, refLon, lat, lon)
+			if d < sampledMin {
+				sampledMin = d
+			}
+		}
+	}
+	if lower > sampledMin+1e-6 {
+		t.Fatalf("minimum distance %v exceeds sampled minimum %v", lower, sampledMin)
 	}
 }
 
