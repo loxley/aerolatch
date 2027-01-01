@@ -93,7 +93,7 @@ func (m *staticMask) frame() Frame {
 	cells := make([]Cell, len(m.roles))
 	for index, role := range m.roles {
 		if role == RoleReference {
-			cells[index] = Cell{Rune: '@', Role: role}
+			cells[index] = Cell{Rune: referenceGlyph, Role: role}
 			continue
 		}
 		dots := m.dots[index]
@@ -167,6 +167,19 @@ func (m *staticMask) rasterizeClippedSegment(
 	pattern dashPattern,
 	roleAt func(x, y float64) Role,
 ) float64 {
+	return rasterizeClippedSegmentWith(metrics, x0, y0, x1, y1, arc, pattern, roleAt,
+		func(metrics rasterMetrics, x, y float64, role Role) {
+			m.markGrid(metrics, x, y, role)
+		})
+}
+
+func rasterizeClippedSegmentWith(
+	metrics rasterMetrics,
+	x0, y0, x1, y1, arc float64,
+	pattern dashPattern,
+	roleAt func(x, y float64) Role,
+	mark func(metrics rasterMetrics, x, y float64, role Role),
+) float64 {
 	dx := x1 - x0
 	dy := y1 - y0
 	gridLen := math.Hypot(dx, dy)
@@ -194,7 +207,7 @@ func (m *staticMask) rasterizeClippedSegment(
 		}
 		x := x0 + t*dx
 		y := y0 + t*dy
-		m.markGrid(metrics, x, y, roleAt(x, y))
+		mark(metrics, x, y, roleAt(x, y))
 	}
 	return gridLen
 }

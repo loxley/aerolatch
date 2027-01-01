@@ -30,12 +30,12 @@ func TestFrameAccessAndString(t *testing.T) {
 			{Rune: rune(0x2801), Role: RoleCoastlineInside},
 			{},
 			{Rune: rune(0x28FF), Role: RoleBoundaryInside},
-			{Rune: '@', Role: RoleReference},
+			{Rune: referenceGlyph, Role: RoleReference},
 			{Rune: rune(0x2824), Role: RoleCoverageRing},
 			{Rune: rune(0x2808), Role: RoleCoastlineOutside},
 		},
 	}
-	want := string([]rune{0x2801, ' ', 0x28FF}) + "\n" + string([]rune{'@', 0x2824, 0x2808})
+	want := string([]rune{0x2801, ' ', 0x28FF}) + "\n" + string([]rune{referenceGlyph, 0x2824, 0x2808})
 	if got := frame.String(); got != want {
 		t.Fatalf("Frame.String() = %q, want %q", got, want)
 	}

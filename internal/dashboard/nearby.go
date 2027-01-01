@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"aerolatch/internal/flight"
+	"aerolatch/internal/mapview"
 	"aerolatch/internal/nearby"
 
 	tea "charm.land/bubbletea/v2"
@@ -23,6 +24,13 @@ type nearbyModel struct {
 	received, finished, help bool
 	selectionLost            bool
 	detailDisabled           bool
+	mapMode                  bool
+	mapCamera                mapview.Camera
+	mapCameraReady           bool
+	mapCameraUser            bool
+	mapRefLat, mapRefLon     float64
+	mapRefRadius             int
+	mapRefSet                bool
 	styles                   palette
 	themeState               themeState
 }
@@ -33,6 +41,7 @@ func newNearbyModel(s flight.NearbySnapshot, interval time.Duration) nearbyModel
 
 func newNearbyWithPalette(s flight.NearbySnapshot, interval time.Duration, styles palette) nearbyModel {
 	return nearbyModel{snapshot: s, interval: interval, now: time.Now().UTC(), width: 80, height: 24,
+		mapRefLat: s.Location.Latitude, mapRefLon: s.Location.Longitude, mapRefRadius: s.RadiusNM, mapRefSet: true,
 		styles: styles, themeState: newThemeState(styles.theme, nil, nil)}
 }
 
@@ -75,10 +84,22 @@ func (m nearbyModel) index(rows []flight.NearbyAircraft) int {
 	return -1
 }
 
+func (m nearbyModel) rowCurrent(row flight.NearbyAircraft) bool {
+	return m.received && !m.finished && m.snapshot.Error == "" && nearby.Fresh(row.Aircraft, m.now)
+}
+
+func (m nearbyModel) detailReady() bool {
+	return !m.detailDisabled && !m.help && !m.finished && m.received &&
+		m.snapshot.Status == "visible" && m.snapshot.Error == "" && m.index(m.rows()) >= 0
+}
+
 func (m nearbyModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		if m.mapMode {
+			m.syncMapCamera()
+		}
 	case tickMsg:
 		m.now = time.Time(msg).UTC()
 		return m, tick()
@@ -91,6 +112,10 @@ func (m nearbyModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.selected == "" && !m.selectionLost && len(rows) > 0 {
 			m.selected = rows[0].Hex
+		}
+		m.updateMapReference()
+		if m.mapMode {
+			m.syncMapCamera()
 		}
 	case doneMsg:
 		m.finished = true
@@ -117,31 +142,65 @@ func (m nearbyModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.help = !m.help
 		case "esc":
 			m.help = false
-		case "up", "k", "down", "j", "pgup", "pgdown", "home", "end":
-			rows := m.rows()
-			if m.help || len(rows) == 0 {
-				break
+		case "m":
+			if !m.help {
+				m.toggleMapMode()
 			}
-			i := m.index(rows)
-			switch msg.String() {
-			case "up", "k":
-				i = max(0, i-1)
-			case "down", "j":
-				i = min(len(rows)-1, i+1)
-			case "pgup":
-				i = max(0, i-m.pageSize())
-			case "pgdown":
-				i = min(len(rows)-1, max(0, i)+m.pageSize())
-			case "home":
-				i = 0
-			case "end":
-				i = len(rows) - 1
-			}
-			m.selected, m.selectionLost = rows[i].Hex, false
 		case "enter":
-			if !m.detailDisabled && !m.help && !m.finished && m.received && m.snapshot.Status == "visible" && m.snapshot.Error == "" && m.index(m.rows()) >= 0 {
+			if m.detailReady() {
 				m.picked = m.selected
 				return m, tea.Quit
+			}
+		default:
+			if m.help {
+				break
+			}
+			key := msg.String()
+			if m.mapMode {
+				switch key {
+				case "left", "h":
+					m.panMap(-1, 0)
+				case "right", "l":
+					m.panMap(1, 0)
+				case "up", "k":
+					m.panMap(0, 1)
+				case "down", "j":
+					m.panMap(0, -1)
+				case "+", "=":
+					m.zoomMap(nearbyMapZoomFactor)
+				case "-", "_":
+					m.zoomMap(1 / nearbyMapZoomFactor)
+				case "0":
+					m.resetMapCamera()
+				case "tab":
+					m.cycleMapSelection(m.rows(), false)
+				case "shift+tab":
+					m.cycleMapSelection(m.rows(), true)
+				}
+				break
+			}
+			switch key {
+			case "up", "k", "down", "j", "pgup", "pgdown", "home", "end":
+				rows := m.rows()
+				if len(rows) == 0 {
+					break
+				}
+				i := m.index(rows)
+				switch key {
+				case "up", "k":
+					i = max(0, i-1)
+				case "down", "j":
+					i = min(len(rows)-1, i+1)
+				case "pgup":
+					i = max(0, i-m.pageSize())
+				case "pgdown":
+					i = min(len(rows)-1, max(0, i)+m.pageSize())
+				case "home":
+					i = 0
+				case "end":
+					i = len(rows) - 1
+				}
+				m.selected, m.selectionLost = rows[i].Hex, false
 			}
 		}
 	}

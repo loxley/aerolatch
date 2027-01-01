@@ -66,7 +66,8 @@ type geoJSONDocument struct {
 }
 
 type geoJSONFeature struct {
-	Geometry *geoJSONGeometry `json:"geometry"`
+	Geometry   *geoJSONGeometry `json:"geometry"`
+	Properties json.RawMessage  `json:"properties"`
 }
 
 type geoJSONGeometry struct {

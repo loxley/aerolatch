@@ -1,0 +1,59 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "NAME": "Testland",
+        "ADMIN": "Testland Admin",
+        "ADM0_A3": "TST",
+        "ISO_A3": "TSX",
+        "LABEL_X": 2.5,
+        "LABEL_Y": 2.5
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+          [[3, 3], [7, 3], [7, 7], [3, 7], [3, 3]]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "NAME": "  Côte\n d'Test \t",
+        "ADMIN": "Fallback Admin",
+        "ADM0_A3": "",
+        "ISO_A3": "CTE",
+        "LABEL_X": 179.5,
+        "LABEL_Y": 0
+      },
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [[[179, -10], [-179, -10], [-179, 10], [179, 10], [179, -10]]],
+          [[[20, 20], [21, 20], [21, 21], [20, 21], [20, 20]]]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "NAME": "",
+        "ADMIN": "Admin Only\tName",
+        "ADM0_A3": "ADM",
+        "ISO_A3": "ISO",
+        "LABEL_X": -5,
+        "LABEL_Y": -5
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [[30, 30], [31, 30], [31, 30], [31, 31], [30, 31]],
+          [[30.2, 30.2], [30.4, 30.2], [30.6, 30.2], [30.2, 30.2]]
+        ]
+      }
+    }
+  ]
+}

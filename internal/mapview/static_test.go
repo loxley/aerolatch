@@ -69,7 +69,7 @@ func TestRenderStaticEmbeddedMalmoRoles(t *testing.T) {
 		t.Fatalf("reference count = %d", counts[RoleReference])
 	}
 	center := frame.CellAt(60, 16)
-	if center.Role != RoleReference || center.Rune != '@' {
+	if center.Role != RoleReference || center.Rune != referenceGlyph {
 		t.Fatalf("center cell = %+v, want reference marker", center)
 	}
 	for _, cell := range frame.Cells {
@@ -166,7 +166,7 @@ func TestRenderStaticViewports(t *testing.T) {
 			t.Fatalf("%v frame dims = %dx%d", viewport, frame.Width, frame.Height)
 		}
 		center := frame.CellAt(viewport.Width/2, viewport.Height/2)
-		if center.Role != RoleReference || center.Rune != '@' {
+		if center.Role != RoleReference || center.Rune != referenceGlyph {
 			t.Fatalf("%v center = %+v", viewport, center)
 		}
 		counts := roleCounts(frame)

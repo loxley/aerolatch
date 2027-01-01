@@ -34,7 +34,14 @@ const (
 	RoleCoastlineInside
 	RoleCoverageRing
 	RoleReference
+	RoleTrackVector
+	RoleCountryLabel
+	RoleAircraftRetained
+	RoleAircraftCurrent
+	RoleAircraftSelected
 )
+
+const referenceGlyph = '⊕'
 
 // Priority reports the deterministic overlay priority of the role.
 func (r Role) Priority() int {
