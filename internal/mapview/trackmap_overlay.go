@@ -16,10 +16,11 @@ const (
 	// DefaultRouteDestinationGlyph marks a route destination.
 	DefaultRouteDestinationGlyph rune = '▲'
 
-	referenceRouteDashOn  = 1.6
-	referenceRouteDashOff = 2.4
-	maxPathSegmentNM      = 750.0
-	maxPathGridCoordinate = 1e7
+	referenceRouteDashOn         = 1.6
+	referenceRouteDashOff        = 2.4
+	maxPathSegmentNM             = 750.0
+	maxPathProjectedToGeographic = 4.0
+	maxPathGridCoordinate        = 1e7
 )
 
 // PathKind selects reference-route versus observed-flight-path rendering.
@@ -110,10 +111,32 @@ func renderPathOverlays(canvas *sceneCanvas, metrics rasterMetrics, opts StaticO
 	}
 }
 
+func pathSegmentUnsafe(
+	prevLat, prevLon, lat, lon, prevEast, prevNorth, east, north float64,
+	antipode unitVector,
+) bool {
+	if segmentApproachesAntipode(prevLat, prevLon, lat, lon, antipode) {
+		return true
+	}
+	geographic := geo.DistanceNM(prevLat, prevLon, lat, lon)
+	if !finite(geographic) || geographic > maxPathSegmentNM {
+		return true
+	}
+	projected := math.Hypot(east-prevEast, north-prevNorth)
+	if !finite(projected) {
+		return true
+	}
+	if geographic <= 0 {
+		return projected > 0
+	}
+	return projected > geographic*maxPathProjectedToGeographic
+}
+
 func renderPathOverlay(canvas *sceneCanvas, metrics rasterMetrics, opts StaticOptions,
 	points []geo.RoutePoint, role Role, pattern dashPattern, antipode unitVector) {
 	havePrev := false
 	var prevLat, prevLon float64
+	var prevEast, prevNorth float64
 	var prevX, prevY float64
 	arc := 0.0
 	for _, point := range points {
@@ -137,8 +160,10 @@ func renderPathOverlay(canvas *sceneCanvas, metrics rasterMetrics, opts StaticOp
 			continue
 		}
 		if havePrev {
-			if segmentApproachesAntipode(prevLat, prevLon, point.Lat, point.Lon, antipode) ||
-				geo.DistanceNM(prevLat, prevLon, point.Lat, point.Lon) > maxPathSegmentNM {
+			if pathSegmentUnsafe(
+				prevLat, prevLon, point.Lat, point.Lon,
+				prevEast, prevNorth, east, north, antipode,
+			) {
 				arc = 0
 			} else {
 				arc += rasterizeClippedSegmentWith(metrics, prevX, prevY, x, y, arc, pattern,
@@ -151,6 +176,7 @@ func renderPathOverlay(canvas *sceneCanvas, metrics rasterMetrics, opts StaticOp
 			arc = 0
 		}
 		prevLat, prevLon = point.Lat, point.Lon
+		prevEast, prevNorth = east, north
 		prevX, prevY = x, y
 		havePrev = true
 	}

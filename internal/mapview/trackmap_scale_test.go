@@ -2,6 +2,7 @@ package mapview
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -97,6 +98,89 @@ func TestScaleBarFormattingNiceSelectionAndWording(t *testing.T) {
 	}
 	if _, ok := FitScaleBarForLayout(Camera{Scale: 1}, Viewport{49, 10}, 12); ok {
 		t.Fatal("compact layout width accepted")
+	}
+}
+
+func TestFitScaleBarCellAspectClassificationAndDefaults(t *testing.T) {
+	viewport := Viewport{120, 32}
+	camera := Camera{Scale: 4.6}
+	if got, ok := FitScaleBarWithCellAspect(camera, viewport, DefaultCellAspect); !ok || got != func() ScaleBar {
+		bar, _ := FitScaleBar(camera, viewport)
+		return bar
+	}() {
+		t.Fatalf("default aspect FitScaleBarWithCellAspect mismatch: %+v ok=%v", got, ok)
+	}
+	if got, ok := FitScaleBarForLayoutWithCellAspect(camera, viewport, 20, DefaultCellAspect); !ok || got != func() ScaleBar {
+		bar, _ := FitScaleBarForLayout(camera, viewport, 20)
+		return bar
+	}() {
+		t.Fatalf("default aspect FitScaleBarForLayoutWithCellAspect mismatch: %+v ok=%v", got, ok)
+	}
+	exact, ok := FitScaleBarWithCellAspect(camera, viewport, 1.5)
+	if !ok || exact.Approximate {
+		t.Fatalf("aspect 1.5 scale = %+v ok=%v, want exact", exact, ok)
+	}
+	approx, ok := FitScaleBarWithCellAspect(camera, viewport, 2.4)
+	if !ok || !approx.Approximate {
+		t.Fatalf("aspect 2.4 scale = %+v ok=%v, want approximate", approx, ok)
+	}
+	if exact.QuantumNM != approx.QuantumNM || exact.Cells != approx.Cells {
+		t.Fatalf("aspect changed quantum/cells: exact=%+v approx=%+v", exact, approx)
+	}
+	if _, ok := FitScaleBarWithCellAspect(camera, Viewport{49, 20}, 2.4); ok {
+		t.Fatal("compact width accepted for custom aspect")
+	}
+	if _, ok := FitScaleBarForLayoutWithCellAspect(camera, viewport, 9, 2.4); ok {
+		t.Fatal("compact body height accepted for custom aspect")
+	}
+}
+
+func TestScaleExtremeFormattingAndBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		nm   float64
+		want string
+	}{
+		{1e18, "1e+18"},
+		{float64(math.MaxInt64), "9.223372036854776e+18"},
+		{1e-8, "1e-08"},
+		{1e-7, "1e-07"},
+		{1e-6, "0.000001"},
+		{1e-5, "0.00001"},
+		{20, "20"},
+		{0.05, "0.05"},
+	} {
+		if got := formatMapScaleNM(tc.nm); got != tc.want {
+			t.Fatalf("formatMapScaleNM(%g) = %q, want %q", tc.nm, got, tc.want)
+		}
+	}
+	for _, scale := range []float64{1e18, 1e-8, 1e300, 1e-300} {
+		bar, ok := FitScaleBar(Camera{Scale: scale}, Viewport{120, 32})
+		if !ok {
+			t.Fatalf("extreme scale %g rejected", scale)
+		}
+		if !finite(bar.QuantumNM) || bar.QuantumNM <= 0 {
+			t.Fatalf("extreme scale %g quantum = %+v", scale, bar)
+		}
+		wording := bar.Wording()
+		if !strings.HasPrefix(wording, "Scale ") && !strings.HasPrefix(wording, "Scale ~") {
+			t.Fatalf("extreme scale %g wording = %q", scale, wording)
+		}
+		if !strings.HasSuffix(wording, " nm") || wording == "Scale 0 nm" || wording == "Scale ~0 nm" ||
+			strings.Contains(wording, "-0 nm") || strings.Contains(wording, "-"+" nm") {
+			t.Fatalf("extreme scale %g wording invalid = %q", scale, wording)
+		}
+		label := strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(wording, "Scale")), " nm")
+		label = strings.TrimPrefix(strings.TrimSpace(label), "~")
+		parsed, err := strconv.ParseFloat(label, 64)
+		if err != nil || !finite(parsed) || parsed <= 0 {
+			t.Fatalf("extreme scale %g label %q parsed=%v err=%v", scale, label, parsed, err)
+		}
+	}
+	if got := formatMapScaleNM(math.NaN()); got != "0" {
+		t.Fatalf("NaN format = %q", got)
+	}
+	if got := formatMapScaleNM(math.Inf(1)); got != "0" {
+		t.Fatalf("Inf format = %q", got)
 	}
 }
 

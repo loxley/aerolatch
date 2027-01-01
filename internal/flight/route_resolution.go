@@ -144,8 +144,9 @@ func canonicalDestinationSource(source string) string {
 func ResolveEffectiveRoute(snapshot Snapshot, options RouteResolutionOptions) EffectiveRoute {
 	var result EffectiveRoute
 	report := snapshot.AirportReport
+	matchedFlight, matchedFresh := snapshot.MatchedSwedaviaFlight()
 	rawMatched := report != nil && report.Match == "matched" && report.Source == "Swedavia" && report.Flight != nil
-	activeMatched := rawMatched && !report.Stale && !options.Stale
+	activeMatched := matchedFresh && !options.Stale
 	if rawMatched && !activeMatched {
 		result.MatchedSwedaviaIgnoredStale = true
 	}
@@ -164,15 +165,15 @@ func ResolveEffectiveRoute(snapshot Snapshot, options RouteResolutionOptions) Ef
 	if activeMatched {
 		result.MatchedSwedavia = true
 		routeSource = sourceSwedavia
-		origin, destination := report.Flight.Origin, report.Flight.Destination
+		origin, destination := matchedFlight.Origin, matchedFlight.Destination
 		if snapshot.Route != nil {
 			origin = mergeRouteCoordinates(origin, snapshot.Route.Origin)
 			destination = mergeRouteCoordinates(destination, snapshot.Route.Destination)
 		}
 		route = &Route{
-			FlightNumber: report.Flight.FlightID,
-			Callsign:     report.Flight.Callsign,
-			Airline:      report.Flight.Airline,
+			FlightNumber: matchedFlight.FlightID,
+			Callsign:     matchedFlight.Callsign,
+			Airline:      matchedFlight.Airline,
 			Origin:       origin,
 			Destination:  destination,
 		}

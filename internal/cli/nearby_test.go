@@ -301,11 +301,11 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 	themeMode := mode == "nearby-cli-theme"
 	pickerMode := mode == "nearby-cli-picker"
 	swedavia := mode == "nearby-cli-swedavia" || mode == "nearby-cli-swedavia-slow" || mode == "nearby-cli-swedavia-off"
-	if mode != "nearby-cli" && mode != "nearby-cli-map" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && mode != "nearby-cli-record" && !themeMode && !pickerMode && !swedavia && !webMode {
+	if mode != "nearby-cli" && mode != "nearby-cli-map" && mode != "nearby-cli-map-record" && mode != "nearby-cli-slow" && mode != "nearby-cli-cooldown" && mode != "nearby-cli-record" && !themeMode && !pickerMode && !swedavia && !webMode {
 		t.Skip("PTY CLI smoke helper")
 	}
 	recordDir := ""
-	if mode == "nearby-cli-record" {
+	if mode == "nearby-cli-record" || mode == "nearby-cli-map-record" {
 		recordDir = t.TempDir()
 		old, err := os.Getwd()
 		if err != nil {
@@ -379,7 +379,7 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		if body == "" {
 			if swedavia {
 				body = fmt.Sprintf(`{"ac":[{"hex":"4ab566","flight":"SAS1021","r":"SE-MKF","t":"AT76","lat":59.63319,"lon":17.91165,"alt_baro":300,"gs":107,"track":10,"baro_rate":-640,"seen":0,"seen_pos":0}],"now":%d}`, time.Now().UnixMilli())
-			} else if mode == "nearby-cli-map" {
+			} else if mode == "nearby-cli-map" || mode == "nearby-cli-map-record" {
 				body = fmt.Sprintf(`{"ac":[{"hex":"abc001","flight":"TEST123","t":"A320","lat":60.01,"lon":18,"alt_baro":8000,"gs":200,"track":240,"baro_rate":-640,"seen":0,"seen_pos":0},{"hex":"abc002","flight":"TEST456","t":"B738","lat":60.02,"lon":18.02,"alt_baro":10000,"gs":210,"track":90,"baro_rate":0,"seen":0,"seen_pos":0}],"now":%d,"msg":"No error"}`, time.Now().UnixMilli())
 			} else {
 				body = fmt.Sprintf(`{"ac":[{"hex":"abc001","flight":"TEST123","t":"A320","lat":60.01,"lon":18,"alt_baro":8000,"gs":200,"track":240,"baro_rate":-640,"seen":0,"seen_pos":0}],"now":%d,"msg":"No error"}`, time.Now().UnixMilli())
@@ -387,6 +387,16 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: headers, Request: r}, nil
 	})
+	var mapWebURLs chan string
+	if mode == "nearby-cli-map-record" {
+		mapWebURLs = make(chan string, 2)
+		originalOpener := openTrackLiveBrowser
+		t.Cleanup(func() { openTrackLiveBrowser = originalOpener })
+		openTrackLiveBrowser = func(_ context.Context, rawURL string) error {
+			mapWebURLs <- rawURL
+			return nil
+		}
+	}
 	var webMu sync.Mutex
 	var webURLs []string
 	var webErrors []error
@@ -456,7 +466,7 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 		wantAreas = 1
 		expectedDetails = 0
 	}
-	exactRoute := mode == "nearby-cli" || mode == "nearby-cli-map" || mode == "nearby-cli-record" || webMode || themeMode
+	exactRoute := mode == "nearby-cli" || mode == "nearby-cli-map" || mode == "nearby-cli-map-record" || mode == "nearby-cli-record" || webMode || themeMode
 	if counts["search"] != 1 || counts["area"] != wantAreas || counts["hex"] != expectedDetails || counts["route"] > expectedDetails || (exactRoute && counts["route"] != expectedDetails) {
 		t.Fatalf("incorrect location or navigation requests: %v", requests)
 	}
@@ -468,6 +478,41 @@ func TestNearbyCLITerminalHelper(t *testing.T) {
 	}
 	if mode == "nearby-cli-swedavia-off" && counts["airport"] != 0 {
 		t.Fatal("explicit opt-out made airport requests")
+	}
+	if mode == "nearby-cli-map-record" {
+		trackReader, err := recording.OpenTrack(filepath.Join(recordDir, "abc001.ndjson"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		trackCount := 0
+		for {
+			if _, err := trackReader.Next(); err != nil {
+				if !errors.Is(err, io.EOF) {
+					t.Fatal(err)
+				}
+				break
+			}
+			trackCount++
+		}
+		trackComplete, trackWarnings := trackReader.Complete(), trackReader.Warnings()
+		trackReader.Close()
+		if trackCount < 1 || !trackComplete || len(trackWarnings) != 0 {
+			t.Fatalf("Track Map detail recording invalid: count=%d complete=%v warnings=%v", trackCount, trackComplete, trackWarnings)
+		}
+		select {
+		case rawURL := <-mapWebURLs:
+			if !strings.HasPrefix(rawURL, "http://127.0.0.1:") || len(liveCapabilityToken(rawURL)) != 43 {
+				t.Fatalf("invalid Track Map detail live URL: %q", rawURL)
+			}
+			closedCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			err := waitNearbyServerClosed(closedCtx, rawURL)
+			cancel()
+			if err != nil {
+				t.Fatalf("Track Map detail live server still open after %s: %v", rawURL, err)
+			}
+		default:
+			t.Fatal("Track Map detail w key did not launch the live browser view")
+		}
 	}
 	if mode == "nearby-cli-record" {
 		entries, err := os.ReadDir(recordDir)

@@ -164,7 +164,7 @@ func TestTrackEffectiveOverridePrecedenceAndProgress(t *testing.T) {
 		for _, want := range []string{
 			"Origin airport: ARN · Stockholm-Arlanda Airport",
 			"Destination airport: ALC · Alicante Airport",
-			"Reference destination airport: CPH · Copenhagen Kastrup Airport",
+			"Matched airport route destination: CPH · Copenhagen Kastrup Airport",
 		} {
 			if !strings.Contains(help, want) {
 				t.Fatalf("matched override help missing %q:\n%s", want, help)
@@ -185,7 +185,7 @@ func TestTrackEffectiveOverridePrecedenceAndProgress(t *testing.T) {
 		for _, want := range []string{
 			"Destination airport: ALC · Alicante Airport",
 			"Reference destination airport: LHR · London Heathrow Airport",
-			"Reference destination airport: CPH · Copenhagen Kastrup Airport",
+			"Matched airport route destination: CPH · Copenhagen Kastrup Airport",
 		} {
 			if !strings.Contains(help, want) {
 				t.Fatalf("matched mismatch override help missing %q:\n%s", want, help)
@@ -266,6 +266,54 @@ func TestTrackEffectiveOverridePrecedenceAndProgress(t *testing.T) {
 					t.Fatalf("destination-only route line = %q", got)
 				}
 			})
+		}
+	})
+}
+
+func TestTrackDestinationSourceWordingWhenRouteAndDestinationSourcesDiffer(t *testing.T) {
+	at := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+	t.Run("alternate destination airport keeps snapshot source wording", func(t *testing.T) {
+		s := trackMapRegionalSnapshot(at)
+		s.RouteSource = "Swedavia"
+		s.Destination = &flight.Destination{
+			Airport: trackMapAirport("ALC", "Alicante Airport", 38.2822, -0.5582),
+			Source:  "adsbdb",
+		}
+		m := airportModel(t, s, 120, 32)
+		rp := m.routeState()
+		if rp.originAirport.IATA != "CPH" || rp.destinationAirport.IATA != "ARN" {
+			t.Fatalf("effective route endpoints = %s -> %s", rp.originAirport.IATA, rp.destinationAirport.IATA)
+		}
+		if rp.sourceDetail != "Using ALC · adsbdb reference" {
+			t.Fatalf("alternate destination sourceDetail = %q", rp.sourceDetail)
+		}
+		if summary := m.routeSummary(); !strings.Contains(summary, "Dated route: CPH → ARN") ||
+			!strings.Contains(summary, "Using ALC (adsbdb reference)") {
+			t.Fatalf("alternate destination summary = %q", summary)
+		}
+		help := airportHelpReconstruct(m.help(110))
+		if !strings.Contains(help, "Route: Dated route: CPH → ARN") ||
+			!strings.Contains(help, "Using ALC (adsbdb reference)") {
+			t.Fatalf("help obscured destination source wording:\n%s", help)
+		}
+	})
+
+	t.Run("same airport different destination source keeps raw source label", func(t *testing.T) {
+		s := trackMapRegionalSnapshot(at)
+		s.RouteSource = "Swedavia"
+		s.Destination = &flight.Destination{
+			Airport: trackMapAirport("ARN", "Stockholm-Arlanda Airport", 59.652, 17.919),
+			Source:  "adsbdb",
+		}
+		m := airportModel(t, s, 120, 32)
+		rp := m.routeState()
+		if rp.sourceDetail != "adsbdb reference" {
+			t.Fatalf("same-airport destination sourceDetail = %q", rp.sourceDetail)
+		}
+		if summary := m.routeSummary(); !strings.Contains(summary, "Dated route: CPH → ARN") ||
+			!strings.Contains(summary, "Using ARN (adsbdb reference)") {
+			t.Fatalf("same-airport destination summary = %q", summary)
 		}
 	})
 }

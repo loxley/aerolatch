@@ -343,9 +343,10 @@ func TestTrackKeysFooterPrioritizesHelpAndQuitAcrossWidthsAndModes(t *testing.T)
 		replay       bool
 		finish       bool
 		expectedWide string
+		expected80   string
 	}
 	modes := []mode{
-		{name: "minimal", expectedWide: "[T] Theme   [?] Help   [q] Quit"},
+		{name: "minimal", expectedWide: "[T] Theme   [?] Help   [q] Quit", expected80: "[m] Map   [T] Theme   [?] Help   [q] Quit"},
 		{
 			name: "controls inactive", canReturn: true, recorder: true, web: true,
 			expectedWide: "[Esc] Nearby   [r] Record   [w] Web   [T] Theme   [?] Help   [q] Quit",
@@ -357,13 +358,15 @@ func TestTrackKeysFooterPrioritizesHelpAndQuitAcrossWidthsAndModes(t *testing.T)
 		{
 			name: "replay", canReturn: true, web: true, replay: true,
 			expectedWide: "[Esc] Nearby   [T] Theme   [?] Help   [q] Quit",
+			expected80:   "[Esc] Nearby   [m] Map   [T] Theme   [?] Help   [q] Quit",
 		},
 		{
 			name: "finished", canReturn: true, web: true, finish: true,
 			expectedWide: "[Esc] Nearby   [T] Theme   [?] Help   [q] Quit",
+			expected80:   "[Esc] Nearby   [m] Map   [T] Theme   [?] Help   [q] Quit",
 		},
 	}
-	for _, size := range []struct{ width, height int }{{38, 12}, {38, 24}, {60, 18}, {80, 24}, {120, 32}} {
+	for _, size := range []struct{ width, height int }{{38, 12}, {38, 24}, {60, 18}, {80, 24}, {100, 24}, {120, 32}} {
 		for _, tc := range modes {
 			t.Run(fmt.Sprintf("%dx%d/%s", size.width, size.height, tc.name), func(t *testing.T) {
 				m := newModel(flight.Snapshot{}, 30*time.Second)
@@ -405,8 +408,14 @@ func TestTrackKeysFooterPrioritizesHelpAndQuitAcrossWidthsAndModes(t *testing.T)
 						t.Fatalf("scrolled keys line lost range indicator: %q\n%s", keys, view)
 					}
 				}
-				if width >= 78 && !scrolled && keys != tc.expectedWide {
-					t.Fatalf("wide keys line changed: %q, want %q", keys, tc.expectedWide)
+				expectedWide := tc.expectedWide
+				if size.width >= 90 {
+					expectedWide = strings.Replace(expectedWide, "[T] Theme", "[m] Map   [T] Theme", 1)
+				} else if size.width >= 80 && tc.expected80 != "" {
+					expectedWide = tc.expected80
+				}
+				if width >= 78 && !scrolled && keys != expectedWide {
+					t.Fatalf("wide keys line changed: %q, want %q", keys, expectedWide)
 				}
 				if size.width == 38 && size.height == 24 && !scrolled && tc.name == "controls inactive" {
 					if keys != "[Esc] Nearby   [?] Help   [q] Quit" {

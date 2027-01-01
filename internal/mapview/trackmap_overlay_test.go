@@ -354,6 +354,38 @@ func TestRenderSceneRoutePathInvalidGapAntipodalAndLongChordSafety(t *testing.T)
 	}
 }
 
+func TestRenderSceneRoutePathNearAntipodeChordProtection(t *testing.T) {
+	renderer := NewSceneRenderer(emptyBaseDataset(t), emptyCountryDataset(t), 8)
+	viewport := Viewport{60, 20}
+	camera := FitCamera(viewport, 15000)
+	if !camera.valid() {
+		t.Fatalf("fit camera invalid: %+v", camera)
+	}
+	opts := StaticOptions{
+		ReferenceLat: 0, ReferenceLon: 0, CoverageNM: 15000,
+		Viewport: viewport, Camera: camera, Layers: LayerReference,
+	}
+	// Points ~486 NM apart geographically straddle the projection antipode and
+	// project ~14,800 NM apart. The chord must break instead of drawing across
+	// the map merely because the geographic segment is under 750 NM.
+	frame, err := renderer.Render(SceneOptions{
+		StaticOptions: opts,
+		Paths: []PathOverlay{{
+			Kind: PathReferenceRoute,
+			Points: []geo.RoutePoint{
+				{Lat: 4.05, Lon: 175.94},
+				{Lat: 4.05, Lon: -175.94},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cells := roleCounts(frame)[RoleReferenceRoute]; cells != 0 {
+		t.Fatalf("near-antipode chord produced %d route cells:\n%s", cells, frame.String())
+	}
+}
+
 func TestRenderSceneRouteMarkerCollisionAndLabelFallback(t *testing.T) {
 	renderer := NewSceneRenderer(emptyBaseDataset(t), emptyCountryDataset(t), 8)
 	opts := StaticOptions{

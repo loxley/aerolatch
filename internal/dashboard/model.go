@@ -8,6 +8,8 @@ import (
 
 	"aerolatch/internal/flight"
 
+	"aerolatch/internal/mapview"
+
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -56,6 +58,16 @@ type model struct {
 	photoStore                   *photoCacheStore
 	photoLoadingKey              string
 	photoSession                 uint64
+	mapMode                      bool
+	mapCamera                    mapview.Camera
+	mapCameraReady               bool
+	mapCameraUser                bool
+	mapCameraSignature           string
+	mapPaneViewport              mapview.Viewport
+	mapFitCamera                 mapview.Camera
+	mapExtentNM                  float64
+	mapFollow                    bool
+	mapFollowPaused              bool
 }
 
 func newModel(initial flight.Snapshot, interval time.Duration) model {
@@ -96,6 +108,9 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.bodyOffset = 0
+		if m.mapMode {
+			m.syncTrackMapCamera()
+		}
 	case tea.ImageSupportMsg:
 		m.photoProtocol = msg.Protocol
 		m.photoCellWidth = msg.CellWidth
@@ -127,8 +142,39 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if m.webEnabled() {
 				return m, launchWebCommand(m.webSession, m.web)
 			}
+		case "m":
+			if !m.showHelp {
+				m.toggleTrackMapMode()
+			}
 		case "a":
 			m.showAirportNames = !m.showAirportNames
+			if m.mapMode {
+				m.syncTrackMapCamera()
+			}
+		case "left", "h":
+			if m.mapMode && !m.showHelp {
+				m.panTrackMap(-1, 0)
+			}
+		case "right", "l":
+			if m.mapMode && !m.showHelp {
+				m.panTrackMap(1, 0)
+			}
+		case "+", "=":
+			if m.mapMode && !m.showHelp {
+				m.zoomTrackMap(nearbyMapZoomFactor)
+			}
+		case "-", "_":
+			if m.mapMode && !m.showHelp {
+				m.zoomTrackMap(1 / nearbyMapZoomFactor)
+			}
+		case "f":
+			if m.mapMode && !m.showHelp {
+				m.toggleTrackMapFollow()
+			}
+		case "0":
+			if m.mapMode && !m.showHelp {
+				m.resetTrackMapCamera()
+			}
 		case "T":
 			m.showHelp = false
 			m.bodyOffset = 0
@@ -148,9 +194,17 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.showHelp = false
 			m.bodyOffset = 0
 		case "up", "k":
-			m.eventOffset = min(max(0, len(m.events)-1), m.eventOffset+1)
+			if m.mapMode && !m.showHelp {
+				m.panTrackMap(0, 1)
+			} else {
+				m.eventOffset = min(max(0, len(m.events)-1), m.eventOffset+1)
+			}
 		case "down", "j":
-			m.eventOffset = max(0, m.eventOffset-1)
+			if m.mapMode && !m.showHelp {
+				m.panTrackMap(0, -1)
+			} else {
+				m.eventOffset = max(0, m.eventOffset-1)
+			}
 		case "pgdown", "ctrl+f":
 			m.bodyOffset += max(1, m.height-8)
 		case "pgup", "ctrl+b":
@@ -161,6 +215,9 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case snapshotMsg:
 		snapshot := flight.Snapshot(msg)
 		m.accept(snapshot)
+		if m.mapMode {
+			m.syncTrackMapCamera()
+		}
 		if err := m.recordSnapshot(snapshot); err != nil {
 			return m, tea.Quit
 		}
@@ -179,6 +236,9 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.now = time.Time(msg).UTC()
 		m.liveDotOn = !m.liveDotOn
 		m.stateEvent()
+		if m.mapMode {
+			m.syncTrackMapCamera()
+		}
 		return m, tick()
 	case doneMsg:
 		m.finished = true
@@ -198,6 +258,9 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.stateEvent()
+		if m.mapMode {
+			m.syncTrackMapCamera()
+		}
 		if m.quitOnDone {
 			return m, tea.Quit
 		}

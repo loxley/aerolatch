@@ -119,7 +119,7 @@ func (m model) photoWidth() (int, bool) {
 }
 
 func (m model) photoBaseAllowed() bool {
-	if !m.photoEnabled || m.photoLoader == nil || !m.received {
+	if !m.photoEnabled || m.photoLoader == nil || !m.received || m.mapMode {
 		return false
 	}
 	if m.replay || m.finished || m.showHelp || m.themeState.picker.open {
@@ -376,7 +376,7 @@ func splitPhotoWord(word string, width int) []string {
 }
 
 func (m model) photoHelpLines() []string {
-	if !m.photoEnabled || m.photoLoader == nil || m.replay {
+	if !m.photoEnabled || m.photoLoader == nil || m.replay || m.mapMode {
 		return nil
 	}
 	result, ok := m.photoResultForCurrent()

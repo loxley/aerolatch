@@ -47,8 +47,14 @@ func ScaleMaxCellsForWidth(width int) int {
 }
 
 func formatMapScaleNM(nm float64) string {
+	if !finite(nm) || nm <= 0 {
+		return "0"
+	}
 	if nm >= 1 && math.Abs(nm-math.Round(nm)) < 1e-9 {
-		return strconv.FormatInt(int64(math.Round(nm)), 10)
+		if nm <= 1e15 {
+			return strconv.FormatFloat(math.Round(nm), 'f', 0, 64)
+		}
+		return strconv.FormatFloat(nm, 'g', -1, 64)
 	}
 	exponent := int(math.Floor(math.Log10(nm)))
 	decimals := 0
@@ -56,12 +62,15 @@ func formatMapScaleNM(nm float64) string {
 		decimals = -exponent
 	}
 	if decimals > 6 {
-		decimals = 6
+		return strconv.FormatFloat(nm, 'g', -1, 64)
 	}
 	value := strconv.FormatFloat(nm, 'f', decimals, 64)
 	if strings.Contains(value, ".") {
 		value = strings.TrimRight(value, "0")
 		value = strings.TrimRight(value, ".")
+	}
+	if value == "" || value == "0" {
+		return strconv.FormatFloat(nm, 'g', -1, 64)
 	}
 	return value
 }
@@ -119,10 +128,11 @@ func chooseMapScale(scale float64, width int) (ScaleBar, bool) {
 			if !finite(nm) || nm <= 0 {
 				continue
 			}
-			cells := int(math.Round(nm / (2 * scale)))
-			if cells < ScaleMinBarCells || cells > maxCells {
+			ratio := math.Round(nm / (2 * scale))
+			if !finite(ratio) || ratio < float64(ScaleMinBarCells) || ratio > float64(maxCells) {
 				continue
 			}
+			cells := int(ratio)
 			score := math.Abs(math.Log(nm / desiredNM))
 			if !found || score < bestScore-1e-12 || (math.Abs(score-bestScore) <= 1e-12 && nm < best.QuantumNM) {
 				best = ScaleBar{QuantumNM: nm, Cells: cells}
@@ -134,14 +144,14 @@ func chooseMapScale(scale float64, width int) (ScaleBar, bool) {
 	return best, found
 }
 
-func mapScaleApproximate(camera Camera, viewport Viewport) bool {
+func mapScaleApproximateWithCellAspect(camera Camera, viewport Viewport, cellAspect float64) bool {
 	if !camera.valid() || !viewport.Valid() {
 		return true
 	}
 	if math.Hypot(camera.CenterEastNM, camera.CenterNorthNM) > ScaleOriginToleranceNM {
 		return true
 	}
-	metrics := metricsFor(viewport, DefaultCellAspect)
+	metrics := metricsFor(viewport, cellAspect)
 	radius := viewportCapRadiusNM(metrics, camera)
 	if !finite(radius) || radius < 0 {
 		return true
@@ -165,6 +175,13 @@ func mapScaleApproximate(camera Camera, viewport Viewport) bool {
 // the compact threshold return ok=false; use FitScaleBarForLayout to include
 // the body-height hiding threshold.
 func FitScaleBar(camera Camera, viewport Viewport) (ScaleBar, bool) {
+	return FitScaleBarWithCellAspect(camera, viewport, DefaultCellAspect)
+}
+
+// FitScaleBarWithCellAspect selects a scale quantum and exact/approximate
+// classification using an explicit cell aspect (height/width). Non-positive or
+// non-finite values use DefaultCellAspect.
+func FitScaleBarWithCellAspect(camera Camera, viewport Viewport, cellAspect float64) (ScaleBar, bool) {
 	if !viewport.Valid() || viewport.Width < ScaleMinWidth {
 		return ScaleBar{}, false
 	}
@@ -172,15 +189,22 @@ func FitScaleBar(camera Camera, viewport Viewport) (ScaleBar, bool) {
 	if !ok {
 		return ScaleBar{}, false
 	}
-	bar.Approximate = mapScaleApproximate(camera, viewport)
+	bar.Approximate = mapScaleApproximateWithCellAspect(camera, viewport, cellAspect)
 	return bar, true
 }
 
 // FitScaleBarForLayout applies the compact visibility threshold and returns
 // the camera scale selection when the map layout has enough room.
 func FitScaleBarForLayout(camera Camera, viewport Viewport, bodyHeight int) (ScaleBar, bool) {
+	return FitScaleBarForLayoutWithCellAspect(camera, viewport, bodyHeight, DefaultCellAspect)
+}
+
+// FitScaleBarForLayoutWithCellAspect applies the compact visibility threshold
+// and uses an explicit terminal cell aspect for exact/approximate scale
+// classification.
+func FitScaleBarForLayoutWithCellAspect(camera Camera, viewport Viewport, bodyHeight int, cellAspect float64) (ScaleBar, bool) {
 	if !ScaleVisible(viewport.Width, bodyHeight) {
 		return ScaleBar{}, false
 	}
-	return FitScaleBar(camera, viewport)
+	return FitScaleBarWithCellAspect(camera, viewport, cellAspect)
 }

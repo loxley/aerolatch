@@ -372,8 +372,8 @@ func (m model) airlineLine(width int) string {
 			if strings.TrimSpace(clean(info.flight.Airline)) != "" {
 				airline = clean(info.flight.Airline)
 			}
-		} else if r := s.AirportReport; r != nil && r.Match == "matched" && !r.Stale && r.Flight != nil && strings.TrimSpace(clean(r.Flight.Airline)) != "" {
-			airline = clean(r.Flight.Airline)
+		} else if f, ok := s.MatchedSwedaviaFlight(); ok && strings.TrimSpace(clean(f.Airline)) != "" {
+			airline = clean(f.Airline)
 		}
 	}
 	return renderInlineSpans(m.styles, width, inlineSpan{text: airline, tone: toneMuted})
@@ -416,7 +416,7 @@ func (m model) routeState() routePresentation {
 		if resolved.DestinationOverridden {
 			rp.sourceDetail = resolved.Destination.TrackSourceLabel()
 		} else if s.Destination != nil {
-			label := resolved.Destination.TrackSourceLabel()
+			label := flight.DestinationSourceLabel(s.Destination.Source)
 			if airport(s.Destination.Airport) != rp.destination {
 				rp.sourceDetail = "Using " + airport(s.Destination.Airport) + " · " + label
 			} else {
@@ -559,11 +559,14 @@ func (m model) routeSummary() string {
 			label = "Airport route: "
 		}
 		route = label + airport(resolved.Origin.Airport) + " → " + airport(resolved.Destination.Airport)
+		if resolved.DestinationOverridden {
+			route += " (" + resolved.Destination.TrackSourceLabel() + ")"
+		}
 		if resolved.MatchedReferenceMismatch && resolved.ReferenceRouteOrigin != nil && resolved.ReferenceRouteDestination != nil {
 			route += " | ref " + airport(resolved.ReferenceRouteOrigin.Airport) + " → " + airport(resolved.ReferenceRouteDestination.Airport)
 		}
-		if s.Destination != nil {
-			route += " | Using " + airport(resolved.Destination.Airport) + " (" + resolved.Destination.TrackSourceLabel() + ")"
+		if s.Destination != nil && !resolved.DestinationOverridden {
+			route += " | Using " + airport(s.Destination.Airport) + " (" + flight.DestinationSourceLabel(s.Destination.Source) + ")"
 		}
 		return route
 	}
@@ -1636,7 +1639,7 @@ func (m model) scrollRangeMeta(offset, total int, available int) []keyHintMeta {
 }
 
 func (m model) keysLine(width int, scrolled bool, offset, total int) string {
-	hints := make([]keyHint, 0, 6)
+	hints := make([]keyHint, 0, 7)
 	if m.canReturn {
 		hints = append(hints, keyHint{Key: "Esc", Label: "Nearby", Tone: toneMuted, Priority: 95})
 	}
@@ -1651,6 +1654,7 @@ func (m model) keysLine(width int, scrolled bool, offset, total int) string {
 		hints = append(hints, keyHint{Key: "w", Label: "Web", Tone: toneMuted, Priority: 60})
 	}
 	hints = append(hints,
+		keyHint{Key: "m", Label: "Map", Tone: toneMuted, Priority: 45},
 		keyHint{Key: "T", Label: "Theme", Tone: toneMuted, Priority: 50},
 		keyHint{Key: "?", Label: "Help", Tone: toneMuted, Priority: 100},
 		keyHint{Key: "q", Label: "Quit", Tone: toneMuted, Priority: 100},

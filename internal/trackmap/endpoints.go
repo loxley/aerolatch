@@ -12,10 +12,9 @@ import (
 )
 
 const (
-	SourceOverride  = "override"
-	SourceSwedavia  = "Swedavia"
-	SourceAdsbdb    = "adsbdb"
-	SourceReference = "reference"
+	SourceOverride = "override"
+	SourceSwedavia = "Swedavia"
+	SourceAdsbdb   = "adsbdb"
 )
 
 // Endpoint is one resolved route endpoint and its coordinate availability.

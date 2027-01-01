@@ -854,6 +854,33 @@ func TestBuildSceneAircraftPriorityAndCollisionPreserved(t *testing.T) {
 	}
 }
 
+func TestBuildSceneCoincidentEndpointAndAircraftFocusMetadata(t *testing.T) {
+	viewport := mapview.Viewport{Width: 120, Height: 32}
+	s := trackMapRegionalSnapshot()
+	s.Route.Destination = flight.Airport{}
+	s.Destination = nil
+	s.Aircraft[0].Latitude = trackMapPtr(55.618)
+	s.Aircraft[0].Longitude = trackMapPtr(12.656)
+	scene := BuildScene(s, viewport, mapview.Camera{}, BuildOptions{})
+	if !scene.Available || scene.Focus.Mode != FocusEndpointAircraft {
+		t.Fatalf("coincident focus = %+v available=%v", scene.Focus, scene.Available)
+	}
+	if !scene.Focus.NeutralLocalExtent || scene.Focus.ExtentNM != DefaultLocalExtentNM ||
+		scene.Focus.FitPoints != 2 {
+		t.Fatalf("coincident focus metadata = %+v", scene.Focus)
+	}
+	if !containsMessage(scene.Messages, "endpoint and aircraft coincide; using neutral local extent") {
+		t.Fatalf("coincident focus messages = %v", scene.Messages)
+	}
+	if scene.Camera != mapview.FitCamera(viewport, DefaultLocalExtentNM) {
+		t.Fatalf("coincident camera = %+v", scene.Camera)
+	}
+	if len(scene.SceneOptions.Markers) != 1 || len(scene.SceneOptions.Aircraft) != 1 || len(scene.SceneOptions.Paths) != 0 {
+		t.Fatalf("coincident geometry = markers:%d aircraft:%d paths:%d",
+			len(scene.SceneOptions.Markers), len(scene.SceneOptions.Aircraft), len(scene.SceneOptions.Paths))
+	}
+}
+
 func TestBuildSceneStaticLayersNoRingNoReferenceNoObservedPath(t *testing.T) {
 	viewport := mapview.Viewport{Width: 120, Height: 32}
 	scene := BuildScene(trackMapRegionalSnapshot(), viewport, mapview.Camera{}, BuildOptions{})
@@ -1249,5 +1276,42 @@ func TestBuildSceneMessagesAndRouteKeyDeterminism(t *testing.T) {
 	if bad.Available || !reflect.DeepEqual(bad.SceneOptions, mapview.SceneOptions{}) ||
 		!containsMessage(bad.Messages, "viewport unavailable") {
 		t.Fatalf("invalid viewport scene = %+v", bad)
+	}
+}
+
+func TestBuildSceneCellAspectFittingAndScale(t *testing.T) {
+	viewport := mapview.Viewport{Width: 120, Height: 32}
+	snapshot := trackMapRegionalSnapshot()
+	snapshot.Route.Origin = trackMapAirport("NORTH", 70, 0)
+	snapshot.Route.Destination = trackMapAirport("SOUTH", 50, 0)
+	snapshot.Destination = &flight.Destination{
+		Airport: trackMapAirport("SOUTH", 50, 0), Source: "adsbdb", DataSource: "adsbdb",
+	}
+	snapshot.Aircraft[0].Latitude = trackMapPtr(60.0)
+	snapshot.Aircraft[0].Longitude = trackMapPtr(0.0)
+	base := BuildScene(snapshot, viewport, mapview.Camera{}, BuildOptions{ScaleBodyHeight: 20})
+	explicitDefault := BuildScene(snapshot, viewport, mapview.Camera{}, BuildOptions{ScaleBodyHeight: 20, CellAspect: mapview.DefaultCellAspect})
+	if base.Camera != explicitDefault.Camera || base.Scale != explicitDefault.Scale || base.Focus != explicitDefault.Focus {
+		t.Fatalf("explicit default aspect changed default scene: base=%+v/%+v default=%+v/%+v", base.Camera, base.Scale, explicitDefault.Camera, explicitDefault.Scale)
+	}
+	if base.SceneOptions.StaticOptions.CellAspect != 0 || explicitDefault.SceneOptions.StaticOptions.CellAspect != 0 {
+		t.Fatalf("default scene CellAspect changed: base=%v explicit=%v", base.SceneOptions.StaticOptions.CellAspect, explicitDefault.SceneOptions.StaticOptions.CellAspect)
+	}
+	for _, aspect := range []float64{1.5, 2.4} {
+		scene := BuildScene(snapshot, viewport, mapview.Camera{}, BuildOptions{ScaleBodyHeight: 20, CellAspect: aspect})
+		if scene.SceneOptions.StaticOptions.CellAspect != aspect {
+			t.Fatalf("aspect %.1f scene CellAspect = %v", aspect, scene.SceneOptions.StaticOptions.CellAspect)
+		}
+		bar, ok := mapview.FitScaleBarForLayoutWithCellAspect(scene.Camera, viewport, 20, aspect)
+		if ok != scene.Scale.Available || (ok && (bar != scene.Scale.Bar || bar.Wording() != scene.Scale.Wording)) {
+			t.Fatalf("aspect %.1f scene scale = %+v, want %+v ok=%v", aspect, scene.Scale, bar, ok)
+		}
+		if scene.Camera == base.Camera {
+			t.Fatalf("aspect %.1f did not change Track Map fit camera", aspect)
+		}
+	}
+	small := BuildScene(snapshot, mapview.Viewport{Width: 80, Height: 24}, mapview.Camera{}, BuildOptions{CellAspect: 2.4})
+	if !small.Available || !validTrackMapCamera(small.Camera) || small.SceneOptions.StaticOptions.CellAspect != 2.4 {
+		t.Fatalf("small aspect scene = available:%v camera:%+v aspect:%v", small.Available, small.Camera, small.SceneOptions.StaticOptions.CellAspect)
 	}
 }

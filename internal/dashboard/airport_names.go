@@ -15,6 +15,7 @@ const (
 	airportRoleUsingDestination  = "Using destination"
 	airportRoleReferenceOrigin   = "Reference origin airport"
 	airportRoleReferenceDest     = "Reference destination airport"
+	airportRoleMatchedRouteDest  = "Matched airport route destination"
 	airportNameMainOverrideLabel = "Using destination: "
 )
 
@@ -95,16 +96,20 @@ func (m model) airportNameEntries(rp routePresentation) []airportNameEntry {
 	if code, name := airportDisplayParts(rp.destinationAirport); code != "" || name != "" {
 		entries = addAirportNameEntry(entries, airportNameEntry{role: airportRoleDestination, code: code, name: name, mainVisible: true}, true)
 	}
+	if resolved.ReferenceDestination != nil {
+		role := airportRoleReferenceDest
+		if resolved.MatchedSwedavia {
+			role = airportRoleMatchedRouteDest
+		}
+		if code, name := airportDisplayParts(resolved.ReferenceDestination.Airport); code != "" || name != "" {
+			entries = addAirportNameEntry(entries, airportNameEntry{role: role, code: code, name: name}, false)
+		}
+	}
 	if resolved.MatchedReferenceMismatch && resolved.ReferenceRouteOrigin != nil && resolved.ReferenceRouteDestination != nil {
 		if code, name := airportDisplayParts(resolved.ReferenceRouteOrigin.Airport); code != "" || name != "" {
 			entries = addAirportNameEntry(entries, airportNameEntry{role: airportRoleReferenceOrigin, code: code, name: name}, false)
 		}
 		if code, name := airportDisplayParts(resolved.ReferenceRouteDestination.Airport); code != "" || name != "" {
-			entries = addAirportNameEntry(entries, airportNameEntry{role: airportRoleReferenceDest, code: code, name: name}, false)
-		}
-	}
-	if resolved.ReferenceDestination != nil {
-		if code, name := airportDisplayParts(resolved.ReferenceDestination.Airport); code != "" || name != "" {
 			entries = addAirportNameEntry(entries, airportNameEntry{role: airportRoleReferenceDest, code: code, name: name}, false)
 		}
 	}
